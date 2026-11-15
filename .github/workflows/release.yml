@@ -1,0 +1,47 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag da rilasciare'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '11'
+
+      - name: Verifica coerenza tag / versione pom
+        run: |
+          V=$(mvn -q -pl mvsedit-clone help:evaluate -Dexpression=project.version -DforceStdout)
+          TAG="${GITHUB_REF_NAME#v}"
+          echo "pom=$V tag=$TAG"
+          test "$V" = "$TAG"
+
+      - name: Build applicazione
+        working-directory: mvsedit-clone
+        run: mvn -B package
+
+      - name: Build installer
+        run: mvn -B -pl mvsedit-installer -am package
+
+      - name: Pubblica release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            mvsedit-clone/target/mvsedit-clone-*.jar
+            mvsedit-installer/target/install-mvsedit-*.jar
+          generate_release_notes: true

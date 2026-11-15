@@ -1,0 +1,19 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. TPGEG130.
+      /*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*//
+      /                                                                /
+      / Copyright (C)                  I NN   N L      I NN   N EEEEEE /
+      / INSURANCE ONLINE S.p.A.        I N N  N L      I N N  N E      /
+      / Via traversagna 48             I N  N N L      I N  N N EEEEEE /
+      / 56010 Migliarino pisano PI     I N   NN L      I N   NN E      /
+      / Tel/Fax: 050-897205/897376     I N    N LLLLLL I N    N EEEEEE /
+      /                                                               /
+      /*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*//
+      *
+      *            F U N Z I O N E   D E L  P R O G R A M M A
+      *
+      * crea lista giacenza_magazzino
+      *
+      *
+      *
+      /*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*/*

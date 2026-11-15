@@ -1,0 +1,1145 @@
+# Editor ISPF/PDF — clone desktop
+
+Riproduzione desktop del pannello **ISPF/PDF Editor** del mainframe IBM,
+realizzata in Java/Swing. Conserva il modello di interazione del
+mainframe: uno schermo 3270 fisso, una tastiera che muove il cursore e non il
+testo, un'area prefisso di sei celle per i comandi di riga, una riga
+`Command ===>`, la sintassi dei comandi ISPF, la visualizzazione esadecimale e
+la modalità di sola lettura per i file molto grandi.
+
+Lavora su normali file di testo locali; non si collega a un mainframe.
+
+![L'editor con un file COBOL aperto: numeri di riga, le righe di servizio =COLS>, =BNDS> e =TABS>, le righe esadecimali di un blocco HX e la riga di stato](screenshot_mvsedit.png)
+
+*Il pannello ISPF Edit: sintassi COBOL, prefisso di sei celle per i comandi di
+riga, righe di servizio `=COLS>`/`=BNDS>`/`=TABS>` e righe esadecimali di un
+blocco `HX`. La riga di stato mostra i charset, la modalità insert/overwrite e
+la posizione corrente.*
+
+- Java 11 o successivo, qualunque sistema desktop con display grafico.
+- Avvio con `java -jar mvsedit-clone-1.0.0-B1-SNAPSHOT.jar [file]`, oppure installazione
+  con l'installer fornito (launcher `mvsedit`, associazioni
+  `.cbl`/`.cob`/`.rexx`/`.jcl`/`.bms`/`.txt`
+  opzionali).
+- Le istruzioni di build sono nel `README.md` della radice del progetto.
+
+## Avvio
+
+```bash
+java -jar mvsedit-clone-1.0.0-B1-SNAPSHOT.jar                        # buffer nuovo vuoto
+java -jar mvsedit-clone-1.0.0-B1-SNAPSHOT.jar miofile.cbl            # modifica un file
+java -jar mvsedit-clone-1.0.0-B1-SNAPSHOT.jar --view miofile.txt     # forza sola lettura
+java -jar mvsedit-clone-1.0.0-B1-SNAPSHOT.jar dati.dat --charset IBM037 --lrecl 250
+java -jar mvsedit-clone-1.0.0-B1-SNAPSHOT.jar miofile.cbl --model 5  # schermo 132x27
+```
+
+| Opzione | Significato |
+|---|---|
+| `--view` | apre il file in sola lettura (VIEW) |
+| `--charset NOME` | qualunque charset JVM single-byte usato per leggere il file (e i record a lunghezza fissa) (`IBM037`, `IBM280`, `IBM1047`, `ISO-8859-1`/`latin1`, `IBM500`, `windows-1252`, ...) |
+| `--lrecl N` | legge il file come record a lunghezza fissa di `N` byte; EDIT con un charset biunivoco (o la sua variante `-B`), altrimenti VIEW |
+| `--model N\|CxR` | forza il modello di schermo 3270 per questa finestra (`2`=80x24, `3`=80x32, `4`=80x43, `5`=132x27, oppure `CxR` con 40..255 colonne e 12..64 righe) |
+| `--at X Y` | posiziona la finestra a queste coordinate dello schermo |
+
+Le opzioni possono comparire prima o dopo il nome del file. `--model` cambia
+solo questa finestra: la geometria salvata non viene sovrascritta (per
+salvarla si sceglie una voce di `Settings > Screen`), ma la spunta del menu
+segue la geometria forzata. Una dimensione `CxR` diversa dai quattro modelli
+compare come voce extra di `Settings > Screen`, così la spunta mostra sempre la
+geometria in uso. Un'opzione non valida, un `--lrecl` non positivo, un charset
+sconosciuto/multibyte o un modello fuori intervallo sono errori d'uso:
+messaggio su standard error, riga di usage, stato di uscita 2, nessuna
+finestra.
+
+Senza argomento file l'editor apre un buffer nuovo vuoto (`noname.txt`): nessuna
+riga dati, solo i marcatori `Top of Data` e `Bottom of Data`. `SAVE` si comporta
+come `Save As...` e ricorda il file scelto. Per creare la prima riga digitare
+`I` (o `In`) nel campo comando di sei celle del marcatore `Top of Data` e
+premere `Enter`; `TE`/`TE[n]` apre nello stesso punto un'area di inserimento
+testo. Con zero righe `DOWN`/`TAB` vanno direttamente al marcatore
+`Bottom of Data`.
+
+Una finestra si apre sempre con il cursore sulla **riga comando** (come `HOME`,
+anche in VIEW e con `--lrecl`): digitare subito il comando, oppure premere
+`Enter` sulla riga vuota per entrare nel testo (sul marcatore `Top of Data` in
+un file vuoto).
+
+## Lo schermo
+
+La finestra ha una geometria 3270 fissa e non è ridimensionabile:
+
+- 80x24 (predefinita), 80x32, 80x43, 132x27 (modelli 3270 da 2 a 5), oppure una
+  dimensione `CxR` forzata con `--model` (40..255 colonne, 12..64 righe).
+- La barra dei menu dell'emulatore, la barra di stato e la riga dei messaggi
+  sono **fuori** dall'area 3270 contata: 80x24 dà 20 righe di edit, 40x12 ne dà 8,
+  255x64 ne dà 60.
+- La riga del titolo e la riga comando sono righe 3270 a tutta larghezza.
+- La finestra è impacchettata alla sua dimensione fissa e non è ridimensionabile:
+  una geometria personalizzata molto grande (per esempio 255x64 con un font del
+  terminale grande) può superare la larghezza o l'altezza dello schermo; in tal
+  caso ridurre la dimensione del font da `Settings > Fonts`.
+
+Disposizione:
+
+```
+ Riga titolo    tag EDIT/VIEW, dataset, * rossa se modificato, indicatore Columns
+ Command        area prefisso + Command ===> ... + Scroll ===> ...
+ Marcatore      ****** Top of Data ******   (prima della riga 1)
+ Righe dati     colonne 2-7 prefisso (6 celle) | separatore | area testo (72 col su 80)
+ Marcatore      ****** Bottom of Data ****** (dopo l'ultima riga)
+ Barra di stato charset | messaggio al centro | R/C, I/R, LRECL
+```
+
+- Le sei celle del prefisso contengono il numero di riga o un comando di riga;
+  il separatore protegge il testo dal prefisso.
+- L'area di testo di 72 colonne è una **finestra**, non un limite: `F10`/`F11`
+  scorrono oltre la colonna 72 fino alla lunghezza del record. Le colonne 1-7
+  del file (in COBOL le sei colonne di sequenza più l'indicatore) sono
+  contenuto del file, mostrate dalla colonna 8 del terminale; il prefisso mostra
+  il numero di riga generato, come sul mainframe.
+- L'**indicatore `Columns`** nella riga del titolo mostra sempre dove ci si
+  trova; i due numeri sono campi fissi di cinque cifre (oltre 99999 si vedono
+  solo le cinque cifre basse, come in un campo numerico 3270). Sono colonne del
+  file, non pagine o percentuali.
+- Un file modificato è segnalato da una `*` rossa dopo il nome del dataset nella
+  riga del titolo e da un messaggio `File modified` alla prima modifica.
+- I messaggi compaiono solo al centro della barra di stato in basso; l'area
+  dati non ha una riga messaggi e resta piena (19/20/21 righe come il vero ISPF).
+- Il readout in basso a destra è la **posizione reale nel file** del cursore
+  (`riga/colonna`, base 1, senza zeri iniziali, migliaia raggruppate con la
+  locale di sistema). Segue lo scroll: la colonna cambia con lo scroll
+  orizzontale, la riga con quello verticale. Fuori dal testo del file mostra
+  `—/—` (riga del titolo, riga comando, marcatori, righe virtuali `=COLS>`/
+  `=BNDS>`/`=TABS>`/`=MASK>`, riga `N Line(s) not Displayed`). Nel prefisso e sul separatore la
+  riga è nota ma non la colonna (`R/—`).
+- Il valore `Scroll ===>` e l'indicatore `Columns` sono allineati a destra al
+  bordo reale della finestra su ogni geometria.
+- I colori seguono gli screenshot 3270 forniti con il progetto: numeri di riga
+  verdi (blu in VIEW), dati ciano, parole chiave rosse, stringhe tra apici
+  bianche, area di sequenza gialla in COBOL.
+
+## Modello di tastiera
+
+La tastiera si comporta come un terminale 3270.
+
+- Le frecce muovono solo il cursore. Il testo si muove solo con `F7`/`F8`
+  (su/giù) e `F10`/`F11` (sinistra/destra), o con la rotella del mouse.
+- `DOWN` dall'ultima riga del file va al marcatore `Bottom of Data`, poi alle
+  righe vuote sotto di esso, poi torna in cima (stessa colonna). `UP` torna
+  indietro allo stesso modo. `RIGHT` a fine riga va a capo all'inizio della
+  stessa riga.
+- Scrivere su una cella protetta blocca davvero la tastiera: funziona solo `Esc`
+  (Reset) finché il blocco non viene rilasciato — frecce, `Enter`, tasti PF e
+  menu sono morti. È il comportamento 3270 voluto.
+- `HOME` va alla riga comando. `TAB` cicla comando → scroll → primo marcatore →
+  dati (prefisso, poi testo, riga per riga) → marcatore finale → comando;
+  `Shift+Tab` torna indietro.
+- `End` cancella dal cursore a fine campo (testo, marcatore, messaggio, valori
+  Command/Scroll); su un campo protetto blocca la tastiera.
+- `Insert` commuta Insert/Replace (stato `I`/`R`, predefinito Replace) per
+  l'area dati e per i valori modificabili `Command`/`Scroll`.
+- `Enter` ovunque esegue i comandi di riga in sospeso e poi il comando primario.
+- **NEWLINE** (l'Enter del mainframe sull'area dati) porta il cursore sul primo
+  carattere dell'area prefisso della riga successiva; dall'ultima riga va alla
+  riga comando, dalla riga comando va alla prima area prefisso. Nella mappa
+  `HOST` l'`Enter` normale è NEWLINE; nella mappa `PC` è `Shift+Enter` (`Enter`
+  normale esegue). I comandi di riga in sospeso vengono eseguiti con `Enter` in
+  entrambe le mappe.
+- Nella mappa `HOST` `RightCtrl` è `Enter` e `LeftCtrl` è Reset quando la
+  tastiera è bloccata; con tastiera libera `LeftCtrl` funziona da modificatore
+  come nella mappa PC.
+
+### Tasti PF
+
+| Tasto | Azione |
+|---|---|
+| `F1` | guida rapida (come `HELP`/`?`) |
+| `F3` | fine (con un file modificato chiede prima se salvarlo; `Sì` è il default) |
+| `F5` | ripete l'ultima ricerca nella direzione originale; con un `CHANGE` in sospeso individua l'occorrenza successiva |
+| `F6` | `RCHANGE`: sostituisce l'occorrenza individuata |
+| `F7` / `F8` | scroll su / giù |
+| `F10` / `F11` | scroll sinistra / destra |
+| `F12` | recupera il comando precedente sulla riga comando (non eseguito) |
+
+### Campo Scroll
+
+`Scroll ===>` accetta `CSR` (anche `CURSOR`/`CRS`), `PAGE`, `HALF`, `DATA`,
+`MAX`, oppure un numero di righe. Il campo valore accetta al massimo **4
+caratteri** (i valori reali più lunghi); una digitazione parziale valida (`P`,
+`H`, `C`, `D`, `M`) viene completata al valore intero quando il campo viene
+confermato: `Enter`, un tasto funzione o l'uscita dalla riga comando. Il valore
+è persistente e viene ripristinato all'avvio (predefinito `PAGE`). `CSR`
+scorre quanto basta per portare la riga o la colonna del cursore al bordo.
+
+Un numero nudo sulla riga comando (per esempio `10`) ha la precedenza sul
+campo: `F7`/`F8`/`F10`/`F11` scorrono di quella quantità finché non viene
+cancellato. `M` (o `MAX`) sulla riga comando fa andare `F7`/`F8` in cima/fondo
+dei dati e `F10`/`F11` alla prima/ultima colonna.
+
+Lo scroll verticale funziona a pagine intere (la capacità dell'area dati),
+quindi a fine file `F7`/`F8` spostano comunque una pagina. La pagina si misura
+in **righe di schermo**: le righe virtuali `=COLS>`/`=BNDS>`/`=TABS>`/`=MASK>`,
+le due righe esadecimali di un record `HX` e il segnaposto compresso
+`N Line(s) not Displayed` contano come le righe dati, quindi una pagina mostra
+e avanza sempre lo stesso numero di righe dipinte (`HIDE` toglie i segnaposto
+dal conteggio).
+`DOWN MAX` mostra l'ultima pagina con il marcatore `Bottom of Data` riservato
+sotto l'ultima riga; `DOWN` da lì mostra il marcatore da solo in cima (la vista
+può andare oltre l'ultima riga, come su un 3270).
+
+### Scorciatoie
+
+| Tasto | Azione |
+|---|---|
+| `Ctrl+W` | `File > Cancel`: esce scartando le modifiche, con conferma se il file è modificato |
+| `Ctrl+S` | `File > Save` |
+| `Ctrl+N` | `File > New Window` |
+| `Ctrl+O` | `File > Open` (in una nuova finestra) |
+| `Ctrl+Q` | `File > Quit`: salva, scarta o resta, se il file è modificato |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | undo / redo |
+| `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | copia / taglia / incolla (appunti di sistema) |
+| `Alt+F`, `Alt+E`, `Alt+S`, `Alt+L`, `Alt+H` | aprono il menu `File`, `Edit`, `Settings`, `Language`, `Help` |
+
+`Alt+F` seguito da una lettera seleziona una voce di menu: `N` = New Window,
+`R` = Replace..., `O` = Open..., `S` = Save, `A` = Save As..., `E` = End,
+`C` = Cancel, `Q` = Quit. `Alt+E` poi `U`/`R`/`T`/`C`/`P` =
+Undo/Redo/Cut/Copy/Paste. `Alt+S` poi `K`/`S`/`O`/`A`/`H`/`F` =
+Keyboard/Screen/Fonts/Antialias/Charset Hex/Charset File. La lettera premuta con
+`Alt` non finisce mai nel testo e non blocca la tastiera.
+
+`Ctrl+Q` è l'opposto di `Ctrl+W`: il primo propone di salvare, il secondo butta
+via il lavoro. `Annulla`/`Esc`/la `X` del popup lasciano l'editor com'è; se il
+salvataggio fallisce (o `Save As` viene annullato) l'editor resta aperto e il
+messaggio spiega cosa è successo. La `X` della finestra segue la regola
+`F3`/`END` (chiede se salvare; `No` scarta, `Esc` resta); usare `Ctrl+Q` o
+`File > Quit` per decidere.
+
+`F4` non fa nulla: uscire con modifiche non salvate è `Ctrl+W` o il comando
+`CANCEL`.
+
+### Mouse e selezione del testo
+
+Nell'area dati:
+
+- `Shift+frecce` seleziona un blocco rettangolare (`Esc` lo cancella).
+- Un doppio clic seleziona la parola sotto il cursore (il cursore va all'inizio
+  della parola).
+- `Ctrl+C` copia, `Ctrl+X` taglia (svuota le celle), `Ctrl+V` incolla in
+  modalità overwrite (estendendo il file). Gli appunti di sistema sono usati in
+  entrambe le direzioni, con un fallback interno; taglia/incolla sono
+  annullabili.
+- La selezione è ancorata alle **colonne del file**: con lo scroll orizzontale
+  il blocco evidenziato si muove con il testo, quindi il rettangolo copiato o
+  tagliato è sempre quello delle colonne del file, anche quando non sono
+  visibili.
+- `Ctrl+Home`/`Ctrl+End` vanno al primo/ultimo carattere non blank della riga.
+  `Ctrl+Right`/`Ctrl+Left` vanno all'inizio della parola successiva/
+  corrente-precedente. Con `Shift` il rettangolo si estende alla nuova cella
+  (`Shift+Ctrl+Right` = fino all'inizio della parola successiva, e così via).
+- Cosa è una parola dipende dal linguaggio (`Language`): con `Off` è
+  l'espressione regolare `\w` (lettere, cifre, `_`); ogni linguaggio aggiunge la
+  punteggiatura ammessa nei suoi nomi — COBOL il trattino (`W-DT-OGGI-MM` è una
+  parola), JCL i punti dei dataset, Java/C il `$`, CSS/Properties/YAML il
+  trattino delle chiavi, XML/HTML `-`, `:` e il punto.
+- L'evidenziazione di `FIND` è distinta dalla selezione rettangolare: `FIND` non
+  crea una selezione, non cancella quella personalizzata e sparisce con
+  frecce/clic/digitazione (`Esc`); sopravvive allo scroll.
+
+## Menu
+
+| Menu | Voci |
+|---|---|
+| `File` | New Window, Replace..., Open..., Save, Save As..., End, Cancel, Quit |
+| `Edit` | Undo, Redo, Cut, Copy, Paste |
+| `Settings` | Keyboard (`PC`/`HOST`), Screen (modelli 3270 e dimensioni `CxR` forzate), Fonts (font monospaziati, anteprima dal vivo, dimensione 12-26), Antialias (`Off`/`HRGB`/`GASP`), Charset Hex, Charset File |
+| `Language` | Auto, Off e i linguaggi supportati |
+| `Help` | Keys (F1), Line commands, Primary commands |
+
+`File > New Window` avvia un processo indipendente con un buffer `noname.txt`
+vuoto. `Replace...` carica un file **in questa finestra** (rifiutato con un
+messaggio rosso se il buffer ha modifiche non salvate). `Open...` carica un
+file in una **nuova finestra**, tranne quando questa finestra non mostra alcun
+file (avvio senza argomenti): allora il file viene caricato qui, così non resta
+un terminale vuoto. Il trascinamento di file dal file manager si comporta come
+`Open...`: il primo file va in questa finestra se il buffer è vuoto e non
+modificato, gli altri aprono una finestra ciascuno.
+
+`Settings > Fonts` apre il selettore di font di sistema con i font monospaziati
+installati e un'anteprima dal vivo; `Apply` mostra subito, `OK` conferma,
+`Cancel` ripristina. Solo la dimensione segue il font del terminale: la barra
+dei menu e i menu a discesa mantengono font e colori dell'interfaccia.
+
+`Settings > Charset Hex` e `Settings > Charset File` sono descritti in
+[Set di caratteri](#set-di-caratteri).
+
+## Localizzazione
+
+Le finestre di popup — conferme, campo LRECL, selettore dei charset, scelta del
+font, le tre pagine di Aiuto e finestre native di scelta file — sono localizzate
+tramite resource bundle Java. `mvsedit.properties` contiene il testo inglese di
+base e `mvsedit_it.properties` la traduzione italiana; la lingua segue la
+locale della JVM (`-Duser.language=it` per l'italiano), con l'inglese come
+ripiego. Menu,
+nomi dei comandi e messaggi della status bar restano in inglese, come nel
+pannello del mainframe.
+
+## Modifica
+
+Digitare nell'area dati modifica il file. `Backspace`/`Delete` cancellano,
+`Insert` commuta insert/overwrite, `Ctrl+Z`/`Ctrl+Shift+Z` annullano/ripetono
+(digitazione e taglia/incolla; il menu `Edit` ha le stesse voci).
+
+`SAVE` scrive le righe, `END`/`F3` chiude (con un file modificato chiede prima
+se salvarlo, `Sì` è il default; `No` esce scartando le modifiche),
+`CANCEL`/`Ctrl+W` chiude scartando le modifiche (con conferma).
+
+### Comandi di riga (prefisso)
+
+Digitare un comando nel campo prefisso di sei celle e premere `Enter`. Conteggi
+e blocchi sono supportati (`C3`, `I5`, `CC..CC`, `MM..MM`, ...).
+
+| Comando | Significato |
+|---|---|
+| `I[n]` | inserisce `n` righe (una senza numero) |
+| `D[n]` | cancella `n` righe |
+| `DD..DD` | cancella il blocco tra i due marcatori |
+| `C[n]` / `CC..CC` | copia `n` righe / il blocco |
+| `M[n]` / `MM..MM` | sposta `n` righe / il blocco |
+| `A[n]` / `B[n]` | copia/sposta dopo / prima della riga marcata, ripetuto `n` volte |
+| `O[n]` / `OO..OO` | sovrappone a `n` righe / al blocco |
+| `R[n]` / `RR[n]` | ripete la riga / il blocco `n` volte subito dopo |
+| `X` / `XX..XX` | esclude righe dalla visualizzazione |
+| `S` / `SS..SS` | mostra righe escluse |
+| `F` / `L[n]` | mostra la prima / ultima `n` righe di un gruppo escluso |
+| `UC` / `LC` | maiuscole / minuscole |
+| `<` / `>` / `<<` / `>>` | spostamento dati a sinistra/destra (solo corpo) |
+| `(` / `)` / `((` / `))` | spostamento colonne a sinistra/destra (intera finestra) |
+| `TE[n]` | area di inserimento testo sotto la riga |
+| `TF[n]` | text flow: rifluisce il paragrafo fino alla colonna `n` |
+| `TS[n]` | text split alla colonna del cursore |
+| `COLS` | inserisce una riga righello virtuale `=COLS>` sopra |
+| `BNDS`/`BOUNDS` | inserisce una riga virtuale `=BNDS>` sopra |
+| `TABS`/`TAB` | inserisce una riga virtuale `=TABS>` sopra |
+| `HX` / `HXX` | mostra la riga/blocco in esadecimale |
+| `MASK` | inserisce una riga virtuale `=MASK>` sopra |
+| `.label` | imposta una label sulla riga |
+
+Regole da conoscere:
+
+- `R[n]` ripete la riga subito dopo; `RR[n]` ripete il blocco tra i due
+  marcatori `RR` dopo l'ultima riga. `R`/`RR` ripetono soltanto: non sono una
+  sorgente per `A`/`B`/`O` (come in ISPF, sono `CC`/`MM` a copiare/spostare).
+- `A` = dopo, `B` = prima, `O` = sovrapposizione. `A[n]`/`B[n]` inseriscono
+  l'intero blocco `n` volte; `O[n]` sovrappone a `n` righe riceventi; `OO..OO`
+  sovrappone il blocco tra i due marcatori. La sovrapposizione si comporta come
+  ISPF: vengono riempite solo le **celle vuote** delle righe riceventi con le
+  colonne corrispondenti della sorgente, il testo esistente non viene mai
+  sovrascritto e l'operazione avviene solo dentro i `BOUNDS` correnti. Se le
+  righe riceventi sono di più la sorgente si ripete; se sono di meno le righe
+  sorgente in eccesso non vengono sovrapposte.
+- Il marcatore `Top of Data` accetta `I[n]` (inserisce prima della riga 1) e
+  `TE[n]` (area di inserimento testo in cima; un `TE` nudo riempie le righe
+  visibili); entrambi chiudono il blocco eventualmente ancora in sospeso. `A`
+  su `Top of Data` è un target di copia/move (dopo la cima) e `B` su
+  `Bottom of Data` è un target prima dell'ultima riga; su `Bottom of Data` non
+  è accettato alcun comando di inserimento.
+- `<`/`>` spostano solo il corpo dell'istruzione (dopo la label, prima di un
+  commento in linea), lasciando label e commenti al loro posto. Il corpo si
+  muove rigidamente (gli spazi interni non cambiano mai) e una riga di solo
+  commento non si muove. Partecipa solo la parte dentro `BOUNDS`. Lo
+  spostamento a destra senza spazio nel bound marca la riga `==ERR>`; uno
+  spostamento a sinistra si ferma al bound sinistro e può essere parziale
+  (`==ERR>` lo segnala).
+- `(`/`)` spostano l'intera finestra dei bound e scartano i caratteri che escono
+  dal bound opposto (possono tagliare testo).
+- Le righe escluse si richiudono in un segnaposto tratteggiato
+  `N Line(s) not Displayed` (uno per gruppo). Il segnaposto è una fermata del
+  cursore: le sue sei celle a sinistra sono un campo comando di riga con le
+  stesse regole del prefisso; il messaggio a destra è protetto. Un comando
+  digitato sul segnaposto si applica all'intero gruppo nascosto (`D` cancella
+  ogni riga del gruppo, `S`/`SS` lo mostra, `F[n]`/`L[n]` ne mostrano le
+  prime/ultime `n` righe, `C`/`M` diventano `C[n]`/`M[n]`, `R[n]` diventa
+  `RR[n]`, `UC`/`LC`/`<n`/`>n` si ripetono per riga, `A`/`B`/`O` puntano al
+  gruppo; `I`, `TE`/`TF`/`TS`, `COLS`, `MASK`, `TABS`, `BOUNDS` e le label sono
+  rifiutati con un messaggio rosso).
+- Un comando di riga in attesa del partner/destinazione (`C/CC/M/MM` senza
+  `A/B/O`, `A/B/O/OO` senza sorgente, blocchi `RR`/`SS`/`<<`/`>>`/`OO` non
+  chiusi) resta marcato dopo `Enter`: compare l'avviso rosso `MOVE/COPY pending`
+  (oppure `No source for A/B/O target` / `Incomplete ... block - mark two
+  lines`) e la riga successiva che completa il comando lo esegue. In questo
+  stato `FIND`/`LOCATE` funzionano ma `CHANGE` è rifiutato (`CHANGE not allowed
+  while MOVE/COPY pending`). `RESET` (qualsiasi forma) o `Esc` due volte
+  cancella i marcatori in sospeso.
+- Un comando di riga digitato nel prefisso resta esattamente dove è stato
+  scritto: spostare il cursore con le frecce, `TAB` o il mouse non ne cambia
+  l'aspetto. Viene allineato a destra (come un campo 3270) solo quando `Enter`
+  o un tasto funzione chiude la fase di digitazione; è anche il momento in cui i
+  comandi in sospeso vengono eseguiti. I campi scrivibili di `Top of Data`,
+  `Bottom of Data`, delle righe messaggio `N Line(s) not Displayed` e delle
+  righe `=COLS>`/`=BNDS>`/`=TABS>`/`=MASK>` seguono la
+  stessa regola. Una cella di prefisso vuota non è un
+  comando: digitare uno spazio o cancellare un comando fino a lasciare i blank
+  lo elimina, quindi non segnala un prefisso non valido e non blocca gli altri
+  comandi di riga.
+- `I`, `X`/`XX`, `S`/`SS`, `COLS`, `MASK`, `TABS`, `BOUNDS`, `HX` sono solo
+  visualizzazione dove applicabile: non scrivono mai nel file e non impostano
+  il marcatore di modifica.
+- Un `I` singolo (senza conteggio) lascia la riga inserita **in sospeso**: al
+  posto del numero di riga compaiono sei apostrofi rossi. Con tab software
+  definite il cursore parte dalla prima tab e ogni `Enter` lo porta alla tab
+  successiva della stessa riga in sospeso (senza ritorno circolare); solo
+  `Enter` sull'ultima tab trasforma la riga in una riga normale (creandone
+  un'altra in sospeso sotto) oppure, se non è stato scritto nulla, la elimina e
+  chiude la sequenza. Senza tab, digitando sulla riga e premendo `Enter` questa
+  diventa subito una riga normale; `Enter` su una riga in sospeso mai
+  compilata (vuota, o ancora il template della maschera) la
+  elimina (una riga vuota non viene mai inserita), mentre uno spazio digitato
+  conta come contenuto e la riga resta. `Enter` gestisce la riga in
+  sospeso anche quando il cursore è stato spostato su un'altra riga con le
+  frecce: la riga viene consolidata o rimossa come se si fosse sull'ultima tab,
+  e il cursore resta sulla propria riga. Un nuovo `I`, `I[n]`, `TS` o `TE`
+  chiude prima il blocco ancora aperto, qualunque sia (un `I` singolo, un batch
+  `I[n]`/`TS` o un'area `TE`): le righe mai compilate spariscono, una con testo
+  (uno spazio digitato compreso) diventa normale e solo dopo parte il nuovo
+  blocco. Esiste un solo blocco in sospeso alla volta. `I[n]` con `n>1`
+  inserisce `n` righe in sospeso e il primo `Enter` elimina quelle mai compilate e
+  trasforma le altre in righe normali (non viene creata un'ulteriore riga in
+  sospeso); `I1` inserisce una riga normale. `RESET` chiude una sequenza in
+  sospeso. Quando la nuova riga in sospeso finirebbe sotto lo schermo, il testo
+  scorre verso l'alto una riga visibile per volta; le righe nascoste e quelle di
+  servizio (`=COLS>`, `=BNDS>`, `=TABS>`, `=MASK>`, hex) sono considerate.
+- `TS[n]` divide la riga marcata alla colonna del cursore e sposta la seconda
+  metà sulla riga successiva, inserendo `n` righe vuote in sospeso nel mezzo.
+- `TE[n]` apre un'area di inserimento testo di `n` righe sotto la riga marcata:
+  il testo va a capo automaticamente al bound destro e `Enter` inizia un nuovo
+  paragrafo; `Enter` su una riga mai compilata chiude l'area e rifluisce i
+  paragrafi su righe normali dentro i `BOUNDS`. Una riga che contiene solo
+  spazi digitati conta come paragrafo: diventa una vera riga vuota invece di
+  essere scartata. Una parola spezzata dall'andata a capo viene
+  ricongiunta (`ch` + `e` diventa `che`, non `ch e`) e il rientro prima del
+  bound sinistro resta su ogni riga rifluita. Aprire un `TE` chiude un'area
+  `TE` ancora aperta e, come un nuovo `I`/`I[n]`/`TS`, ogni blocco di
+  inserimento in sospeso (un solo blocco in sospeso alla volta). Le righe in
+  sospeso di `TE` (e di
+  `I`/`I[n]`) sono gialle finché `Enter` non le rende righe normali, poi
+  prendono i colori dell'highlight.
+- `TF[n]` rifluisce il paragrafo che inizia alla riga marcata (fino alla prima
+  riga vuota, dentro i `BOUNDS`) alla colonna finale `n` (predefinita: il bound
+  destro).
+- `COLS` inserisce una riga righello virtuale `=COLS>` **sopra** la riga
+  marcata: una label rossa nel prefisso e un righello bianco nei dati (colonna
+  5, 15, ... `+`; colonna 10, 20, ... la cifra delle decine; altrimenti `-`).
+  Non viene scritta nel file, scorre con la sua riga ed è una fermata del
+  cursore; `D` (`DELETE`/`DEL`) digitato nel suo campo comando di riga e
+  confermato con `Enter` rimuove la riga, mai la riga dati (il righello è solo
+  visuale); anche `RESET` la rimuove.
+- `BNDS`/`BOUNDS` inserisce una riga virtuale `=BNDS>` sopra la riga marcata con
+  `<` sul bound sinistro e `>` su quello destro (colonne dati, base 1). Non
+  viene scritta nel file; il comando la commuta e la riga è modificabile:
+  digitando `<` o `>` si sposta quel bound alla colonna sotto il cursore, gli
+  altri caratteri sono ignorati. `<` deve restare a sinistra di `>`. `D`
+  (`DELETE`/`DEL`) digitato nel suo campo comando di riga e confermato con
+  `Enter` rimuove la riga, mai la riga dati (i bound restano nel profilo);
+  anche `RESET` la rimuove.
+- `TABS`/`TAB` inserisce una riga virtuale `=TABS>` sopra la riga marcata con i
+  marcatori di tabulazione digitati nella sua area dati: `-` o `_` definisce una
+  tab software e `*` una tab hardware; uno spazio cancella il marcatore sotto il
+  cursore. Due o più marcatori software consecutivi formano un **campo
+  software**; `Enter` porta il cursore al primo carattere non blank del campo
+  successivo (o all'inizio del campo quando è tutto blank) anche con la
+  modalità tabs spenta; sulla riga in sospeso di un `I` le tab vengono
+  percorse da sinistra a destra e la riga diventa definitiva solo dopo
+  l'ultima. Con la modalità tabs accesa (`TABS ON`), `Tab`/
+  `Shift+Tab` spostano il cursore una colonna a destra della `*` successiva/
+  precedente. `D` (`DELETE`/`DEL`) digitato nel campo comando di riga della
+  riga e confermato con `Enter` rimuove la riga, mai la riga dati. Le
+  definizioni vivono nel profilo di sessione: la riga non viene scritta nel
+  file, `D`/`RESET` la nascondono ma i marcatori restano, quindi mostrandola di
+  nuovo tornano. Il clone non ha attribute byte, quindi `TABS STD` e `TABS ALL`
+  differiscono solo nel messaggio e in `PROFILE`; il carattere logico di tab non
+  è usato. `TABS ON|OFF|STD|ALL` sulla riga comando imposta la modalità (vince
+  l'ultimo operando; il default è `TABS ON STD`).
+- `MASK` inserisce una riga virtuale `=MASK>` sopra la riga marcata, con la
+  maschera digitata nella sua area dati. `Enter` conferma il testo come maschera
+  della sessione; la maschera viene applicata a ogni riga creata da `I`/`I[n]`
+  (e alla prima riga di un dataset vuoto), alle righe di un'area di text entry
+  `TE` e alle righe di un text split `TS` (la coda spostata mantiene le sue
+  colonne sopra la maschera). Dopo un inserimento il cursore va al primo
+  carattere non blank della maschera, pronto per scriverci sopra. Con `I` anche
+  ogni riga di continuazione viene pre-alimentata con la maschera; `Enter` su
+  una riga rimasta identica alla maschera (o svuotata) la rimuove e termina
+  l'inserimento, mentre `Enter` dopo una modifica la conserva e apre la riga
+  mascherata successiva. `D`
+  (`DELETE`/`DEL`) digitato nel campo comando di riga e confermato con `Enter`
+  rimuove la riga, mai la riga dati; senza `Enter` il testo in sospeso viene
+  scartato e resta la maschera precedente. La maschera vive nel profilo di
+  sessione: la riga non viene mai scritta nel file e `D`/`RESET` la nascondono
+  ma conservano la definizione. Si mostra una sola riga `=MASK>` alla volta.
+- `HX`/`HXX` mostrano righe esadecimali sotto la riga/il blocco marcato; vedere
+  [Visualizzazione esadecimale](#visualizzazione-esadecimale).
+
+Label: `.NOME` nel prefisso imposta una label; `LOCATE .NOME` (o `L .NOME`) ci
+va. `.ZFIRST`/`.ZLAST` sono label virtuali di sistema per la prima/ultima riga
+dati e funzionano in ogni comando che accetta label.
+
+### Righe virtuali e BOUNDS
+
+`BOUNDS a b` sulla riga comando imposta le colonne dati sinistra/destra usate da
+`FIND`, `CHANGE`, gli spostamenti e `SORT`; `BOUNDS *` (o `MAX`) è l'intero
+record; senza operandi riporta il valore corrente. Il default è `1 LRECL`.
+`BOUNDS`/`BNDS`/`BND`/`BOU` nel prefisso inserisce la riga modificabile
+`=BNDS>` descritta sopra.
+
+`LRECL n` imposta la larghezza record (massimo numero di caratteri per riga),
+esattamente come il doppio clic sull'etichetta della status bar:
+`1 <= n <= 2147483647`, altrimenti il comando è rifiutato con un messaggio
+nella status bar. Senza operando riporta la larghezza corrente. In modalità a
+record fissi (`--lrecl`, EDIT o VIEW) la larghezza è un attributo del file e
+non si cambia.
+
+`MODEL n|CxR` cambia la dimensione del terminale mentre l'editor è in esecuzione,
+con gli stessi valori dell'opzione `--model`: un numero di modello 3270 (`2` =
+80x24, `3` = 80x32, `4` = 80x43, `5` = 132x27) oppure una misura personalizzata
+come `100x40` (40..255 colonne, 12..64 righe). Senza operando riporta la
+dimensione corrente; un valore non valido lascia lo schermo com'è e mostra un
+messaggio rosso. La geometria scelta viene ricordata tra le sessioni e il
+sottomenu `Settings > Screen` la segue: accanto ai quattro modelli compare
+**una sola** voce personalizzata (la misura `CxR` corrente), che sparisce non
+appena si seleziona un modello standard.
+
+## Comandi primari
+
+Digitare sulla riga `Command ===>` e premere `Enter`:
+
+`FIND`, `CHANGE`, `EXCLUDE`, `FLIP`, `SHOW`, `HIDE`, `LOCATE`, `UP`, `DOWN`,
+`LEFT`, `RIGHT`, `TOP`, `BOTTOM`, `RESET`, `DELETE`/`DEL`, `SORT`, `LABEL`,
+`CAPS`, `NUM`, `BOUNDS`, `LRECL`, `MODEL`, `COLS`, `RENUM`, `HEX`, `NULLS`,
+`TABS`, `PROFILE`, `UNDO`, `REDO`, `SAVE`, `END`, `CANCEL`, `CUT`, `PASTE`,
+`RETRIEVE`, `TREE`, `JTREE`, `HELP`, `HILITE`.
+
+`TREE`, `JTREE`, `LRECL` e `MODEL` sono **estensioni del clone**, non comandi
+primari ISPF; anche `HEX RW`/`HEX RO` e il significato di `NULLS ON|OFF`
+differiscono da ISPF (vedere [Limiti noti e differenze deliberate da
+ISPF](#limiti-noti-e-differenze-deliberate-da-ispf)).
+
+`COPY`, `MOVE`, `CREATE` e `REPLACE` sono riconosciuti ma non applicabili
+localmente: usare `C`/`M`/`R` con `A`/`B`.
+
+### FIND
+
+```
+FIND string [.labela .labelb] [NEXT|ALL|FIRST|LAST|PREV]
+                            [CHARS|PREFIX|SUFFIX|WORD] [X|NX]
+                            [start_col | left_col right_col]
+```
+
+- Gli operandi possono comparire in qualsiasi posizione, anche prima della
+  stringa (`FIND ALL MIMIC` cerca `MIMIC`). Le parole chiave (`NEXT ALL FIRST
+  LAST PREV CHARS PREFIX PRE SUFFIX SUF WORD CHAR X NX`) sono sempre operandi;
+  per cercarne una come testo la si quota (`FIND 'ALL'`). Il primo token non
+  operando è la stringa; un token non operando in più dà `Invalid FIND operand`.
+- Forme della stringa (la lettera di tipo può precedere o seguire gli apici):
+
+  | Forma | Significato |
+  |---|---|
+  | `text` / `'text'` | ricerca senza distinzione di maiuscole/minuscole (predefinita) |
+  | `C'text'` | ricerca esatta, con distinzione |
+  | `X'hex'` | byte, decodificati con `Settings > Charset Hex` |
+  | `P'picture'` | stringa picture (vedere sotto) |
+  | `R'expr'` | espressione regolare Java, senza distinzione |
+  | `RC'expr'` | espressione regolare Java, con distinzione |
+
+- `X'..'`: `X'40'` è uno spazio in `IBM037`/`IBM280`/`IBM1047` e `@` in
+  `ISO-8859-1`; un byte che non esiste nel charset scelto è un errore. Cambiare
+  il charset vale anche per `RFIND`.
+- Stringhe picture: ogni posizione è una classe — `=` qualsiasi, `¬` non
+  blank, `.` non visualizzabile, `#` cifra 0-9, `-` non cifra, `@` lettera, `<`
+  minuscola, `>` maiuscola, `$` non alfanumerico; ogni altro carattere vale per
+  se stesso. La lunghezza del match è la lunghezza della picture.
+- Le espressioni regolari supportano `. * ? + | \ [] [^] {m} {m,u} {m,} ()` e
+  possono avere lunghezza variabile; l'intero match deve stare nella finestra di
+  colonne e nei `BOUNDS`. Un'espressione non valida dà `Invalid regular
+  expression`; una regex non è ammessa come string2 di `CHANGE`.
+- Direzione: un nuovo comando parte dall'alto (`NEXT`, predefinito, `FIRST`)
+  o dal basso (`PREV`, `LAST`). `ALL` conta tutte le occorrenze e si posiziona
+  sulla prima. `RFIND`/`F5`/`=` continuano dal cursore nella direzione
+  originale; alla fine dicono `Bottom of data reached`/`Top of data reached` e
+  la pressione successiva riparte dall'estremo opposto. `RESET FIND` spegne
+  l'evidenziazione (anche quella rossa di un `CHANGE` in sospeso): la ricerca
+  resta disponibile a `RFIND` e il successivo `FIND`/`F5`/`F6` la riaccende.
+- L'evidenziazione segue il testo: inserendo o cancellando righe sopra quella
+  trovata il mark si sposta nella nuova posizione (sparisce se la riga trovata
+  viene eliminata).
+- Se la riga trovata è già visibile il cursore si muove senza scroll;
+  altrimenti il testo scorre in modo che la riga trovata diventi la seconda
+  riga dati visibile. Vale per `FIND`, `FIND ALL`, `CHANGE`/`RCHANGE` ed
+  `EXCLUDE`.
+- Le scansioni lunghe si annunciano subito nella barra di stato
+  (`FIND: | 12% (240000/2000000 lines)`) e si aggiornano ogni 250 ms con uno
+  spinner, la percentuale e, per `ALL`, le occorrenze trovate/cambiate. Alla
+  fine torna il solito messaggio di risultato.
+- `Esc` interrompe una `FIND`/`FIND ALL`/`CHANGE`/`CHANGE ALL`/`EXCLUDE ALL`
+  lunga al successivo controllo ogni 1000 righe: le righe già lette restano (una
+  `CHANGE ALL` parziale conserva le sostituzioni già fatte) e la barra di stato
+  dice che è stata interrotta, ad esempio
+  `1000 occurrences changed (interrupted)`. I tasti digitati durante la
+  scansione vengono ignorati; viene letto solo `Esc`.
+- `PREFIX`/`SUFFIX`/`WORD` vincolano l'inizio o la fine della parola (delimitatore
+  è qualsiasi carattere non alfanumerico); `CHARS` è il predefinito.
+- `X`/`NX` cercano solo righe escluse/non escluse; una riga trovata diventa
+  visibile.
+- Colonne: un numero = la stringa deve iniziare lì; due numeri = una finestra
+  `left right` in cui deve cadere l'intero match (i `BOUNDS` restano il vincolo
+  più stretto). È accettato anche `3,72`.
+- `*` come stringa ripete l'ultima stringa cercata; senza una ricerca
+  precedente dice `No previous search string`. `FIND ALL` (o `FIND X`) senza
+  stringa riusa l'ultima.
+- Intervallo: `.labela .labelb` su righe con label; una singola label si estende
+  fino a `.ZLAST`. Una label mancante dà `Label .X not found`.
+- `EXCLUDE` e `SHOW` usano la stessa sintassi di `FIND`. `EXCLUDE ALL` (`X ALL`,
+  `EXC ALL`, ...) non richiede stringa: nasconde ogni riga (o l'intervallo con
+  label), come in ISPF. Per cercare la parola letterale `ALL` la si quota
+  (`X C'ALL'`). `EXCLUDE` salta le righe già escluse; `FIND` cerca anche quelle
+  e ogni occorrenza diventa visibile, quindi un `CHANGE ALL` sulle righe escluse
+  le rivela mentre sostituisce.
+- Dopo un `EXCLUDE`, `F5`/`=` restano in modalità esclusione e nascondono
+  l'occorrenza successiva; la ricerca riprende subito dopo la riga nascosta. Un
+  `FIND`, `CHANGE` o `SHOW` (intero file) chiude la catena di esclusione e `F5`
+  torna a cercare.
+- `RESET X`/`RESET EXCLUDED` mostra di nuovo le righe escluse (`N reset`), come
+  `RESET` senza operandi (che cancella anche le righe `=COLS>` e i flag
+  `==CHG>`/`==ERR>`). Gli operandi si possono combinare in qualsiasi ordine e
+  accettano un range inclusivo di due label o due numeri di riga; vedi la voce
+  `RESET` più sotto.
+- `HIDE` (`HIDE EXCLUDE`, `HIDE EXCLUDED`, `HIDE EXC`, `HIDE EX`, `HIDE X`)
+  rimuove dalla visualizzazione le righe `N Line(s) not Displayed`: le righe
+  restano escluse e al loro posto viene sottolineato il campo numero di riga
+  della riga precedente; un run nascosto all'inizio sottolinea il marker
+  `Top of Data`. `RESET HIDE` ripristina i messaggi. La modalità è stato di
+  sessione (non persistito) ed è permessa in VIEW.
+- `F5` esegue prima un comando ancora sulla riga comando (come in ISPF): con
+  `CHANGE X Y` digitato ma non ancora inviato, `F5` individua la prima `X` senza
+  cambiarla (marcatura rossa, `change pending`, la riga comando viene
+  consumata), poi `F6` la sostituisce e un altro `F5` va avanti.
+
+### CHANGE
+
+```
+CHANGE string1 string2 [.labela .labelb] [NEXT|ALL|FIRST|LAST|PREV]
+                        [CHARS|PREFIX|SUFFIX|WORD] [X|NX]
+                        [start_col | left_col right_col]
+```
+
+Forme brevi `C`, `CHA`, `CHG`. Entrambe le stringhe possono stare prima o dopo
+gli operandi (`CHANGE ALL XYZ ABC`). `string2` è decodificata come `string1`
+(`C'..'`, `X'..'`, `''` cancella il match); una parola chiave come `string2`
+deve essere quotata.
+
+- `Enter` sostituisce subito la **prima** occorrenza: il cursore va alla fine
+  del nuovo testo, il testo cambiato resta evidenziato e la riga diventa
+  modificata (annullabile). La catena di modifica resta armata.
+- `F5` (catena armata) individua l'occorrenza successiva senza cambiarla, con
+  una marcatura rossa e `Found at line N - change pending (F6 change, F5 next)`.
+- `F6` (= `RCHANGE`) sostituisce il bersaglio individuato; senza un bersaglio in
+  sospeso ripete `CHANGE` sull'occorrenza successiva; senza catena dice
+  `No change pending` in rosso. Se la riga è cambiata dopo l'individuazione, `F6`
+  la re-individua prima di sostituire.
+- A fine dati vale la convenzione di `FIND`: la prima pressione riporta
+  `Bottom of data reached`, la successiva riparte dall'alto.
+- La catena resta attiva finché non arriva un `FIND`/`EXCLUDE`/`SHOW`;
+  `RESET FIND` spegne l'evidenziazione (incluso il mark rosso del `CHANGE` in
+  sospeso) e lascia la catena armata: il successivo F5/F6 riaccende la prossima
+  occorrenza.
+- `CHANGE a b ALL` sostituisce tutte le occorrenze in una volta
+  (`N occurrences changed`); ogni riga cambiata riceve un flag `==CHG>` al posto
+  del numero di riga, il cursore va alla fine del primo testo cambiato e la
+  scansione lavora sul testo originale (così una `string2` che contiene
+  `string1` non viene riscritta all'infinito). Le righe che non possono essere
+  cambiate ricevono `==ERR>`.
+- `==CHG>`/`==ERR>` valgono solo per la sessione (mai salvati). `LOCATE
+  CHG`/`LOCATE ERR` salta alla prima riga marcata; `RESET CHANGE` e
+  `RESET ERROR` cancellano il rispettivo flag, `RESET` semplice li cancella
+  entrambi e `RESET ALL` rimuove anche le label.
+- `string2` può essere una picture `P'..'` della stessa lunghezza di `string1`:
+  `=` copia il carattere trovato, `>` lo rende maiuscolo, `<` minuscolo, gli
+  altri caratteri sono letterali. Una regex non è ammessa.
+- Intervalli, colonne, `X`/`NX` e la regola sulle parole funzionano come in
+  `FIND`. Senza `string2`: `CHANGE needs string1 and string2`.
+
+### DELETE
+
+```
+DELETE | DEL [ALL] [labela labelb] [X | NX]
+```
+
+- `labela labelb` sono inclusive; per cancellare una singola riga ripetere la
+  stessa label (`.A .A`). Una singola label è un errore. Sono accettate
+  `.ZFIRST`/`.ZLAST` e, come estensione, numeri di riga al posto delle label
+  (`DELETE 3 5`, anche misti: `DELETE .A 12`). È accettata anche la forma
+  `labela-labelb` (`.A-.B`, `5-15`).
+- Senza intervallo l'intervallo sarebbe l'intero file (`.ZFIRST .ZLAST`), quindi
+  `ALL` è obbligatorio: `DELETE ALL` cancella tutto, `DELETE ALL X` le righe
+  escluse, `DELETE ALL .A .B NX` le righe non escluse dell'intervallo. Un
+  `DELETE` nudo è rifiutato (`DELETE needs a range ... or ALL`).
+- `X` cancella solo le righe escluse, `NX` solo quelle non escluse; senza
+  `X`/`NX` va via ogni riga dell'intervallo, escluse comprese. `X` e `NX`
+  insieme sono un errore.
+- `NEXT`, `FIRST`, `PREV`, `LAST` non sono accettati (errore rosso); un terzo
+  operando dà `Too many operands in DELETE`.
+- Messaggi: `N deleted`. Label sconosciuta, intervallo invertito e riga fuori
+  intervallo sono errori rossi che non toccano il buffer e non creano passi di
+  undo. Se il filtro `X`/`NX` non trova nulla: `No lines to delete`, nessuna
+  modifica.
+- Tutte le righe cancellate sono un singolo passo di undo; le righe rimaste
+  conservano i loro flag (label, `==CHG>`, escluse) e il file resta modificato.
+  Bloccato in VIEW.
+
+### SORT
+
+```
+SORT [.ZFIRST | .ZLAST] [labela labelb] [X | NX] [field ...]
+field := [A|D] start_col [end_col]
+```
+
+- Senza operandi: un campo = l'intera parte dentro i `BOUNDS`, ascendente;
+  confronto byte per byte con il `Charset Hex` (single-byte) sui dati dentro i
+  bound.
+- `A`/`D` = ascendente/discendente, prima o dopo le colonne; se dato per un
+  campo deve essere dato per tutti.
+- `start_col [end_col]` sono colonne dati dentro i bound; senza colonna finale
+  il campo arriva al bound destro; con più campi servono sia inizio sia fine,
+  i campi non possono sovrapporsi e sono ammessi al massimo cinque campi.
+- `X` ordina solo le righe escluse, `NX` solo quelle non escluse; senza
+  `X`/`NX` si ordina tutto.
+- `.ZFIRST`/`.ZLAST` = l'intero file; `labela labelb` = le righe tra le due
+  label.
+- L'ordinamento segue sempre il `Charset Hex`, anche con `HEX OFF`:
+  `ISO-8859-1` dà `0` < `A`, mentre `IBM037` dà `A` < `0`. Un carattere
+  non rappresentabile nel charset segue tutti i caratteri rappresentabili.
+- I bound contano: solo la parte della riga dentro i bound si muove; le colonne
+  fuori restano dove sono. Con i bound predefiniti (1..LRECL) si scambiano le
+  righe intere, come sul mainframe.
+- I flag di riga (label, `==CHG>`, escluse) viaggiano con i dati.
+- L'ordinamento è stabile e `UNDO` ripristina l'ordine.
+
+### FLIP
+
+```
+FLIP [.labela [.labelb]]
+```
+
+Senza intervallo inverte l'esclusione su tutto il file; una singola label
+inverte solo quella riga (a differenza di `FIND`, dove una singola label apre un
+intervallo). Le label si possono scrivere con o senza punto; `.ZFIRST`/`.ZLAST`
+sono accettate. Ogni riga dell'intervallo passa da esclusa a visibile e
+viceversa (`N lines flipped`): solo visualizzazione, non imposta mai il
+marcatore di modifica, nessun passo di undo. Label sconosciuta o intervallo
+invertito è un errore rosso e non cambia nulla.
+
+### LOCATE e altri comandi utili
+
+- `LOCATE .label` / `L .label` va a una label; `LOCATE CHG` / `LOCATE ERR` alla
+  prima riga `==CHG>`/`==ERR>`; `LOCATE` con una stringa usa il risultato di
+  `FIND`.
+- `TOP`/`BOTTOM`, `UP`/`DOWN`/`LEFT`/`RIGHT` accettano `MAX`; `UP MAX`/`DOWN MAX`
+  vanno agli estremi dei dati.
+- `RESET` / `RES` accetta `CHANGE`, `COMMAND`, `ERROR`, `EXCLUDED`, `FIND`,
+  `HIDE`, `LABEL`, `SOURCE` (ignorato), `SPECIAL` e `ALL` in qualsiasi ordine,
+  più un range inclusivo di due label o due numeri di riga. Senza operandi fa
+  tutto tranne `LABEL`; `ALL` fa tutto, label comprese. `CHANGE`/`ERROR`
+  cancellano solo il proprio flag, `COMMAND` elimina i comandi di riga in
+  sospeso, `EXCLUDED` mostra le righe escluse, `FIND` spegne solo
+  l'evidenziazione, `HIDE` ripristina i messaggi delle righe escluse, `LABEL`
+  rimuove le label e `SPECIAL` toglie le righe
+  `=COLS>`/`=BNDS>`/`=TABS>`/`=MASK>`. Rimuove le righe ma non le definizioni
+  delle tab e della maschera (restano nel profilo di sessione).
+- `CAPS ON|OFF` e `PROFILE` sono ausili di visualizzazione e di profilo.
+  `NUM ON|OFF` (e i suoi sinonimi) è accettato per compatibilità ma non ha
+  effetto: i numeri di riga sono sempre mostrati. `PROFILE` riporta `CAPS`,
+  `BOUNDS`, `TABS`, `NULLS`, `HEX` (`visualizzazione/modifica`, ad esempio
+  `HEX OFF/RO`, `HEX ON/RW`, `HEX DATA/RO`) e `LRECL`. `NULLS ON|OFF` (stato di sessione, default `OFF`) mostra il
+  **padding formale**: le celle dalla fine del testo fino a LRECL sono
+  dipinte come `•` (U+2022) grigi. Gli spazi finali realmente presenti nella
+  riga restano spazi normali; sono formali solo le celle dopo il testo. In
+  `HEX` le celle formali mostrano spazi al posto dei nibble (sia `VERT` sia
+  `DATA`). Il flag non modifica mai il file, `FIND`/`CHANGE`/`SAVE`
+  ignorano le celle formali, e una riga più corta di LRECL mostra i bullet fino
+  alla larghezza del record (una riga vuota è tutta bullet). La selezione
+  rettangolare segue il flag: con `NULLS OFF` resta rettangolare e le celle
+  oltre il testo vengono copiate come spazi reali; con `NULLS ON` si ferma alla
+  fine del testo, sia a video sia nel buffer di copia/taglio (le celle formali
+  non vengono mai materializzate). `NULLS ON` è
+  rifiutato con `--lrecl`: un record fisso ha padding `0x00`, non spazi
+  formali. `TABS ON|OFF|STD|ALL` imposta la modalità tabs
+  (`STD`/`ALL` cambiano solo il report di `PROFILE`).
+- `LABEL name` imposta una label sulla riga corrente; `RENUM` rinumera i numeri
+  di riga visualizzati (solo visualizzazione).
+- `CUT [buffer]` / `PASTE [buffer]` usano i buffer interni con nome (vedere
+  sotto).
+- `RETRIEVE [n]` mette sulla riga comando l'n-esimo comando precedente (non
+  eseguito); `F12` fa lo stesso.
+- `SAVE`, `END`, `CANCEL`, `UNDO`, `REDO`, `HELP`.
+- `HILITE AUTO|COBOL|...|LATEX|OFF` imposta il linguaggio di evidenziazione
+  (`HILITE` da solo riporta quello corrente).
+
+### Buffer interni CUT/PASTE
+
+I marcatori `C/CC/M/MM` più `CUT [nome]` copiano (`C/CC`) o spostano (`M/MM`)
+il blocco in un buffer interno con nome dell'applicazione (non negli appunti di
+sistema); `PASTE [nome]` lo incolla sui marcatori `A/B/O/OO`. `OO` verifica che
+il numero di righe corrisponda, altrimenti non cambia nulla; `O`/`OO`
+riempiono solo le celle vuote dentro i `BOUNDS`. Il nome predefinito è
+`DEFAULT`. I buffer sono file sotto `~/.mvsedit/clip`, condivisi tra le
+finestre, quindi `CUT` in una finestra e `PASTE` in un'altra funzionano.
+
+### TREE / JTREE (albero delle chiamate COBOL)
+
+`TREE` (e `JTREE`) apre una nuova finestra con l'albero delle chiamate
+`PERFORM` di un programma COBOL. Il programma deve essere riconosciuto o
+impostato come COBOL (`HILITE COBOL`), altrimenti il comando risponde in rosso.
+`TREE` parte dalla prima label della `PROCEDURE DIVISION`; `TREE label` da
+quella label.
+
+- Ogni `PERFORM label` diventa figlio del ramo che lo contiene, nell'ordine in
+  cui compare nel sorgente; il codice di una label finisce al primo `EXIT` (o
+  alla label successiva, se prima).
+- Un `PERFORM` di una label assente dal file (sta in una `COPY` della procedure
+  division) è mostrato tra parentesi: `(FINE-DUMP)`.
+- Un `PERFORM` che torna su un antenato (un ciclo) è marcato con `*` (`A*`) e
+  l'attraversamento si ferma lì, così un ciclo non gira all'infinito.
+- Le `SECTION` hanno un codice che finisce alla `SECTION` successiva (o a fine
+  file), non al primo `EXIT`; il nodo section è marcato `(section)`.
+- Le prime sei colonne (area di sequenza) sono ignorate nella ricerca delle
+  label; la colonna 7 è l'indicatore: uno spazio significa formato fisso e la
+  label sta nelle colonne 8-11 (Area A), altrimenti la label è dove inizia il
+  testo.
+- Le chiamate esterne compaiono come foglie con `>>`: `CALL 'PROG' USING ...` →
+  `>> PROG (call)` (il contenuto del letterale, senza apici; una variabile
+  mostra il nome della variabile), e `LINK PROGRAM(x)` dentro
+  `EXEC CICS ... END-EXEC` → `>> x (link)` (l'operando `PROGRAM(...)` può
+  estendersi su più righe). I programmi esterni non vengono espansi.
+
+`TREE` apre un'area di testo in sola lettura (font fisso, selezionabile e
+copiabile); `JTREE` mostra lo stesso albero come `JTree`, inizialmente tutto
+chiuso, con menu contestuale (`Expand`, `Collapse`, `GOTO`). `GOTO` esegue
+`L n` sulla label del nodo cliccato; è disabilitato sui nodi esterni `>> ...` e
+sui nodi `(LABEL)` non presenti nel file. `TREE` è ammesso solo sotto 200.000
+righe (e, in VIEW, sotto circa 256 MB stimati).
+
+## Visualizzazione esadecimale
+
+- `HX` (prefisso) mostra la riga marcata in esadecimale: due righe sotto la
+  riga di caratteri, la prima con i nibble alti e la seconda con quelli bassi,
+  una cella per carattere dalla colonna 9. `HXn` agisce su `n` righe;
+  `HXX`/`HXX..HXX` su un blocco. Entrambi commutano: se la prima riga marcata è
+  già esadecimale, il comando spegne la visualizzazione per il gruppo.
+- `HEX` (primario) imposta la modalità esadecimale dell'intera finestra:
+  `HEX ON` (`HEX VERT`) mostra i nibble sotto ogni riga, `HEX DATA` mostra una
+  stringa esadecimale continua (due caratteri per byte, su due righe), `HEX OFF`
+  spegne la modalità e cancella ogni `HX`/`HXX`. `HEX` senza operando commuta
+  off/on. Un blocco esadecimale è chiuso da una sottile riga bianca e occupa tre
+  righe (testo, nibble alti, nibble bassi). Le righe di caratteri, il righello
+  `=COLS>`, le righe `=BNDS>`/`=TABS>`/`=MASK>` e il segnaposto delle righe escluse non
+  vengono mai mostrati in esadecimale.
+- I byte visualizzati provengono da `Settings > Charset Hex` (code page EBCDIC
+  sul mainframe; qui `ISO-8859-1` per default). Con un charset multibyte un
+  carattere che non sta in un byte mostra `-` (non modificabile) su entrambe le
+  righe. Ogni carattere occupa **una cella**, compreso un carattere UTF-8 a
+  4 byte (una coppia surrogata in Java): mostra un solo `-` per riga e il testo
+  che segue resta allineato al cursore. La riga di caratteri è disegnata cella
+  per cella come un 3270: un
+  `TAB`, un segno a larghezza zero o un glifo con avanzamento diverso resta
+  comunque nella sua cella, così le righe esadecimali non si spostano mai
+  rispetto al testo e al cursore.
+- `HEX RW` / `HEX RO` scelgono se le righe dei nibble sono campi modificabili
+  (**stato di sessione**, non salvato; una nuova finestra parte in `HEX RO`).
+  È una differenza voluta da ISPF, dove le righe esadecimali sono sempre
+  modificabili: qui partono in sola lettura (nibble blu, il cursore le salta) e
+  vengono sbloccate con `HEX RW` (verdi, il cursore vi entra con le frecce o un
+  clic). `TAB`/`Shift+Tab` saltano le due righe. `HEX DATA` non è mai
+  modificabile ed è incompatibile con `HEX RW` (`Error: HEX DATA is
+  incompatible with HEX RW`, e viceversa).
+- Digitando un nibble si ricostruisce il byte e lo si ridecodifica con il
+  *Charset Hex*; il carattere resta la fonte di verità e cambiando il carattere
+  si ricalcolano i nibble. Un byte senza un singolo carattere nel charset è
+  rifiutato (`Invalid hex value for current charset`); un tasto non esadecimale
+  dà `Invalid hexadecimal digit` (messaggi rossi, la tastiera non si blocca).
+  Dopo un nibble valido il cursore avanza di una cella. `HEX OFF` (o il toggle
+  `HEX`) spegne la visualizzazione e conserva `RW`/`RO`.
+- I caratteri di controllo (C0 `00`-`1F`, `DEL` `7F`, C1 `80`-`9F` e il trattino
+  morbido `AD`) sono disegnati come `□` (U+25A1) sullo schermo, un carattere per
+  cella; il file conserva il valore originale. Scrivere `0A`/`0D` con `HEX RW`
+  è accettato ma avverte che il byte spezzerà il record in due al caricamento
+  successivo.
+- In modalità a **record a lunghezza fissa** (`--lrecl`) le righe esadecimali
+  mostrano i byte grezzi del file finché `Charset Hex` coincide con il charset
+  di lettura. Scegliendo un altro `Charset Hex` il menu diventa efficace: i
+  nibble sono mappati dal testo logico con quel charset e, in EDIT, il padding
+  oltre il testo è `0x00` (in VIEW è il byte spazio del charset scelto); un
+  carattere che non è un byte mostra `-`. La ricodifica è lossy per costruzione
+  (due byte che decodificano allo stesso carattere tornano come uno). Il
+  messaggio di stato dice quale
+  sorgente è in uso: `Charset Hex ... (fixed records: the file bytes)` oppure
+  `... (fixed records: bytes mapped from the text)`.
+
+## Evidenziazione della sintassi
+
+Il linguaggio è rilevato dall'estensione e dal contenuto e può essere forzato
+dal menu `Language` o con `HILITE`. Supportati: COBOL, BMS, JCL, REXX, pannelli
+ISPF, C/C++, Java, XML, HTML, YAML, JSON, SQL, Bash, Batch, Properties/INI,
+CSS, JavaScript, TypeScript e LaTeX. Tutti i lexer sono integrati; non serve
+alcuna libreria esterna.
+
+COBOL usa il formato fisso: colonne 1-6 gialle, colonna 7 come indicatore
+(`*`/`/` significa riga di commento, ciano dalla colonna 7), colonne 73-80
+gialle, stringhe tra apici bianche, testo normale verde, Area A blu,
+`EXEC..END-EXEC` ciano scuro. Le parole chiave sono rosse. L'Area A accetta
+anche nomi di paragrafo che iniziano con cifre (`000-Main-Logic.`). Il loader
+tollera anche i record numerati in stile screenshot (sei colonne di sequenza più
+l'indicatore).
+
+Gli altri linguaggi colorano commenti, stringhe, numeri, parole chiave,
+attributi, chiavi e tag con la palette esistente; per i linguaggi simili a C le
+direttive `#include`/`#define` sono blu. JCL colora il campo nome, gli operatori
+(`JOB EXEC DD PROC PEND SET IF THEN ELSE INCLUDE JCLLIB`), i nomi degli operandi
+prima di `=` e le stringhe tra apici. CSS colora i selettori come sezioni, le
+proprietà come chiavi, le at-rule come parole chiave, i numeri con unità e i
+colori esadecimali come numeri. JavaScript e TypeScript condividono un lexer
+(parole chiave ECMAScript più tipi e modificatori TypeScript, template literal
+tra apici inversi che possono continuare sulle righe successive). LaTeX colora i
+comandi (`\section`, `\frac`, `\%`, `\\`) come parole chiave, i nomi degli
+ambienti in `\begin{...}`/`\end{...}` come sezioni, i commenti `%` fino a fine
+riga, la matematica (`$...$`, `$$...$$`, `\(...\)`, `\[...\]` e gli ambienti
+matematici) come variabili e il testo letterale di `\verb|...|` e di
+`verbatim`/`lstlisting`/`minted` come stringhe; la matematica display e il
+verbatim possono continuare sulle righe successive.
+
+## VIEW e file di grandi dimensioni
+
+Un file può essere aperto in **VIEW** invece che in EDIT. In VIEW il contenuto
+resta su disco e viene letto su richiesta; il buffer è in sola lettura.
+
+- VIEW viene scelto all'apertura in base a una stima della memoria necessaria
+  (un campione dei primi 256 KB); se anche un'apertura in EDIT esaurisce la
+  memoria, il file viene riaperto in VIEW con la nota `Opened in VIEW: out of
+  memory`. Si forza con `--view` (nessun effetto senza file). Un file a record
+  fissi (`--lrecl`) apre in VIEW quando il charset non è biunivoco o quando è
+  troppo grande per l'EDIT; `--view` lo forza sempre.
+- La riga del titolo inizia con il tag `EDIT` o `VIEW`, poi due spazi e il nome
+  del dataset; i numeri di riga del prefisso sono blu in VIEW (verdi in EDIT).
+- L'indice è costruito in background: la finestra compare subito, il terminale
+  resta bloccato (come una cella protetta) e la barra di stato mostra
+  `VIEW: indexing NN%`; al termine `VIEW (read-only): N lines` (più eventuali
+  note di apertura). Ogni tasto durante l'indicizzazione è rifiutato con
+  `VIEW: indexing NN% - keyboard locked` e i menu (Save, Open, End, ...) sono
+  disabilitati. `Esc` non sblocca nulla finché l'indice non è pronto.
+- Consentiti: lettura e navigazione (`FIND`/`RFIND`, `LOCATE`, `TOP`/`BOTTOM`,
+  `UP`/`DOWN`/`LEFT`/`RIGHT`, scroll col mouse, clic/trascinamento/doppio clic,
+  `Shift+frecce`, `Ctrl+C`), `EXCLUDE`/`FLIP`/`SHOW` e i prefissi `X`/`XX`/`S`/
+  `SS`, `HEX`, `COLS`, `BOUNDS`, `PROFILE`, `TABS`, `NUM`, `LABEL`, `NULLS`,
+  `HX`/`HXX`,
+  `C`/`CC`, `CUT` (solo copia), `RESET`, `RETRIEVE`, `HILITE`, `HELP`, `END`,
+  `CANCEL`.
+- Bloccati (tastiera bloccata, Reset = `Esc`): `CHANGE`/`RCHANGE`, `DELETE`,
+  `SORT`, `UNDO`/`REDO`, `CAPS`, `SAVE`/`SAVE AS`, `PASTE`,
+  `CUT` rettangolare, digitazione nei dati, marcatori, righe
+  `=BNDS>`/`=TABS>`/`=MASK>` e messaggio delle righe escluse; prefissi `M`/`MM`,
+  `A`/`B`/`O`/`OO`, `I`/`In`, `D`,
+  `R`/`RR`, `TE`/`TF`/`TS`, `UC`/`LC`, `<<`/`>>`/`((`/`)`. Il tentativo mostra
+  un rosso `Command not available in VIEW (read-only): <command>` e blocca la
+  tastiera; i marcatori del prefisso restano al loro posto per poterli
+  correggere.
+- L'uso di memoria resta costante: solo le righe mostrate sono tenute (lette su
+  richiesta), con una cache limitata delle righe decodificate e una finestra di
+  stati di evidenziazione. Un file da 2 GB (26,8 milioni di record con
+  `--lrecl`) si apre, salta alla riga 20.000.000 e scorre avanti e indietro con
+  un heap da 96 MB. Il prezzo: un salto in un'area mai letta oltre 20.000 righe
+  riparte da uno stato neutro, quindi un costrutto multi-riga che attraversa il
+  salto può essere colorato in modo approssimativo; scorrendo o tornando
+  indietro lo stato esatto viene ripristinato.
+
+### Record a lunghezza fissa (`--lrecl`)
+
+Un file di byte può essere letto come una sequenza di **record di `LRECL`
+byte** invece che di righe di testo: la divisione è a passi di byte, quindi un
+file EBCDIC senza interruzioni di riga (o con byte 0x0A/0x0D che non sono fini
+riga) appare comunque come una griglia di record.
+
+```bash
+java -jar mvsedit-clone-1.0.0-B1-SNAPSHOT.jar --charset IBM037 --lrecl 250 data.dat
+```
+
+- `--charset` accetta **qualunque charset JVM single-byte** (la stessa regola del
+  menu `Charset Hex`: un byte = un carattere, EBCDIC incluso), non solo i
+  charset già selezionati nel menu: `ISO-8859-1` (sinonimo `latin1`), `IBM037`,
+  `IBM280`, `IBM1047`, `IBM037-B`, `IBM273-B`, ma anche `IBM500`, `IBM850`,
+  `windows-1252`, `KOI8-R`, `TIS-620`, `x-MacRoman`, ... Il nome è quello di
+  `Charset.forName` (senza distinzione di maiuscole, alias inclusi). Per le
+  varianti `-B`, `--charset` accetta anche le grafie `<base>B`, `<base>_B` e
+  `<base>-B-one-to-one` (`ibm037b`, `ibm037_b`, ...), ma solo se il base ha
+  davvero una variante. I charset multibyte (`UTF-8`, `UTF-16/32`, quelli CJK)
+  e quelli senza encoder sono rifiutati: un byte non sarebbe un carattere.
+  Senza `--charset` si usa `ISO-8859-1`; da solo (senza `--lrecl`) cambia solo
+  la lettura, non la divisione in righe. Il charset scelto diventa anche il
+  `Charset Hex` **di quella finestra** (il menu lo mostra, la preferenza
+  salvata non viene riscritta), così le righe esadecimali e `FIND X'..'`
+  lavorano sui byte reali del file.
+- Le varianti EBCDIC **biunivoche** (`IBM037-B`, `IBM273-B`, ... 28 in tutto)
+  tengono distinti tutti i byte: le tabelle EBCDIC della JVM mandano sia 0x15
+  sia 0x25 a U+000A e ricodificano solo 0x15, quindi un byte 0x25 non
+  sopravviveva al round trip. La variante `-B` mappa 0x25 su LF e 0x15 su NEL,
+  e il ritorno è altrettanto esatto; gli altri 254 byte sono quelli del base.
+  Sono provider di charset della JVM, quindi compaiono in
+  `Charset Hex > Select...` e sono accettate da `--charset`. `IBM1047` e
+  `x-IBM1097` sono già biunivoci e mantengono la mappatura Java senza suffisso.
+- `--lrecl N` richiede un intero `> 0`. Senza `--view` il charset decide il
+  modo: un charset **biunivoco** apre in **EDIT** con quel charset; un EBCDIC
+  del gruppo A apre in EDIT con la variante `-B` (per esempio `--charset
+  IBM037` usa `IBM037-B`, con un messaggio in barra di stato); ogni altro
+  charset single-byte apre in **VIEW** con il charset originale, perché un byte
+  non tornerebbe esattamente. `--view` forza sempre la VIEW con il charset
+  originale (nessuna conversione a `-B`), e un file troppo grande per l'EDIT
+  apre in VIEW con il charset originale. La larghezza non ha un limite superiore
+  artificiale (è un `int`); non viene mai ricalcolata dal contenuto e non si
+  cambia. La barra di stato mostra `FIXED n` e un doppio clic spiega che la
+  lunghezza viene dal file.
+- In **EDIT** il testo in memoria è **logico**: un record corto resta corto
+  (niente padding sintetico), mentre `HEX` e il salvataggio materializzano il
+  record. Su disco ogni record è sempre esattamente `LRECL` byte: il testo è
+  codificato con il charset di lettura e completato con `0x00`, senza alcun
+  terminatore di riga. Quindi `SAVE`/`SAVE AS` scrivono sempre record fissi
+  binari. Un file vuoto ha 0 record; il primo `I`/`Enter` crea una riga logica
+  vuota, salvata come un record di `LRECL` byte zero. La digitazione,
+  `CHANGE`/`F6`, l'incolla o qualunque operazione che farebbe crescere una riga
+  oltre `LRECL` viene rifiutata (niente troncamenti silenziosi); un carattere
+  non codificabile nel charset di lettura fa fallire il salvataggio con un
+  messaggio esplicito.
+- `HEX` mostra i byte grezzi del file su tutto il record, padding `0x00`
+  incluso, finché `Charset Hex` coincide con il charset di lettura (vedere
+  [Visualizzazione esadecimale](#visualizzazione-esadecimale)); con un altro
+  charset i nibble si ricavano dal testo logico e il padding resta `0x00`.
+  `NULLS ON` è rifiutato sui record fissi
+  (`NULLS ON is incompatible with fixed records (padding is 0x00)`).
+- **Charset File** resta attivo: cambiarlo salva la preferenza e sposta il
+  radio, ma un buffer fixed continua a usare il charset di lettura (la barra di
+  stato resta neutra e un messaggio lo spiega).
+- In **VIEW** il comportamento è invariato: righe = `ceil(size / LRECL)`, un
+  file vuoto ha 0 righe, l'ultimo record più corto è mostrato completato con il
+  byte spazio del charset (0x40 in EBCDIC, 0x20 in Latin-1), l'apertura è
+  istantanea (la riga `n` è il blocco a `n × LRECL`) e il messaggio è
+  `FIXED record 250 byte, IBM037 - VIEW (read-only): N lines`.
+- Replace, drag & drop, `Open` e `New Window` aprono sempre in **modo testo
+  standard**: il modo fixed si attiva solo da riga di comando con `--lrecl`. Un
+  file fixed salvato e poi riaperto dalla GUI torna quindi testo: è voluto, non
+  c'è rilevamento automatico del formato.
+- I byte di controllo sono mostrati come `□` sulla riga di caratteri, come
+  ovunque: in EBCDIC l'intervallo di controllo è 0x00-0x3F (0x40 è lo spazio);
+  in ASCII/Latin-1 è 0x00-0x1F più 0x7F.
+
+## Set di caratteri
+
+`Settings` offre due charset indipendenti:
+
+- **Charset Hex** decodifica i byte di `FIND X'..'` e delle righe `HX`/`HEX`.
+  Sono offerti solo charset single-byte (un byte deve essere un carattere),
+  EBCDIC incluso; il menu parte con `ISO-8859-1` e `IBM037`.
+- **Charset File** è la codifica usata per leggere e scrivere i file. Sono
+  offerti solo charset con terminatori di riga ASCII: EBCDIC, UTF-16/32 e i
+  charset stateful `ISO-2022-*` non compaiono mai (un file EBCDIC a record
+  fissi si apre con `--charset`/`--lrecl`). Il menu parte con `UTF-8` e
+  `ISO-8859-1`.
+
+Entrambi i menu mostrano solo i charset scelti; `Select...` apre il selettore:
+
+- Sinistra: un albero di tutti i charset della JVM raggruppati per famiglia
+  (`UNICODE`, `ISO`, `DOS`, `EBCDIC`, `WINDOWS`, `MAC`, `ASIA`, `ALTRO`),
+  chiusi all'apertura, con il codice e una descrizione breve quando disponibile.
+- Destra: i charset selezionati nell'ordine del menu, solo codice; il primo è il
+  ripiego se il charset attivo viene rimosso.
+- Doppio clic (o `Aggiungi`) aggiunge in coda; doppio clic nella lista (o
+  `Rimuovi`) rimuove. Il charset attivo (spuntato) è in grassetto e non può
+  essere rimosso. `OK` applica e salva subito, `Annulla`/`Esc` lascia tutto
+  com'era. Una lista vuota significa i default. Due caselle filtrano **solo
+  l'albero**, sono spente a ogni apertura e non vengono salvate: `Mostra
+  varianti legacy` mostra anche le varianti legacy `x-*` (i charset Mac, che
+  esistono solo come `x-Mac*`, sono sempre visibili), mentre `EBCDIC
+  one-to-one` tiene solo gli EBCDIC che mappano ogni byte in modo biunivoco —
+  i 28 charset base vengono sostituiti dalle varianti `-B`, e `IBM1047`/
+  `x-IBM1097` restano com'erano. Menu e lista scelti non sono filtrati, quindi
+  possono contenere sia un base sia la sua variante `-B`. Il popup usa i font
+  predefiniti dell'interfaccia, non il font del terminale.
+
+Entrambi i charset sono salvati subito al cambiamento (con più finestre vince
+l'ultima modifica) e ripristinati all'avvio. Cambiare `Charset File` **non**
+rilegge il file aperto: vale dal successivo `OPEN`/`SAVE`.
+
+Aprendo con `--charset C` viene spuntato **C** in `Charset Hex`: se C è già in
+lista viene selezionato il suo radio, altrimenti compare una voce extra
+temporanea (tooltip che indica che è il charset di apertura), valida per quella
+finestra e mai salvata — la lista salvata e il charset attivo restano com'erano,
+e la voce sparisce alla chiusura della finestra.
+
+Lettura e scrittura usano `Settings > Charset File`. Con `UTF-8`, un file che non
+è UTF-8 valido viene letto come `ISO-8859-1` con un avviso (niente buffer vuoto,
+niente caratteri di sostituzione); con altri charset non c'è validazione, quindi
+un charset sbagliato dà testo illeggibile (i byte non validi diventano U+FFFD)
+senza errori. Il salvataggio usa sempre l'impostazione corrente, quindi dopo un
+fallback un `SAVE` riscrive il file come UTF-8. Il charset con cui è stato letto
+il file corrente compare in grassetto a sinistra nella barra di stato (rosso +
+tooltip se differisce dall'impostazione).
+
+## File e salvataggio
+
+- Ogni file è **testo libero**: una riga del file = un record, tenuto intero
+  (nessun troncamento a 72 colonne, nessuna area di numerazione di sequenza). Il
+  vecchio layout dedicato `FB80` non c'è più.
+- **LRECL** è il numero massimo di caratteri per riga: è il limite destro dello
+  scroll orizzontale. All'apertura è la lunghezza della riga più lunga (80 per un
+  file nuovo). È mostrato a destra nella barra di stato (`LRECL 80`); un doppio
+  clic apre un popup per cambiarlo. Non c'è un limite superiore artificiale; il
+  limite reale è la memoria, e una riga oltre il tetto VIEW di 4 MB mostra solo
+  le prime colonne, con una nota di apertura. Ridurre LRECL fa adattare la
+  finestra al record; non tronca mai il testo esistente. Una digitazione che
+  farebbe crescere una riga oltre LRECL viene rifiutata: la tastiera si blocca
+  (`Esc` per il reset), così il testo digitato non va perso in un troncamento
+  silenzioso. Sovrascrivere celle dentro una riga già più lunga resta possibile,
+  purché la riga non cresca ulteriormente.
+- `SAVE` scrive le righe 1:1, senza padding, in modo atomico (file temporaneo
+  nella stessa cartella + rename) e controlla la dimensione: un'interruzione
+  lascia intatto il file precedente, mai un file scritto a metà. Il buffer è
+  marcato salvato solo dopo una scrittura riuscita; un fallimento mostra
+  `Save failed: ...` in rosso e `END` continua ad avvertire. `SAVE` senza file
+  (o con un `Save As` annullato) non scrive nulla e non cancella il flag di
+  modifica.
+- I file nuovi sono creati `0644` (`rw-r--r--`; la umask può solo restringerlo).
+  I file sovrascritti conservano gli attributi esistenti: permessi POSIX,
+  gruppo e proprietario (dove il sistema lo consente), read-only/nascosto/
+  sistema/archivio e ACL Windows, ACL dove la vista esiste. La copia è best
+  effort: un attributo rifiutato non fa mai fallire il salvataggio.
+
+## Limiti noti e differenze deliberate da ISPF
+
+- Le righe esadecimali partono **in sola lettura** (`HEX RO`) e vengono
+  sbloccate con `HEX RW`; ISPF le tiene sempre modificabili.
+- `TREE`/`JTREE`, `LRECL` e `MODEL` sono estensioni del clone, non comandi
+  primari ISPF.
+- `NULLS ON|OFF` mostra il padding formale fino a LRECL come bullet grigi (solo
+  visualizzazione) ed è rifiutato sui record fissi; in ISPF `NULLS` riguarda i
+  null nel dato.
+- In VIEW, `CUT` copia soltanto: le righe non vengono mai rimosse.
+- L'editor lavora su testo libero; l'area di sequenza di sei colonne e
+  l'indicatore di colonna 7 sono contenuto normale del file (il highlighter
+  COBOL li riconosce comunque).
+- Una riga è materializzata fino a 4 MB in VIEW (e per i record fissi): oltre
+  viene mostrata solo la testa, con una nota. EDIT non ha questo tetto.
+- `F4` non è associato.
+- Un byte EBCDIC che decodifica a U+000A viene copiato in un buffer di clip
+  interno come spazio (un file di clip tiene una riga per record).
+
+## Documentazione
+
+- `README.md` — lo stesso manuale in inglese.
+- `help.txt` (nelle risorse dell'applicazione) — un riassunto condensato di questo manuale.
+- `F1` / `HELP` nell'editor — un riferimento rapido condensato; il menu
+  `Help` apre anche i riferimenti ai comandi di riga e ai comandi primari.
+- `README.md` della radice del progetto — come compilare e installare.

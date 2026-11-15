@@ -1,0 +1,3660 @@
+package mvsedit.control;
+
+import mvsedit.cobol.CobolTree;
+import mvsedit.highlight.Language;
+import mvsedit.highlight.LanguageDetect;
+import mvsedit.highlight.LanguagePref;
+import mvsedit.i18n.Messages;
+import mvsedit.edit.ClipStore;
+import mvsedit.edit.RectBlock;
+import mvsedit.edit.RectMark;
+import mvsedit.edit.SysClip;
+import mvsedit.edit.WordNav;
+import mvsedit.io.Adapters;
+import mvsedit.io.FreeTextAdapter;
+import mvsedit.io.FixedRecordAdapter;
+import mvsedit.io.view.ViewSession;
+import mvsedit.model.Buffer;
+import mvsedit.charset.CharsetContext;
+import mvsedit.charset.CharsetSelection;
+import mvsedit.model.HexEdit;
+import mvsedit.model.Line;
+import mvsedit.model.ScrollMode;
+import mvsedit.model.ScrollPref;
+import mvsedit.prefix.ClipPaste;
+import mvsedit.prefix.GapCommands;
+import mvsedit.prefix.InsertPending;
+import mvsedit.prefix.PendingCopyMove;
+import mvsedit.prefix.PrefixEngine;
+import mvsedit.prefix.TextEntry;
+import mvsedit.primary.PrimaryEngine;
+import mvsedit.primary.PrimaryParser;
+import mvsedit.primary.ScanPump;
+import mvsedit.primary.ResetSpec;
+import mvsedit.scroll.ScrollEngine;
+import mvsedit.view.CmdRow;
+import mvsedit.view.Antialias;
+import mvsedit.view.AppIcon;
+import mvsedit.view.EditFrame;
+import mvsedit.view.EditPanel;
+import mvsedit.view.HelpText;
+import mvsedit.view.HexView;
+import mvsedit.view.KbdMode;
+import mvsedit.view.MarkerRules;
+import mvsedit.view.RowFlags;
+import mvsedit.view.ScreenGeometry;
+import mvsedit.view.ScreenGrid;
+import mvsedit.view.TextColumns;
+import mvsedit.view.TreeWindow;
+import mvsedit.view.VisibleLines;
+import mvsedit.view.WindowPlace;
+import java.awt.AWTEvent;
+import java.awt.EventQueue;
+import java.awt.FileDialog;
+import java.awt.RenderingHints;
+import java.awt.Toolkit;
+import java.awt.event.KeyAdapter;
+import java.awt.event.KeyEvent;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import javax.swing.*;
+
+/** Keyboard-centric dispatcher: grid editing, Enter execution, PF-keys. */
+public class EditController {
+  private final Buffer buf;
+  private final EditFrame frame;
+  private final EditPanel panel;
+  private final PrefixEngine prefixEngine = new PrefixEngine();
+  private final PrimaryEngine primaryEngine = new PrimaryEngine();
+  private final ScrollEngine scrollEngine = new ScrollEngine();
+  private Path file;
+  private List<String> rectClip = new ArrayList<>(); // rectangular clipboard (data cells)
+  private String lastCommand = "";
+  private String tabsFoldMessage = ""; // =TABS> line command consumed by the last Enter
+  private String maskFoldMessage = ""; // =MASK> line command consumed by the last Enter
+  private String rulerFoldMessage = ""; // =COLS> line command consumed by the last Enter
+  private String bndsFoldMessage = ""; // =BNDS> line command consumed by the last Enter
+  private final CommandHistory history = new CommandHistory(); // RETRIEVE / F12 stack
+  private final KeyboardLock lock = new KeyboardLock();
+  private boolean escArmed = false;
+  /** RESET FIND turned the highlight off; a fresh FIND/CHANGE turns it on again. */
+  private boolean findHighlightOff = false;
+  private final CtrlTap ctrlTap = new CtrlTap();
+  private KbdMode kbdMode = KbdMode.PC;
+  private boolean kbdDirty = false; // save on exit only if switched here (no cross-window clobber)
+  private Antialias antialias = Antialias.HRGB;
+  private String charsetFind = "ISO-8859-1"; // Settings > Charset Hex (nome canonico)
+  private String charsetSave = "UTF-8";      // Settings > Charset File (nome canonico)
+  /** VIEW: indice in costruzione, terminale bloccato (progresso in barra di stato). */
+  private boolean busy;
+  /** VIEW: la finestra ha gia' annunciato "pronta" (i listener possono arrivare due volte). */
+  private boolean viewAnnounced;
+  /** La finestra e' stata chiusa: i callback del worker VIEW non devono toccarla. */
+  private boolean disposed;
+
+  public EditController(Buffer buf, Path file) {
+    this(buf, file, ScreenGeometry.load());
+  }
+
+  public EditController(Buffer buf, Path file, ScreenGeometry geom) {
+    this.buf = buf;
+    this.file = file;
+    this.frame = new EditFrame(buf, geom);
+    this.panel = frame.getEditPanel();
+    wire();
+    Language start = buf.getLanguageOverride();
+    if (start == null || start == Language.AUTO) start = LanguagePref.load();
+    applyLanguage(start);
+    kbdMode = KbdMode.load();
+    frame.setKeymap(kbdMode);
+    antialias = Antialias.load();
+    frame.setAntialias(antialias);
+    panel.setAntialias(antialias);
+    applyChromeAntialias(antialias);
+    CharsetSelection hex = CharsetSelection.load(CharsetContext.HEX);
+    charsetFind = hex.active();
+    frame.setCharsetFind(charsetFind);
+    primaryEngine.setCharset(hex.activeCharset());
+    panel.setHexCharset(hex.activeCharset()); // HX/HXX rows use the same charset
+    charsetSave = CharsetSelection.load(CharsetContext.FILE).active();
+    frame.setCharsetSave(charsetSave);
+    frame.setCmdRow("", ScrollPref.load());
+    if (buf.isFixedLrecl()) {
+      // un fixed resta sul charset di lettura: la status bar non diventa rossa
+      // per un Charset File diverso (il modo e' fissato da --lrecl)
+      if (!buf.getOpenNote().isEmpty()) say(buf.getOpenNote(), false);
+    } else if (!buf.getReadCharset().equalsIgnoreCase(charsetSave)) {
+      say("Read as " + buf.getReadCharset() + " (not valid " + charsetSave + ")", false);
+    }
+    if (buf.isView()) attachView();
+  }
+
+  /**
+   * Charset di apertura ({@code --charset}): diventa il <i>Charset Hex</i> di
+   * questa finestra <b>senza toccare le preferenze</b>. Se non e' fra quelli
+   * scelti, il menu ne mostra una voce in piu' (temporanea, non salvata) con il
+   * radio attivo; barra di stato, nibble delle righe hex e {@code FIND X'..'}
+   * usano lo stesso charset.
+   */
+  public void setOpeningCharset(java.nio.charset.Charset cs) {
+    if (cs == null) return;
+    charsetFind = cs.name();
+    frame.setCharsetFind(charsetFind);
+    frame.setCharsetFindExtra(charsetFind);
+    primaryEngine.setCharset(cs);
+    panel.setHexCharset(cs);
+  }
+
+  /**
+   * VIEW: aggancia il listener della sessione. Se l'indice e' gia' pronto si
+   * annuncia subito, altrimenti il terminale resta bloccato e la barra di stato
+   * mostra l'avanzamento (la finestra intanto e' gia' aperta).
+   */
+  private void attachView() {
+    ViewSession session = buf.getView();
+    if (session == null) return;
+    viewAnnounced = false;
+    if (session.isReady()) { viewReady(); return; }
+    busy = true;
+    frame.setStatus("VIEW: indexing 0%", false);
+    session.addListener(new ViewSession.Listener() {
+      @Override public void progress(long read, long total) {
+        SwingUtilities.invokeLater(() -> {
+          if (disposed || !buf.isView()) return;
+          int pct = total <= 0 ? 99 : (int) Math.min(99, read * 100 / total);
+          frame.setStatus("VIEW: indexing " + pct + "%", false);
+        });
+      }
+      @Override public void ready() {
+        // dal worker: il resto della UI vive sull'EDT
+        SwingUtilities.invokeLater(() -> { if (!disposed) viewReady(); });
+      }
+      @Override public void failed(Throwable error) {
+        SwingUtilities.invokeLater(() -> {
+          if (disposed) return;
+          busy = false;
+          String msg = "VIEW open failed: " + describeError(error);
+          say(msg, true);
+          frame.setStatus(msg, true);
+          panel.requestFocusInWindow();
+        });
+      }
+    });
+  }
+
+  /** Indice VIEW pronto: LRECL/charset, lingua, header, messaggio di apertura. */
+  private void viewReady() {
+    if (viewAnnounced || disposed) return;
+    viewAnnounced = true;
+    busy = false;
+    buf.refreshViewMeta();
+    applyLanguage(buf.getLanguageOverride());
+    panel.setGridRow(0);
+    panel.setGridCol(0);
+    frame.refreshHeader(buf);
+    panel.repaint();
+    String note = buf.getOpenNote();
+    String msg = "VIEW (read-only): " + buf.size() + " lines";
+    if (note != null && !note.isEmpty()) msg = note + " - " + msg;
+    String trunc = ViewSession.truncationNote(buf.getLrecl());
+    if (!trunc.isEmpty()) msg = trunc + " - " + msg; // riga lunghissima tagliata
+    say(msg, false);
+    frame.setStatus(msg, false);
+    caretToCommand(); // stessa posizione di apertura (HOME), anche se l'indice arriva dopo
+  }
+
+  private static String describeError(Throwable t) {
+    if (t == null) return "unknown error";
+    String m = t.getMessage();
+    return (m == null || m.isEmpty()) ? t.getClass().getSimpleName() : m;
+  }
+
+  /** True mentre la VIEW sta indicizzando: ogni input e' rifiutato. */
+  private boolean isBusy() { return busy; }
+
+  /** Blocca un input durante l'indicizzazione VIEW (messaggio in rosso). */
+  private boolean busyGate() {
+    if (!busy) return false;
+    ViewSession s = buf.getView();
+    int pct = s == null ? 0 : s.percent();
+    say("VIEW: indexing " + pct + "% - keyboard locked", true);
+    frame.setStatus("VIEW: indexing " + pct + "%", false);
+    return true;
+  }
+
+  /** (Re)resolve effective language: override > extension > content. */
+  public Language applyLanguage(Language override) {
+    if (override == null) override = LanguagePref.load();
+    buf.setLanguageOverride(override);
+    String name = file == null ? buf.getDatasetName() : file.getFileName().toString();
+    Language eff = LanguageDetect.resolve(override, name, buf);
+    panel.setLanguage(eff);
+    frame.setLanguage(override);
+    return eff;
+  }
+
+  /** HILITE command (ISPF-like). @return message or null when not a HILITE command. */
+  String tryHiLite(String raw) {
+    if (raw == null) return null;
+    String t = raw.trim();
+    if (t.isEmpty()) return null;
+    String up = t.toUpperCase();
+    if (!up.equals("HILITE") && !up.startsWith("HILITE ") && !up.equals("HI") && !up.startsWith("HI ")) return null;
+    String[] parts = t.split("\\s+");
+    Language lang = parts.length < 2 ? Language.AUTO : Language.fromLabel(parts[1]);
+    if (parts.length >= 2 && (parts[1].equalsIgnoreCase("OFF") || parts[1].equalsIgnoreCase("NONE"))) lang = Language.NONE;
+    LanguagePref.save(lang);
+    Language eff = applyLanguage(lang);
+    frame.refreshHeader(buf);
+    panel.repaint();
+    return "HILITE " + lang.label() + (eff == Language.NONE ? "" : " (" + eff.label() + ")");
+  }
+
+  public void show() {
+    placeFrame(frame, WindowPlace.loadWin());
+    frame.setVisible(true);
+    focusInitialCursor();
+  }
+
+  /** Show at an explicit spot (Open... cascade): point kept when
+   *  on a live screen, centered otherwise. Never throws. */
+  public void showAt(int x, int y) {
+    placeFrame(frame, new WindowPlace.Saved(x, y, ""));
+    frame.setVisible(true);
+    focusInitialCursor();
+  }
+
+  /**
+   * Cursore iniziale: sempre sulla command line, come HOME (la finestra si apre
+   * pronta a ricevere un comando; Enter con la riga vuota porta poi nel testo,
+   * come sempre). In VIEW l'indice puo' arrivare dopo: {@link #viewReady()}
+   * ripete la stessa posizione.
+   */
+  private void focusInitialCursor() {
+    if (buf.isView()) {
+      // VIEW: niente marker "type I"; il caret va sulla prima riga quando l'indice e' pronto
+      panel.setGridRow(0);
+      panel.setGridCol(0);
+      caretToCommand();
+      SwingUtilities.invokeLater(() -> frame.refreshHeader(buf));
+      return;
+    }
+    if (buf.size() == 0) {
+      // resta il marker Top of Data selezionato: Enter porta li' e I crea la prima riga
+      panel.setOnTopMarker(true, ScreenGrid.PREFIX_X0);
+      say("New file - type I on Top of Data to insert a line", false);
+    }
+    caretToCommand();
+    // readout: refresh once the command row owns the focus (not the stale grid cell)
+    SwingUtilities.invokeLater(() -> frame.refreshHeader(buf));
+  }
+
+  /** Restore saved window position/screen (validated against current setup). */
+  private void restorePlacement() {
+    placeFrame(frame, WindowPlace.loadWin());
+  }
+
+  private static void placeFrame(java.awt.Frame f, WindowPlace.Saved s) {
+    try {
+      java.awt.GraphicsDevice[] devs =
+          java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().getScreenDevices();
+      String[] ids = new String[devs.length];
+      java.awt.Rectangle[] bounds = new java.awt.Rectangle[devs.length];
+      for (int i = 0; i < devs.length; i++) {
+        try { ids[i] = devs[i].getIDstring(); } catch (Exception e) { ids[i] = ""; }
+        try { bounds[i] = devs[i].getDefaultConfiguration().getBounds(); }
+        catch (Exception e) { bounds[i] = new java.awt.Rectangle(); }
+      }
+      java.awt.Dimension sz = f.getSize();
+      f.setLocation(WindowPlace.placeFor(ids, bounds, s, sz.width, sz.height));
+    } catch (Exception ignored) { /* keep default placement */ }
+  }
+  public EditFrame getFrame() { return frame; }
+  public Buffer getBuffer() { return buf; }
+
+  /** Headless-testable exit rule: END/F3 asks to save only when the file was modified. */
+  public static boolean endNeedsConfirm(boolean dirty) { return dirty; }
+
+  /** Headless-testable: CANCEL (Ctrl+W) asks for confirmation only when there are unsaved changes. */
+  public static boolean cancelNeedsConfirm(boolean dirty) { return dirty; }
+
+  /** Headless-testable: Ctrl+Q (quit and save) saves only when there are unsaved changes. */
+  public static boolean quitNeedsSave(boolean dirty) { return dirty; }
+
+  /** Title of the CANCEL confirmation popup (localized). */
+  public static String cancelDialogTitle() { return Messages.get("dialog.cancel.title"); }
+  /** Title of the CANCEL confirmation popup, for an explicit locale (tests). */
+  public static String cancelDialogTitle(Locale locale) {
+    return Messages.get("dialog.cancel.title", locale);
+  }
+  /** Message of the CANCEL confirmation popup (two lines, localized). */
+  public static String cancelDialogMessage() { return Messages.get("dialog.cancel.message"); }
+  /** Message of the CANCEL confirmation popup, for an explicit locale (tests). */
+  public static String cancelDialogMessage(Locale locale) {
+    return Messages.get("dialog.cancel.message", locale);
+  }
+  /** Status message when the CANCEL confirmation is refused (status bar: English). */
+  public static final String CANCEL_DECLINED_MESSAGE = "Cancel cancelled";
+
+  /** Title of the END/F3 save confirmation popup (localized). */
+  public static String endDialogTitle() { return Messages.get("dialog.end.title"); }
+  /** Title of the END/F3 popup, for an explicit locale (tests). */
+  public static String endDialogTitle(Locale locale) {
+    return Messages.get("dialog.end.title", locale);
+  }
+  /** Message of the END/F3 save confirmation popup (two lines, localized). */
+  public static String endDialogMessage() { return Messages.get("dialog.end.message"); }
+  /** Message of the END/F3 popup, for an explicit locale (tests). */
+  public static String endDialogMessage(Locale locale) {
+    return Messages.get("dialog.end.message", locale);
+  }
+
+  /** Title of the Ctrl+Q (quit) confirmation popup (localized). */
+  public static String quitDialogTitle() { return Messages.get("dialog.quit.title"); }
+  /** Title of the Ctrl+Q popup, for an explicit locale (tests). */
+  public static String quitDialogTitle(Locale locale) {
+    return Messages.get("dialog.quit.title", locale);
+  }
+
+  /** What Ctrl+Q does: save and exit, exit discarding, or stay in the editor. */
+  public enum QuitChoice { SAVE, DISCARD, CANCEL }
+
+  /**
+   * Headless-testable: the Ctrl+Q prompt, with the file name in it. The text is
+   * localized (English base bundle, Italian translation) and uses
+   * {@link java.text.MessageFormat} for the file name.
+   */
+  public static String quitMessage(String name) {
+    return quitMessage(name, Locale.getDefault());
+  }
+
+  /** The Ctrl+Q prompt for an explicit locale (tests). */
+  public static String quitMessage(String name, Locale locale) {
+    String n = name == null || name.trim().isEmpty() ? "noname.txt" : name;
+    return Messages.format("dialog.quit.message", locale, n);
+  }
+
+  /** The three answers of the Ctrl+Q popup, in button order (localized). */
+  public static String quitSave() { return quitSave(Locale.getDefault()); }
+  public static String quitSave(Locale locale) { return Messages.get("dialog.quit.save", locale); }
+  public static String quitDiscard() { return quitDiscard(Locale.getDefault()); }
+  public static String quitDiscard(Locale locale) { return Messages.get("dialog.quit.discard", locale); }
+  public static String quitCancel() { return quitCancel(Locale.getDefault()); }
+  public static String quitCancel(Locale locale) { return Messages.get("dialog.quit.cancel", locale); }
+
+  /**
+   * Headless-testable: the answer of the Ctrl+Q popup by button index. The
+   * first button saves and exits, the second exits discarding the changes,
+   * everything else (Annulla, Esc, closed dialog) keeps the editor open.
+   */
+  public static QuitChoice quitChoice(int option) {
+    if (option == 0) return QuitChoice.SAVE;
+    if (option == 1) return QuitChoice.DISCARD;
+    return QuitChoice.CANCEL;
+  }
+
+  /** Central shutdown: persist screen+font+language+scroll+window, stop timers, dispose, terminate the JVM. */
+  private void shutdown() {
+    disposed = true;
+    try { buf.closeView(); } catch (Exception ignored) { /* best effort */ }
+    try { frame.getGeometry().save(); } catch (Exception ignored) { /* prefs best-effort */ }
+    try { frame.getFontSpec().save(); } catch (Exception ignored) { /* prefs best-effort */ }
+    try { LanguagePref.save(frame.getLanguage()); } catch (Exception ignored) { /* prefs best-effort */ }
+    if (kbdDirty) { try { KbdMode.save(frame.getKeymap()); } catch (Exception ignored) { /* prefs best-effort */ } }
+    try { ScrollPref.save(frame.getScrollText()); } catch (Exception ignored) { /* prefs best-effort */ }
+    try {
+      String id = "";
+      try { id = frame.getGraphicsConfiguration().getDevice().getIDstring(); } catch (Exception e2) { /* headless */ }
+      java.awt.Point p = frame.getLocation();
+      WindowPlace.saveWin(p.x, p.y, id);
+    } catch (Exception ignored) { /* prefs best-effort */ }
+    panel.stopBlink();
+    frame.dispose();
+    System.exit(0);
+  }
+  /** Result of a command the controller runs itself (not the primary engine). */
+  private static final class Handled {
+    final boolean ok;
+    final String message;
+    Handled(boolean ok, String message) { this.ok = ok; this.message = message; }
+  }
+
+  /**
+   * TREE / JTREE: the PERFORM call tree of the COBOL program, in a new window.
+   * Without an argument the tree starts from the first label of the
+   * PROCEDURE DIVISION.
+   *
+   * @return null when the command is not a TREE/JTREE one
+   */
+  private Handled tryTree(String raw) {
+    PrimaryParser.Cmd c = PrimaryParser.parse(raw);
+    boolean interactive = c.verb.equals("JTREE");
+    if (!interactive && !c.verb.equals("TREE")) return null;
+    String refuse = TreeLimit.refusal(c.verb, buf.isView(), buf.size(), buf.getLrecl());
+    if (refuse != null) return new Handled(false, refuse);
+    if (panel.getLanguage() != Language.COBOL)
+      return new Handled(false, c.verb + " needs a COBOL program (HILITE COBOL to set it)");
+    List<String> src = new ArrayList<>();
+    for (int i = 0; i < buf.size(); i++) src.add(buf.text(i));
+    CobolTree.Program p = CobolTree.parse(src);
+    if (!p.hasDivision) return new Handled(false, "No PROCEDURE DIVISION in this file");
+    String label = c.args.isEmpty() ? "" : PrimaryParser.unquote(c.args.get(0)).trim();
+    String root = label.isEmpty() ? p.firstLabel : label;
+    if (root.isEmpty()) return new Handled(false, "No label in the PROCEDURE DIVISION");
+    CobolTree.Node node = CobolTree.build(p, root);
+    if (node == null)
+      return new Handled(false, "Label '" + root + "' not found in the PROCEDURE DIVISION");
+    String title = label.isEmpty() ? programTitle(p) : label;
+    TreeWindow.show(node, title, interactive, this::gotoSourceLine);
+    return new Handled(true, c.verb + " " + title);
+  }
+
+  /**
+   * GOTO of the JTREE context menu: the LOCATE command on the line of the
+   * clicked label ({@code L n}, the same command as the command line), then the
+   * cursor on that line and the editor raised. The pending line commands are
+   * not executed: opening a popup on the tree is not an Enter on the command row.
+   *
+   * @param row0 0-based line of the label in the buffer
+   */
+  public void gotoSourceLine(int row0) {
+    if (buf.size() == 0) return;
+    int row = Math.max(0, Math.min(buf.size() - 1, row0));
+    String cmd = "L " + (row + 1); // LOCATE counts lines from 1
+    frame.setCmdRow(cmd, frame.getScrollText());
+    execPrimary(cmd);
+    frame.setCmdRow("", frame.getScrollText());
+    syncGridCursor(row, 0);
+    frame.toFront();
+    panel.requestFocusInWindow();
+  }
+
+  /** Title of the tree window without an argument: the program name. */
+  private String programTitle(CobolTree.Program p) {
+    if (p != null && !p.programId.isEmpty()) return p.programId;
+    String n = buf.getDatasetName();
+    return n == null || n.isEmpty() ? "TREE" : n;
+  }
+
+  /** Execute primary command programmatically (tests / scripting). */
+  public String execPrimary(String cmd) {
+    clearPendingMarksIfReset(cmd);
+    String clipVerb = PrimaryParser.parse(cmd).verb;
+    if (clipVerb.equals("CUT") || clipVerb.equals("PASTE")) {
+      String gapErr = foldGaps(); // message-row marks become regular prefix marks
+      if (!gapErr.isEmpty()) { say(gapErr, true); frame.setStatus(gapErr, true); return gapErr; }
+      if (clipVerb.equals("PASTE")) foldMarkers();
+      ClipResult res = runClip(cmd, clipVerb);
+      panel.getPrefixEdits().clear();
+      repositionFindMark();
+      frame.refreshHeader(buf);
+      panel.repaint();
+      say(res.message, !res.ok);
+      frame.setStatus(res.message, !res.ok); // keep the error colour (say would be reset)
+      return res.message;
+    }
+    // ISPF: in MOVE/COPY pending mode FIND and LOCATE still run, CHANGE may
+    // not change data until the copy/move completes
+    if (isChangeVerb(PrimaryParser.parse(cmd).verb)
+        && PendingCopyMove.blocksChange(panel.getPrefixEdits())) {
+      say(PendingCopyMove.MESSAGE, true);
+      frame.setStatus(PendingCopyMove.MESSAGE, true);
+      return PendingCopyMove.MESSAGE;
+    }
+    String hi = tryHiLite(cmd);
+    if (hi != null) {
+      say(hi, false);
+      frame.setStatus(hi);
+      return hi;
+    }
+    Handled tr = tryTree(cmd);
+    if (tr != null) {
+      say(tr.message, !tr.ok);
+      frame.setStatus(tr.message, !tr.ok);
+      return tr.message;
+    }
+    int oldTop = buf.getTopLine(), oldLeft = buf.getLeftCol();
+    int execWidth = panel.getWidth() > 0 ? panel.visibleCols() : 72;
+    // the scroll commands (LEFT/RIGHT) align to the cursor only on a data cell
+    buf.setCursorOnData(panel.isCursorOnData());
+    PrimaryEngine.Outcome o = primaryEngine.exec(buf, cmd, pageLines(), execWidth);
+    applyOutcomeHighlight(o);
+    // END is the same command as F3: it owns its save-before-exit popup (and
+    // may keep the editor open), so it is not announced like a normal outcome
+    if (o.requestExit) { end(); return ""; }
+    if (isSaveCmd(cmd)) { SaveResult r = doSave(); o.ok = r.ok; o.message = r.msg; }
+    if (isScrollVerb(cmd) && !skipKeepPos(cmd, oldTop, oldLeft, pageLines(), execWidth)) keepScreenPos(oldTop, oldLeft);
+    if (o.cancelExit) { if (!cancel()) o.message = CANCEL_DECLINED_MESSAGE; }
+    frame.refreshHeader(buf);
+    panel.repaint();
+    say(o.message, !o.ok);
+    frame.setStatus(o.message, !o.ok); // Outcome errors stay red in the status bar
+    if (o.locked) { // VIEW: comando rifiutato, tastiera bloccata (messaggio specifico)
+      lock.lock("read-only VIEW");
+      panel.setKeyboardLocked(true);
+      say(o.message, true);
+    }
+    return o.message;
+  }
+
+  /** Execute pending prefix map programmatically. */
+  public String execPrefixes(Map<Integer, String> m) {
+    PrefixEngine.Result r = prefixEngine.apply(buf, m, splitRow(), panel.getGridCol(),
+        teAreaRows());
+    panel.getPrefixEdits().clear();
+    panel.getPrefixEdits().putAll(r.pending); // marks still waiting for target/partner stay
+    panel.setPrefixTyping(false);
+    panel.setPlaceTyping(false);
+    panel.setMarkerTyping(false);
+    panel.setRulerTyping(false);
+    panel.setBndsTyping(false);
+    panel.setTabsTyping(false);
+    panel.setMaskTyping(false);
+    resyncHiddenCursor();
+    if (r.cursorRow >= 0) {
+      if (r.caretOnBnds) caretOnBndsRow(r.cursorRow, r.cursorCol);
+      else syncGridCursor(r.cursorRow, r.cursorCol);
+    }
+    repositionFindMark();
+    frame.refreshHeader(buf);
+    panel.repaint();
+    say(r.message, !r.ok);
+    if (r.locked) {
+      lock.lock("read-only VIEW");
+      panel.setKeyboardLocked(true);
+      say(r.message, true);
+    }
+    return r.message;
+  }
+
+  /**
+   * RESET/RES toglie i comandi di riga in sospeso solo quando l'operando
+   * COMMAND e' selezionato (esplicito, ALL o RESET senza operandi). Un RESET
+   * CHANGE/HIDE/EXCLUDED non deve buttare via i comandi digitati.
+   */
+  private void clearPendingMarksIfReset(String cmd) {
+    PrimaryParser.Cmd pc = PrimaryParser.parse(cmd);
+    if (!pc.verb.equals("RESET") && !pc.verb.equals("RES")) return;
+    ResetSpec r = ResetSpec.parse(pc.args).resolve(buf);
+    if (r.error != null) return; // operando non valido: le marche restano per correggerle
+    if (r.command) {
+      clearPrefixInRange(r);
+      panel.setPrefixTyping(false);
+      panel.setPlaceTyping(false);
+      panel.setMarkerTyping(false);
+      panel.setRulerTyping(false);
+      panel.setBndsTyping(false);
+      panel.setTabsTyping(false);
+      panel.setMaskTyping(false);
+      panel.repaint();
+    }
+    if (r.excluded) clearInRange(panel.getPlaceEdits(), r); // le righe escluse tornano visibili
+    if (r.special) { clearInRange(panel.getTabsEdits(), r); clearInRange(panel.getMaskEdits(), r); }
+  }
+
+  /** Pulisce i comandi di riga in sospeso dentro il range del RESET. */
+  private void clearPrefixInRange(ResetSpec r) {
+    int from = Math.max(0, r.from);
+    int to = Math.min(buf.size() - 1, r.to);
+    panel.getPrefixEdits().keySet().removeIf(k -> k >= from && k <= to);
+    panel.getPlaceEdits().keySet().removeIf(k -> k >= from && k <= to);
+    panel.getTabsEdits().keySet().removeIf(k -> k >= from && k <= to);
+    panel.getMaskEdits().keySet().removeIf(k -> k >= from && k <= to);
+    if (from <= 0) panel.setTopMarkEdit("");
+    if (to >= buf.size() - 1) panel.setBotMarkEdit("");
+  }
+
+  /** Toglie le bozze di riga di una mappa dentro il range del RESET. */
+  private void clearInRange(Map<Integer, String> edits, ResetSpec r) {
+    int from = Math.max(0, r.from);
+    int to = Math.min(buf.size() - 1, r.to);
+    edits.keySet().removeIf(k -> k >= from && k <= to);
+  }
+
+  /**
+   * Stores a pending line command on {@code row}. A blank cell (empty or only
+   * spaces) is not a command: it is dropped automatically, so it can never halt
+   * the valid commands typed on the other rows.
+   */
+  private void setPrefixEdit(int row, String cmd) {
+    if (cmd == null || cmd.trim().isEmpty()) panel.getPrefixEdits().remove(row);
+    else panel.getPrefixEdits().put(row, cmd);
+  }
+
+  /**
+   * Expand line commands typed on excluded-lines messages into row-level ops
+   * (GapCommands) and merge them into the prefix map, consuming the message
+   * marks. Any invalid/unsupported command halts the batch exactly like a bad
+   * prefix cell: the marks stay where they are and nothing runs.
+   *
+   * @return "" when everything is fine, else the red error message.
+   */
+  /** Fold the line commands typed on the virtual =TABS> rows (D/DELETE removes
+   *  the row, never the line below it). Returns an error message, "" when ok. */
+  private String foldTabs() {
+    Map<Integer, String> edits = panel.getTabsEdits();
+    panel.setTabsTyping(false);
+    tabsFoldMessage = "";
+    if (edits.isEmpty()) return "";
+    // validate every mark first: an invalid command keeps all of them
+    for (Map.Entry<Integer, String> e : edits.entrySet()) {
+      String cmd = e.getValue() == null ? "" : e.getValue().trim().toUpperCase();
+      if (cmd.isEmpty() || cmd.equals("D") || cmd.equals("DELETE") || cmd.equals("DEL")) continue;
+      return "Invalid TABS line command '" + e.getValue().trim() + "'";
+    }
+    for (Map.Entry<Integer, String> e : new ArrayList<>(edits.entrySet())) {
+      int row = e.getKey();
+      String cmd = e.getValue() == null ? "" : e.getValue().trim().toUpperCase();
+      edits.remove(row);
+      if (cmd.isEmpty() || row < 0 || row >= buf.size() || !buf.isTabsAbove(row)) continue;
+      buf.setTabsAbove(row, false);
+      tabsFoldMessage = "TABS line removed";
+      if (panel.isOnTabs() && panel.getTabsRow() == row) {
+        panel.clearMarkers();
+        panel.setInPrefix(false);
+        panel.setGridRow(row);
+        panel.setGridCol(0);
+      }
+    }
+    return "";
+  }
+
+  /** Fold the line commands typed on the virtual =MASK> rows (D/DELETE removes
+   *  the row, never the line below it). The mask definition stays in the
+   *  profile; removing the row without Enter discards the pending draft.
+   *  Returns an error message, "" when ok. */
+  private String foldMask() {
+    Map<Integer, String> edits = panel.getMaskEdits();
+    panel.setMaskTyping(false);
+    maskFoldMessage = "";
+    if (edits.isEmpty()) return "";
+    for (Map.Entry<Integer, String> e : edits.entrySet()) {
+      String cmd = e.getValue() == null ? "" : e.getValue().trim().toUpperCase();
+      if (cmd.isEmpty() || cmd.equals("D") || cmd.equals("DELETE") || cmd.equals("DEL")) continue;
+      return "Invalid MASK line command '" + e.getValue().trim() + "'";
+    }
+    for (Map.Entry<Integer, String> e : new ArrayList<>(edits.entrySet())) {
+      int row = e.getKey();
+      String cmd = e.getValue() == null ? "" : e.getValue().trim().toUpperCase();
+      edits.remove(row);
+      if (cmd.isEmpty() || row < 0 || row >= buf.size() || !buf.isMaskAbove(row)) continue;
+      buf.setMaskAbove(row, false);
+      buf.getProfile().mask.resetDraft(); // no Enter: the previous definition wins
+      maskFoldMessage = "MASK line removed";
+      if (panel.isOnMask() && panel.getMaskRow() == row) {
+        panel.clearMarkers();
+        panel.setInPrefix(false);
+        panel.setGridRow(row);
+        panel.setGridCol(0);
+      }
+    }
+    return "";
+  }
+
+  /** Fold the line commands typed on the virtual =COLS> rows (D/DELETE removes
+   *  the row, never the line below it). Returns an error message, "" when ok. */
+  private String foldRuler() {
+    Map<Integer, String> edits = panel.getRulerEdits();
+    panel.setRulerTyping(false);
+    rulerFoldMessage = "";
+    if (edits.isEmpty()) return "";
+    for (Map.Entry<Integer, String> e : edits.entrySet()) {
+      String cmd = e.getValue() == null ? "" : e.getValue().trim().toUpperCase();
+      if (cmd.isEmpty() || cmd.equals("D") || cmd.equals("DELETE") || cmd.equals("DEL")) continue;
+      return "Invalid COLS line command '" + e.getValue().trim() + "'";
+    }
+    for (Map.Entry<Integer, String> e : new ArrayList<>(edits.entrySet())) {
+      int row = e.getKey();
+      String cmd = e.getValue() == null ? "" : e.getValue().trim().toUpperCase();
+      edits.remove(row);
+      if (cmd.isEmpty() || row < 0 || row >= buf.size() || !buf.isRulerAbove(row)) continue;
+      buf.setRulerAbove(row, false);
+      rulerFoldMessage = "COLS line removed";
+      if (panel.isOnRuler() && panel.getRulerRow() == row) {
+        panel.clearMarkers();
+        panel.setInPrefix(false);
+        panel.setGridRow(row);
+        panel.setGridCol(0);
+      }
+    }
+    return "";
+  }
+
+  /** Fold the line commands typed on the virtual =BNDS> rows (D/DELETE removes
+   *  the row, never the line below it). The bounds definition stays in the
+   *  profile. Returns an error message, "" when ok. */
+  private String foldBnds() {
+    Map<Integer, String> edits = panel.getBndsEdits();
+    panel.setBndsTyping(false);
+    bndsFoldMessage = "";
+    if (edits.isEmpty()) return "";
+    for (Map.Entry<Integer, String> e : edits.entrySet()) {
+      String cmd = e.getValue() == null ? "" : e.getValue().trim().toUpperCase();
+      if (cmd.isEmpty() || cmd.equals("D") || cmd.equals("DELETE") || cmd.equals("DEL")) continue;
+      return "Invalid BNDS line command '" + e.getValue().trim() + "'";
+    }
+    for (Map.Entry<Integer, String> e : new ArrayList<>(edits.entrySet())) {
+      int row = e.getKey();
+      String cmd = e.getValue() == null ? "" : e.getValue().trim().toUpperCase();
+      edits.remove(row);
+      if (cmd.isEmpty() || row < 0 || row >= buf.size() || !buf.isBndsAbove(row)) continue;
+      buf.setBndsAbove(row, false);
+      bndsFoldMessage = "BNDS line removed";
+      if (panel.isOnBnds() && panel.getBndsRow() == row) {
+        panel.clearMarkers();
+        panel.setInPrefix(false);
+        panel.setGridRow(row);
+        panel.setGridCol(0);
+      }
+    }
+    return "";
+  }
+
+  private String serviceFoldMessage() {
+    if (!maskFoldMessage.isEmpty()) return maskFoldMessage;
+    if (!bndsFoldMessage.isEmpty()) return bndsFoldMessage;
+    if (!rulerFoldMessage.isEmpty()) return rulerFoldMessage;
+    return tabsFoldMessage;
+  }
+
+  private String foldGaps() {    Map<Integer, String> edits = panel.getPlaceEdits();
+    panel.setPlaceTyping(false); // Enter ends the typing phase everywhere
+    if (edits.isEmpty()) return "";
+    RowFlags ex = RowFlags.of(buf);
+    Map<Integer, String> add = new HashMap<>();
+    for (Map.Entry<Integer, String> e : edits.entrySet()) {
+      int first = e.getKey();
+      if (first < 0 || first >= buf.size() || !ex.excluded(first)) continue; // run gone (undo/RESET): stale
+      int last = VisibleLines.runEnd(ex, first, buf.size());
+      GapCommands.Expansion x = GapCommands.expand(first, last, e.getValue());
+      if (!x.ok) return x.message; // keep every mark, run nothing
+      add.putAll(x.ops);
+    }
+    edits.clear(); // consumed: the expansion takes over as normal prefix marks
+    panel.getPrefixEdits().putAll(add);
+    return "";
+  }
+
+  /** Marks that wait on hidden rows move back to their placeholder field: the
+   *  message row is where they stay visible and fixable. */
+  private void rerouteHiddenPending() {
+    Map<Integer, String> pend = panel.getPrefixEdits();
+    if (pend.isEmpty()) return;
+    RowFlags ex = RowFlags.of(buf);
+    Map<Integer, String> all = new HashMap<>(pend);
+    for (Map.Entry<Integer, String> e : all.entrySet()) {
+      int k = e.getKey();
+      if (k < 0 || k >= buf.size() || !ex.excluded(k)) continue; // visible row: stays a prefix mark
+      int s = VisibleLines.runStart(ex, k, buf.size());
+      if (s < 0) continue;
+      pend.remove(k);
+      panel.getPlaceEdits().putIfAbsent(s, e.getValue()); // one field per block
+    }
+  }
+
+  /** Enter anywhere on the command row: pending prefixes first, then the primary command. */
+  private void doCommandEnter() {
+    completeScrollField(); // P/H/C/... -> full value on Enter
+    String c = frame.getCommandText();
+    if (c.equals("=") && !lastCommand.isEmpty()) c = lastCommand;
+    String verb = PrimaryParser.parse(c).verb;
+    // RETRIEVE proposes (never runs) an earlier command and is not itself recorded
+    if (verb.equals("RETRIEVE") || verb.equals("RETR")) { doRetrieve(c); return; }
+    if (!c.isEmpty()) { lastCommand = c; history.add(c); }
+    try { ScrollPref.save(frame.getScrollText()); } catch (Exception ignored) { /* prefs best-effort */ }
+    // a bare Enter on the command row also ends an open TE text entry area
+    // (ISPF: "To end text entry mode: Press Enter")
+    if (c.trim().isEmpty() && TextEntry.area(buf) != null) {
+      TextEntry.Enter te = TextEntry.enter(buf, -1, buf.getProfile().leftBound,
+          buf.getProfile().rightBound);
+      if (te != null) {
+        frame.refreshHeader(buf);
+        syncGridCursor(te.row, te.col);
+        repositionFindMark();
+        say(te.message, false);
+        panel.repaint();
+        return;
+      }
+    }
+    // CUT/PASTE consume the pending C/CC/M/MM (or A/B/O/OO) marks themselves:
+    // intercept before the normal prefix execution runs them in place.
+    if (verb.equals("CUT") || verb.equals("PASTE")) { handleClipCommand(c, verb); return; }
+    // RESET clears the line commands still waiting, so it is never blocked by them
+    clearPendingMarksIfReset(c);
+    // marker A/B copy-move targets fold into the row map (sentinel rows -1/size);
+    // I[n] inserts run in applyMarkers below
+    foldMarkers();
+    panel.setPrefixTyping(false); // Enter ends the typing phase: line commands right-align
+    panel.setMarkerTyping(false); // Top/Bottom commands right-align too
+    // line commands typed on excluded-lines messages expand to the whole block;
+    // a bad one halts the batch right here, keeping every mark for fixing
+    String gapErr = foldGaps();
+    if (!gapErr.isEmpty()) {
+      say(gapErr, true);
+      panel.requestFocusInWindow();
+      return;
+    }
+    // =TABS> line commands (D/DELETE) typed on the virtual rows
+    String tabsErr = foldTabs();
+    if (!tabsErr.isEmpty()) {
+      say(tabsErr, true);
+      panel.requestFocusInWindow();
+      return;
+    }
+    // =COLS> line commands (D/DELETE) typed on the virtual rows
+    String rulerErr = foldRuler();
+    if (!rulerErr.isEmpty()) {
+      say(rulerErr, true);
+      panel.requestFocusInWindow();
+      return;
+    }
+    // =BNDS> line commands (D/DELETE) typed on the virtual rows
+    String bndsErr = foldBnds();
+    if (!bndsErr.isEmpty()) {
+      say(bndsErr, true);
+      panel.requestFocusInWindow();
+      return;
+    }
+    // =MASK> line commands (D/DELETE) typed on the virtual row
+    String maskErr = foldMask();
+    if (!maskErr.isEmpty()) {
+      say(maskErr, true);
+      panel.requestFocusInWindow();
+      return;
+    }
+    // Enter confirms the mask text (draft -> defined), like ISPF
+    buf.getProfile().mask.commit();
+    // pending prefixes are executed first (ISPF order), then primary; marks still
+    // waiting for a target (or a partner mark) stay in the prefix area
+    String waitMsg = "";
+    if (!panel.getPrefixEdits().isEmpty()) {
+      PrefixEngine.Result r = prefixEngine.apply(buf, new HashMap<>(panel.getPrefixEdits()),
+          splitRow(), panel.getGridCol(), teAreaRows());
+      panel.getPrefixEdits().clear();
+      panel.getPrefixEdits().putAll(r.pending);
+      rerouteHiddenPending(); // waiting marks on hidden rows go back to their message row
+      resyncHiddenCursor();
+      frame.refreshHeader(buf);
+      panel.repaint();
+      if (r.halted) { // bad cell: nothing ran, every mark stays for fixing
+        say(r.message, true);
+        panel.requestFocusInWindow();
+        return;
+      }
+      if (!r.pending.isEmpty()) waitMsg = r.message;
+      if (r.cursorRow >= 0) {
+        if (r.caretOnMask) caretOnMaskRow(r.cursorRow, r.cursorCol);
+        else if (r.caretOnTabs) caretOnTabsRow(r.cursorRow, r.cursorCol);
+        else if (r.caretOnBnds) caretOnBndsRow(r.cursorRow, r.cursorCol);
+        else syncGridCursor(r.cursorRow, r.cursorCol);
+      }
+      repositionFindMark(); // line commands may have inserted/deleted rows
+    }
+    // marker prefix edits (Top/Bottom of Data) execute on the same Enter
+    if (!panel.getTopMarkEdit().isEmpty() || !panel.getBotMarkEdit().isEmpty()) {
+      PrefixEngine.Result mr = prefixEngine.applyMarkers(buf, panel.getTopMarkEdit(), panel.getBotMarkEdit(), teAreaRows());
+      if (mr.locked) { // VIEW: rifiutato, la marca resta per la correzione
+        lock.lock("read-only VIEW");
+        panel.setKeyboardLocked(true);
+        say(mr.message, true);
+        frame.refreshHeader(buf);
+        panel.repaint();
+        panel.requestFocusInWindow();
+        return;
+      }
+      if (!mr.ok) { say(mr.message, true); frame.refreshHeader(buf); panel.repaint(); panel.requestFocusInWindow(); return; }
+      panel.setTopMarkEdit(""); panel.setBotMarkEdit("");
+      syncMarkerCursor();
+      repositionFindMark(); // I[n] at Top/Bottom shifts the rows
+    }
+    String hi = tryHiLite(c);
+    if (hi != null) {
+      frame.setCmdRow("", frame.getScrollText());
+      say(hi, false);
+      frame.setStatus(hi);
+      caretToCommand();
+      return;
+    }
+    // TREE / JTREE open a window with the PERFORM call tree
+    Handled tr = tryTree(c);
+    if (tr != null) {
+      frame.setCmdRow("", frame.getScrollText());
+      say(tr.message, !tr.ok);
+      frame.setStatus(tr.message, !tr.ok);
+      caretToCommand();
+      return;
+    }
+    // HELP/? shows the key-help popup (same as F1) instead of a long status message
+    if (verb.equals("HELP") || verb.equals("?")) {
+      frame.setCmdRow("", frame.getScrollText());
+      caretToCommand();
+      help();
+      return;
+    }
+    // MODEL [n|CxR] changes the terminal size after startup, exactly like
+    // --model but live; the Screen menu follows and the chosen size persists.
+    if (verb.equals("MODEL")) {
+      applyModelCommand(PrimaryParser.parse(c));
+      return;
+    }
+    int oldTop = buf.getTopLine(), oldLeft = buf.getLeftCol();
+    int execWidth = Math.max(10, panel.visibleCols());
+    // the scroll commands (LEFT/RIGHT) align to the cursor only on a data cell
+    buf.setCursorOnData(panel.isCursorOnData());
+    PrimaryEngine.Outcome o = primaryEngine.exec(buf, c, pageLines(), execWidth);
+    if (isScrollVerb(c) && !skipKeepPos(c, oldTop, oldLeft, pageLines(), execWidth)) keepScreenPos(oldTop, oldLeft);
+    handleOutcome(c, o);
+    // a D typed on a service row reports the removal even with an empty command
+    String foldMsg = c.trim().isEmpty() ? serviceFoldMessage() : "";
+    if (!foldMsg.isEmpty()) say(foldMsg, false);
+    // empty command line: the still-waiting warning is the message that matters
+    if (!waitMsg.isEmpty() && (o.message == null || o.message.trim().isEmpty())) say(waitMsg, true);
+    frame.setCmdRow("", frame.getScrollText());
+    if (c.isEmpty()) panel.requestFocusInWindow(); // nothing typed: only the pending marks ran
+    else caretToCommand();                        // the command is consumed: cursor on the command row
+  }
+
+  /**
+   * MODEL [n|CxR]: no operand reports the current size, a 3270 model number
+   * (2..5) or a CxR size inside the supported range applies it at once. The
+   * selected geometry is stored, so the custom size survives a restart and is
+   * replaced by (or disappears in favour of) a standard model. Invalid values
+   * keep the screen as it is and report a red message.
+   */
+  private void applyModelCommand(PrimaryParser.Cmd p) {
+    String msg;
+    boolean ok = true;
+    if (p.args.size() > 1) {
+      ok = false;
+      msg = "Invalid MODEL (one value)";
+    } else if (p.args.isEmpty()) {
+      msg = "MODEL " + frame.getGeometry().label();
+    } else {
+      ScreenGeometry g = ScreenGeometry.parse(p.args.get(0));
+      if (g == null) {
+        ok = false;
+        msg = "Invalid MODEL '" + p.args.get(0) + "' (2..5 or CxR, "
+            + ScreenGeometry.MIN_COLS + ".." + ScreenGeometry.MAX_COLS + " x "
+            + ScreenGeometry.MIN_ROWS + ".." + ScreenGeometry.MAX_ROWS + ")";
+      } else {
+        g.save(); // the chosen size is the one restored at the next start
+        frame.applyGeometry(g);
+        panel.requestFocusInWindow();
+        msg = "MODEL " + g.label();
+      }
+    }
+    frame.setCmdRow("", frame.getScrollText());
+    say(msg, !ok);
+    frame.setStatus(msg, !ok);
+    caretToCommand();
+  }
+
+  /** CUT/PASTE from the command row: their marks are consumed here, not run in place. */
+  private void handleClipCommand(String cmd, String verb) {
+    if (verb.equals("PASTE") && denyIfView("PASTE")) {
+      frame.setCmdRow("", frame.getScrollText());
+      caretToCommand();
+      return;
+    }
+    String gapErr = foldGaps(); // message-row marks become regular prefix marks
+    if (!gapErr.isEmpty()) {
+      say(gapErr, true);
+      frame.setStatus(gapErr, true);
+      panel.requestFocusInWindow();
+      return;
+    }
+    if (verb.equals("PASTE")) foldMarkers(); // A/B targets on Top/Bottom of Data apply to PASTE
+    ClipResult res = runClip(cmd, verb);
+    panel.getPrefixEdits().clear();
+    panel.getPlaceEdits().clear(); // CUT/PASTE consume every pending line command
+    panel.setTopMarkEdit(""); panel.setBotMarkEdit("");
+    resyncHiddenCursor();
+    frame.setCmdRow("", frame.getScrollText());
+    caretToCommand();
+    repositionFindMark();
+    frame.refreshHeader(buf);
+    panel.repaint();
+    say(res.message, !res.ok);
+    frame.setStatus(res.message, !res.ok); // keep the error colour (say would be reset)
+  }
+
+  private static final class ClipResult { boolean ok; String message = ""; }
+
+  /** Core CUT/PASTE: reads the pending marks from the panel and mutates the buffer. */
+  private ClipResult runClip(String cmd, String verb) {
+    ClipResult res = new ClipResult();
+    if (verb.equals("PASTE") && !buf.isEdit()) {
+      // VIEW: incollare riscriverebbe il file
+      denyIfView("PASTE");
+      res.ok = false;
+      res.message = ViewPolicy.denied("PASTE");
+      return res;
+    }
+    PrimaryParser.Cmd p = PrimaryParser.parse(cmd);
+    if (p.args.size() > 1) { res.ok = false; res.message = verb + " accepts a single buffer name"; return res; }
+    String name = ClipStore.normalize(p.args.isEmpty() ? "" : p.args.get(0));
+    if (!ClipStore.valid(name)) { res.ok = false; res.message = "Invalid buffer name '" + p.args.get(0) + "'"; return res; }
+    Map<Integer, String> marks = new HashMap<>(panel.getPrefixEdits());
+    try {
+      ClipStore store = ClipStore.defaultStore();
+      if (verb.equals("CUT")) {
+        PrefixEngine.CutSource src = PrefixEngine.cutSource(marks);
+        if (!src.ok) { res.ok = false; res.message = src.message; return res; }
+        List<String> texts = new ArrayList<>();
+        for (int r : src.rows) if (r >= 0 && r < buf.size()) texts.add(buf.text(r));
+        if (texts.isEmpty()) { res.ok = false; res.message = "CUT: nothing to copy"; return res; }
+        store.save(name, texts);
+        // in VIEW CUT copia soltanto: le righe non si possono togliere
+        boolean move = src.move && buf.isEdit();
+        if (move) {
+          buf.snapshot();
+          List<Integer> rows = new ArrayList<>(src.rows);
+          rows.sort(Comparator.reverseOrder());
+          for (int r : rows) if (r >= 0 && r < buf.size()) buf.getLines().remove(r);
+          buf.touch();
+          buf.clamp();
+        }
+        res.ok = true;
+        res.message = texts.size() + (texts.size() == 1 ? " line " : " lines ")
+            + (move ? "moved" : "copied") + " to buffer " + name;
+      } else {
+        List<String> clip = store.load(name);
+        ClipPaste.Result pr = ClipPaste.apply(buf, clip, marks);
+        res.ok = pr.ok;
+        res.message = pr.ok ? pr.message + " from buffer " + name : pr.message;
+      }
+    } catch (Exception ex) {
+      res.ok = false;
+      res.message = "Clipboard error: " + ex.getMessage();
+    }
+    return res;
+  }
+
+  private void wire() {
+    JTextField cmdRow = frame.getCmdRowField();
+    frame.setOnCmdViolation(() -> keyboardLock("protected field"));
+
+    // FIND/CHANGE su file enormi: la barra di stato si aggiorna durante la
+    // scansione (animazione + percentuale). Il ciclo gira sull'EDT, quindi il
+    // ridisegno va forzato: un Timer non scatterebbe fino a fine comando.
+    primaryEngine.setProgress(msg -> {
+      frame.setStatus(msg, false);
+      frame.flushStatus();
+    });
+
+    // Esc durante FIND/CHANGE su file enormi: la scansione gira sull'EDT, quindi
+    // ogni 1000 righe svuota la coda eventi senza dispatch (niente comandi
+    // rientranti): consuma Esc = interruzione, scarta i tasti digitati nel
+    // frattempo, rimette in coda gli altri eventi per dopo la scansione.
+    primaryEngine.setPump(this::pumpScanEvents);
+
+    // Enter anywhere on the command row executes (via bindChrome below).
+    // 3270 chrome keys: arrows move the cursor, never the text. Enter on the
+    // command row executes; Enter on title executes pending prefixes; typing
+    // on protected spans locks the keyboard (filter/title guard).
+    bindChrome(cmdRow, () -> doCommandEnter());
+    // leaving the command row (click on the data area, menu, another window)
+    // also confirms a partial Scroll value
+    frame.getCmdRowField().addFocusListener(new java.awt.event.FocusAdapter() {
+      @Override public void focusLost(java.awt.event.FocusEvent e) { completeScrollField(); }
+    });
+    bindChrome(frame.getTitleField(), () -> execPendingPrefixes());
+    lockTyping(frame.getTitleField());
+
+    // PF-keys global (on frame root)
+    bindPF(frame.getRootPane(), KeyEvent.VK_F1, () -> help());
+    bindPF(frame.getRootPane(), KeyEvent.VK_F3, () -> end());
+    bindPF(frame.getRootPane(), KeyEvent.VK_F5, () -> rfind());
+    bindPF(frame.getRootPane(), KeyEvent.VK_F6, () -> rchange());
+    bindPF(frame.getRootPane(), KeyEvent.VK_F7, () -> pfScroll(true, false));
+    bindPF(frame.getRootPane(), KeyEvent.VK_F8, () -> pfScroll(false, false));
+    bindPF(frame.getRootPane(), KeyEvent.VK_F10, () -> pfScroll(true, true));
+    bindPF(frame.getRootPane(), KeyEvent.VK_F11, () -> pfScroll(false, true));
+    bindPF(frame.getRootPane(), KeyEvent.VK_F12, () -> retrieve());
+
+    // menubar + window-close wiring (menu input is inhibited while locked; window X stays available)
+    frame.setOnSave(() -> { if (!checkLocked()) reportSave(doSave()); });
+    frame.setOnOpen(() -> { if (!checkLocked()) doOpen(); });
+    frame.setOnNewWindow(() -> { if (!checkLocked()) doNewWindow(); });
+    frame.setOnOpenOther(() -> { if (!checkLocked()) doOpenOther(); });
+    // a file dropped from the file manager opens like "Open...": here when the
+    // buffer is empty, in a new window when a file is already open
+    frame.setOnFileDrop(p -> { if (!checkLocked()) openPath(p); });
+    frame.setOnSaveAs(() -> { if (!checkLocked()) reportSave(doSaveAs()); });
+    frame.setOnEnd(() -> { if (!checkLocked()) end(); });
+    frame.setOnCancel(() -> { if (!checkLocked()) cancel(); });
+    frame.setOnHelp(() -> { if (!checkLocked()) help(); });
+    frame.setOnHelpPrefix(() -> { if (!checkLocked()) helpPrefix(); });
+    frame.setOnHelpPrimary(() -> { if (!checkLocked()) helpPrimary(); });
+    // the menu Quit closes saving the work (like Ctrl+Q); the window X keeps the
+    // F3/END rule (never loses the changes)
+    frame.setOnQuit(() -> { if (!checkLocked()) quitAndSave(); });
+    // Ctrl shortcuts: the very same actions of the menu entries
+    bindCtrl(KeyEvent.VK_W, () -> cancel());             // = File > Cancel
+    bindCtrl(KeyEvent.VK_S, () -> reportSave(doSave())); // = File > Save
+    bindCtrl(KeyEvent.VK_N, () -> doNewWindow());         // = File > New Window
+    bindCtrl(KeyEvent.VK_O, () -> doOpenOther());         // = File > Open
+    bindCtrl(KeyEvent.VK_Q, () -> quitAndSave());         // = File > Quit
+    // Edit menu: same actions as the Ctrl shortcuts
+    frame.setOnUndo(() -> { if (!checkLocked()) doUndo(); panel.requestFocusInWindow(); });
+    frame.setOnRedo(() -> { if (!checkLocked()) doRedo(); panel.requestFocusInWindow(); });
+    frame.setOnCut(() -> { if (!checkLocked()) rectCut(); panel.requestFocusInWindow(); });
+    frame.setOnCopy(() -> { if (!checkLocked()) rectCopy(); panel.requestFocusInWindow(); });
+    frame.setOnPaste(() -> { if (!checkLocked()) rectPaste(); panel.requestFocusInWindow(); });
+    // first edit of a clean buffer posts a transient message (later messages overwrite it)
+    buf.setOnBecameDirty(() -> say("File modified", false));
+    frame.setOnCloseRequest(() -> attemptClose());
+    frame.setOnGeometry(g -> { if (checkLocked()) return; frame.applyGeometry(g); panel.requestFocusInWindow(); });
+    frame.setOnLanguage(l -> {
+      if (checkLocked()) return;
+      LanguagePref.save(l);
+      applyLanguage(l);
+      frame.refreshHeader(buf);
+      panel.repaint();
+      panel.requestFocusInWindow();
+    });
+    frame.setOnFont(f -> { if (checkLocked()) return; f.save(); frame.applyFont(f); panel.requestFocusInWindow(); });
+    frame.setOnKeymap(k -> {
+      KbdMode.save(k);
+      setKbdMode(k);
+      kbdDirty = true;
+      panel.requestFocusInWindow();
+    });
+    frame.setOnAntialias(a -> {
+      Antialias.save(a);
+      antialias = a;
+      frame.setAntialias(a);
+      panel.setAntialias(a);
+      applyChromeAntialias(a);
+      panel.requestFocusInWindow();
+    });
+    frame.setOnCharsetFind(c -> {
+      CharsetSelection.saveActive(CharsetContext.HEX, c); // flushed at once: across windows the last change wins
+      charsetFind = c;
+      frame.setCharsetFind(c);
+      java.nio.charset.Charset cs = java.nio.charset.Charset.forName(c);
+      primaryEngine.setCharset(cs);          // the next FIND/RFIND decodes X'..' with it
+      panel.setHexCharset(cs);               // HX/HXX nibbles are the bytes of this charset
+      // a multibyte charset has no one-byte-per-character nibble rows: HEX RW off
+      // (la lista Hex offre solo single-byte: resta come difesa)
+      if (buf.getProfile().hexEdit == HexEdit.RW && HexView.isMultibyte(cs)) {
+        buf.getProfile().hexEdit = HexEdit.RO;
+        say(HexView.MSG_MULTIBYTE, true);
+      } else if (buf.isFixedLrecl()) {
+        // record fissi: il Charset Hex decide la mappatura dei nibble; quando e'
+        // quello con cui il file e' stato letto restano i byte veri del file
+        say("Charset Hex " + c + (mvsedit.view.HexView.sameCharset(buf.viewCharset(), cs)
+            ? " (fixed records: the file bytes)"
+            : " (fixed records: bytes mapped from the text)"), false);
+      } else {
+        say("Charset Hex " + c, false);
+      }
+      panel.requestFocusInWindow();
+    });
+    frame.setOnCharsetSave(c -> {
+      CharsetSelection.saveActive(CharsetContext.FILE, c); // never reloads the open file (as agreed)
+      charsetSave = c;
+      frame.setCharsetSave(c);
+      frame.refreshHeader(buf);             // recolours the read-charset tag
+      if (buf.isFixedLrecl()) {
+        // opzione A: la preferenza vale per i prossimi open/save di testo, ma
+        // questo buffer fixed continua a leggere/scrivere col charset di lettura
+        say("Charset File " + c + ": fixed records keep " + buf.getReadCharset(), false);
+      } else {
+        say("Charset File " + c + " (from the next open/save)", false);
+      }
+      panel.requestFocusInWindow();
+    });
+
+    // HOST keymap: lone RightCtrl = Enter (always), LeftCtrl = Reset only when
+    // the terminal is locked; with a free keyboard the press is not consumed,
+    // so LeftCtrl keeps working as the modifier of the composite events.
+    java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(e -> {
+      if (kbdMode != KbdMode.HOST) return false;
+      if (e.getKeyCode() != KeyEvent.VK_CONTROL) return false;
+      java.awt.Component o = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+      if (o != frame.getCmdRowField() && o != frame.getTitleField() && o != panel) return false;
+      if (e.getID() == KeyEvent.KEY_PRESSED) {
+        CtrlTap.Out out = ctrlTap.press(CtrlTap.sideOf(e), lock.isLocked());
+        if (out == CtrlTap.Out.RESET_NOW) { handleEscape(); return true; }
+        if (out == CtrlTap.Out.ENTER_NOW) { hostEnter(); return true; }
+        return false;
+      }
+      if (e.getID() == KeyEvent.KEY_RELEASED) ctrlTap.release(CtrlTap.sideOf(e));
+      return false;
+    });
+
+    panel.setOnCursorMoved(() -> frame.refreshHeader(buf)); // the status line follows the mouse
+    panel.addKeyListener(new KeyAdapter() {
+      @Override public void keyPressed(KeyEvent e) { onKeyPressed(e); }
+      @Override public void keyTyped(KeyEvent e) { onKeyTyped(e); }
+    });
+    panel.setFocusTraversalKeysEnabled(false);
+  }
+
+  /** Apply the AA mode to the Swing chrome: client property on content pane + menu bar
+   *  (Swing honors KEY_TEXT_ANTIALIASING as a client property; the grid is handled by EditPanel). */
+  private void applyChromeAntialias(Antialias aa) {
+    Object hint = aa.hint();
+    applyAntialiasHint(frame.getContentPane(), hint);
+    if (frame.getJMenuBar() != null) applyAntialiasHint(frame.getJMenuBar(), hint);
+  }
+
+  private static void applyAntialiasHint(java.awt.Component c, Object hint) {
+    if (c == null) return;
+    if (c instanceof JComponent) ((JComponent) c).putClientProperty(RenderingHints.KEY_TEXT_ANTIALIASING, hint);
+    if (c instanceof JMenu) {
+      JMenu m = (JMenu) c;
+      for (int i = 0; i < m.getItemCount(); i++) applyAntialiasHint(m.getItem(i), hint);
+    }
+    if (c instanceof java.awt.Container) {
+      for (java.awt.Component ch : ((java.awt.Container) c).getComponents()) applyAntialiasHint(ch, hint);
+    }
+  }
+
+  private void bindPF(JComponent c, int vk, Runnable r) {
+    c.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(KeyStroke.getKeyStroke(vk, 0), "pf" + vk);
+    c.getActionMap().put("pf" + vk, new AbstractAction() {
+      @Override public void actionPerformed(java.awt.event.ActionEvent e) {
+        if (checkLocked()) return;
+        // A PF key confirms the chrome fields too: a partial Scroll value is
+        // completed (P -> PAGE, ...) exactly like on Enter.
+        completeScrollField();
+        // A PF key closes the prefix typing phase exactly like Enter: the line
+        // commands typed so far right-align (arrows/TAB/click never do).
+        if (panel.isPrefixTyping()) {
+          panel.setPrefixTyping(false);
+          panel.repaint();
+        }
+        panel.setPlaceTyping(false);   // a PF key closes every prefix typing phase
+        panel.setMarkerTyping(false);
+        panel.setRulerTyping(false);
+        panel.setBndsTyping(false);
+        panel.setTabsTyping(false);
+        panel.setMaskTyping(false);
+        r.run();
+      }
+    });
+  }
+
+  /**
+   * Ctrl+key shortcut on the root pane: it fires from the grid and from the
+   * chrome fields too (command row, title). Ctrl and Meta are both accepted,
+   * like the clipboard shortcuts.
+   */
+  private void bindCtrl(int vk, Runnable r) {
+    JComponent root = frame.getRootPane();
+    int[] masks = { java.awt.event.InputEvent.CTRL_DOWN_MASK, java.awt.event.InputEvent.META_DOWN_MASK };
+    for (int mask : masks) {
+      root.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
+          .put(KeyStroke.getKeyStroke(vk, mask), "ctrl" + vk + "_" + mask);
+      root.getActionMap().put("ctrl" + vk + "_" + mask, new AbstractAction() {
+        @Override public void actionPerformed(java.awt.event.ActionEvent e) { if (!checkLocked()) r.run(); }
+      });
+    }
+  }
+
+  private void chromeAct(Runnable r) {
+    escArmed = false;
+    if (busyGate()) return;
+    if (checkLocked()) return;
+    r.run();
+  }
+
+  /**
+   * 3270 keys for a header row field. Arrows/TAB move the logical cursor
+   * (never the text); {@code onEnter} runs on Enter.
+   */
+  private void bindChrome(JTextField f, Runnable onEnter) {
+    f.setFocusTraversalKeysEnabled(false);
+    InputMap im = f.getInputMap();
+    ActionMap am = f.getActionMap();
+    im.put(KeyStroke.getKeyStroke(KeyEvent.VK_UP, 0), "cUp");
+    am.put("cUp", new AbstractAction() {
+      @Override public void actionPerformed(java.awt.event.ActionEvent e) { chromeAct(() -> { ScreenCursor c = cursorFromUI(); c.up(cursorView()); applyCursor(c); }); }
+    });
+    im.put(KeyStroke.getKeyStroke(KeyEvent.VK_DOWN, 0), "cDown");
+    am.put("cDown", new AbstractAction() {
+      @Override public void actionPerformed(java.awt.event.ActionEvent e) { chromeAct(() -> { ScreenCursor c = cursorFromUI(); c.down(cursorView()); applyCursor(c); }); }
+    });
+    im.put(KeyStroke.getKeyStroke(KeyEvent.VK_LEFT, 0), "cLeft");
+    am.put("cLeft", new AbstractAction() {
+      @Override public void actionPerformed(java.awt.event.ActionEvent e) { chromeAct(() -> { ScreenCursor c = cursorFromUI(); c.left(cursorView()); applyCursor(c); }); }
+    });
+    im.put(KeyStroke.getKeyStroke(KeyEvent.VK_RIGHT, 0), "cRight");
+    am.put("cRight", new AbstractAction() {
+      @Override public void actionPerformed(java.awt.event.ActionEvent e) { chromeAct(() -> { ScreenCursor c = cursorFromUI(); c.right(cursorView()); applyCursor(c); }); }
+    });
+    im.put(KeyStroke.getKeyStroke(KeyEvent.VK_TAB, 0), "cTab");
+    am.put("cTab", new AbstractAction() {
+      @Override public void actionPerformed(java.awt.event.ActionEvent e) { chromeTab(false); }
+    });
+    im.put(KeyStroke.getKeyStroke(KeyEvent.VK_TAB, KeyEvent.SHIFT_DOWN_MASK), "cBackTab");
+    am.put("cBackTab", new AbstractAction() {
+      @Override public void actionPerformed(java.awt.event.ActionEvent e) { chromeTab(true); }
+    });
+    im.put(KeyStroke.getKeyStroke(KeyEvent.VK_HOME, 0), "cHome");
+    am.put("cHome", new AbstractAction() {
+      @Override public void actionPerformed(java.awt.event.ActionEvent e) { chromeAct(() -> gotoCommand()); }
+    });
+    im.put(KeyStroke.getKeyStroke(KeyEvent.VK_END, 0), "cEnd");
+    am.put("cEnd", new AbstractAction() {
+      @Override public void actionPerformed(java.awt.event.ActionEvent e) {
+        // command row erases to end of span; title keeps the native caret-to-end
+        if (f == frame.getCmdRowField()) chromeAct(() -> eraseEol());
+        else f.setCaretPosition(Math.max(0, f.getText().length()));
+      }
+    });
+    im.put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "cEsc");
+    am.put("cEsc", new AbstractAction() {
+      @Override public void actionPerformed(java.awt.event.ActionEvent e) { handleEscape(); f.requestFocusInWindow(); }
+    });
+    im.put(KeyStroke.getKeyStroke(KeyEvent.VK_INSERT, 0), "cInsert");
+    am.put("cInsert", new AbstractAction() {
+      @Override public void actionPerformed(java.awt.event.ActionEvent e) {
+        // Insert/Replace is one editor-wide mode: the data area and the
+        // Command/Scroll values follow the same toggle
+        chromeAct(() -> {
+          panel.toggleInsert();
+          say(panel.isInsertMode() ? "Insert mode" : "Overwrite mode", false);
+          frame.refreshHeader(buf);
+        });
+      }
+    });
+    im.put(KeyStroke.getKeyStroke(KeyEvent.VK_PAGE_UP, 0), "cPgUp");
+    am.put("cPgUp", new AbstractAction() {
+      @Override public void actionPerformed(java.awt.event.ActionEvent e) { chromeAct(() -> pageScroll(true)); }
+    });
+    im.put(KeyStroke.getKeyStroke(KeyEvent.VK_PAGE_DOWN, 0), "cPgDn");
+    am.put("cPgDn", new AbstractAction() {
+      @Override public void actionPerformed(java.awt.event.ActionEvent e) { chromeAct(() -> pageScroll(false)); }
+    });
+    if (onEnter != null) {
+      im.put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), "cEnter");
+      am.put("cEnter", new AbstractAction() {
+        @Override public void actionPerformed(java.awt.event.ActionEvent e) {
+          // HOST: Enter is the NEWLINE key (a pure cursor move). The command
+          // line still executes what is typed on it, so the NEWLINE move is
+          // done only when there is nothing to execute.
+          if (kbdMode == KbdMode.HOST && (e.getModifiers() & java.awt.event.InputEvent.SHIFT_DOWN_MASK) == 0
+              && f == frame.getCmdRowField() && frame.getCommandText().trim().isEmpty()) {
+            newLine();
+            return;
+          }
+          chromeAct(onEnter);
+        }
+      });
+      // NEWLINE on the chrome rows too: the same key, so it must win over the
+      // plain Enter (HOST: Enter; PC: Shift+Enter)
+      im.put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, KeyEvent.SHIFT_DOWN_MASK), "cNewLine");
+      am.put("cNewLine", new AbstractAction() {
+        @Override public void actionPerformed(java.awt.event.ActionEvent e) { newLine(); }
+      });
+    }
+  }
+
+  /** Any write attempt on a protected chrome row locks the keyboard. */
+  private void lockTyping(JTextField f) {
+    f.addKeyListener(new KeyAdapter() {
+      @Override public void keyPressed(KeyEvent e) {
+        int kc = e.getKeyCode();
+        if (kc == KeyEvent.VK_BACK_SPACE || kc == KeyEvent.VK_DELETE) {
+          if (lock.isLocked()) say("Keyboard locked - press Reset (Esc)", true);
+          else keyboardLock("protected field");
+          e.consume();
+        }
+      }
+      @Override public void keyTyped(KeyEvent e) {
+        char ch = e.getKeyChar();
+        if (ch == '\n' || ch == '\t' || ch == 27) return;
+        if (e.isAltDown() && !e.isControlDown()) return; // Alt+letter: menu shortcut
+        if (lock.isLocked()) say("Keyboard locked - press Reset (Esc)", true);
+        else keyboardLock("protected field");
+        e.consume();
+      }
+    });
+  }
+
+  private ScrollMode curScroll() { return ScrollMode.parse(frame.getScrollText()); }
+
+  /**
+   * Completes a valid (possibly partial) Scroll value when the field is
+   * confirmed (Enter, PF key or focus loss): P/PAG -> PAGE, H -> HALF,
+   * C -> CSR, ... Invalid text is left as typed (the scroll keys report it).
+   */
+  private void completeScrollField() {
+    normalizeScroll(false);
+  }
+
+  /**
+   * Strict scroll field for actual scrolling: unique partials (P/C/H/...) are
+   * normalized to the full value in the field, invalid partials report an
+   * error and scroll nothing. @return mode or null on error.
+   */
+  private ScrollMode checkScroll() {
+    return normalizeScroll(true);
+  }
+
+  private ScrollMode normalizeScroll(boolean reportInvalid) {
+    String raw = frame.getScrollText();
+    ScrollMode m;
+    String full = ScrollMode.complete(raw);
+    if (full == null) {
+      if (reportInvalid) say("Invalid scroll amount '" + (raw == null ? "" : raw.trim()) + "'", true);
+      return null;
+    }
+    try { m = ScrollMode.parseStrict(raw); }
+    catch (IllegalArgumentException e) { return null; } // unreachable: complete() parsed it
+    if (!full.equals(raw == null ? "" : raw.trim().toUpperCase()))
+      frame.setCmdRow(frame.getCommandText(), full);
+    return m;
+  }
+
+  /**
+   * Scroll amount for the PF/Pg keys: a bare number typed in the command field
+   * wins over the Scroll ===> field (used as-is, command kept like the field),
+   * otherwise the Scroll field decides. Null on an invalid Scroll field.
+   */
+  private ScrollMode scrollKeyMode() {
+    Integer n = commandScrollAmount(frame.getCommandText());
+    if (n != null) return ScrollMode.parseStrict(String.valueOf(n));
+    return checkScroll();
+  }
+
+  /**
+   * Bare positive integer in the command field (top-level token only): F7/F8
+   * and F10/F11 scroll by it as if the Scroll field held that number.
+   */
+  static Integer commandScrollAmount(String cmd) {
+    if (cmd == null) return null;
+    String t = cmd.trim();
+    if (!t.matches("\\d+")) return null;
+    try { return Math.max(1, Integer.parseInt(t)); }
+    catch (NumberFormatException e) { return null; }
+  }
+
+  private void pfScroll(boolean up, boolean horizontal) {
+    if (isMaxWord(frame.getCommandText())) {
+      // M/MAX in the command field + F7/F8 acts as UP MAX / DOWN MAX,
+      // with F10/F11 as LEFT MAX / RIGHT MAX
+      if (horizontal) execPrimary(up ? "LEFT MAX" : "RIGHT MAX");
+      else execPrimary(up ? "UP MAX" : "DOWN MAX");
+      clearCmdRowHome(); // consumes the M and keeps the caret on the command line
+      return;
+    }
+    ScrollMode m = scrollKeyMode();
+    if (m == null) return;
+    // pageLines() e' la capacita' di una pagina INTERA, non le righe disegnate:
+    // in fondo al file il marker Bottom of Data ne toglie una e il passo deve
+    // restare di una pagina (altrimenti F7 salta di una riga sola).
+    int page = pageLines();
+    int w = Math.max(10, panel.visibleCols());
+    int oldTop = buf.getTopLine(), oldLeft = buf.getLeftCol();
+    // the horizontal scroll can align itself to the cursor only on a data cell
+    buf.setCursorOnData(panel.isCursorOnData());
+    if (horizontal) { if (up) scrollEngine.left(buf, m, w); else scrollEngine.right(buf, m, w); }
+    else if (up) scrollEngine.up(buf, m, page);
+    else scrollEngine.down(buf, m, page);
+    if (m.getKind() == ScrollMode.Kind.MAX) clearCmdRowHome(); // extremes: clear command
+    boolean csrAlign = m.getKind() == ScrollMode.Kind.CSR && (horizontal
+        ? !ScrollEngine.csrAtEdgeH(buf.getCursorCol(), oldLeft, w, up)
+        : !ScrollEngine.csrAtEdge(buf, oldTop, page, up));
+    if (!csrAlign) keepScreenPos(oldTop, oldLeft); // aligned CSR keeps the buffer cursor
+    else { frame.refreshHeader(buf); panel.repaint(); }
+    afterNav("");
+  }
+
+  /** After a prefix op (X/XX) hides the cursor line, move to the nearest visible row. */
+  private void resyncHiddenCursor() {
+    int cur = buf.getCursorRow();
+    if (cur < 0 || cur >= buf.size()) return;
+    RowFlags ex = RowFlags.of(buf);
+    if (!ex.excluded(cur)) return;
+    int n = VisibleLines.nextData(ex, cur + 1, buf.size());
+    if (n >= buf.size()) n = VisibleLines.prevData(ex, cur - 1, buf.size());
+    if (n >= 0 && n < buf.size()) {
+      buf.setCursorRow(n);
+      if (!panel.isInPrefix()) panel.setGridRow(n);
+    }
+  }
+
+  /** After text moves (scroll keys only): keep the cursor on its screen cell. */
+  private void keepScreenPos(int oldTop, int oldLeft) {
+    if (panel.isOnTopMarker() || panel.isOnBottomMarker() || panel.isOnRuler() || panel.isOnPlace()
+        || panel.isOnBnds() || panel.isOnTabs() || panel.isOnMask() || panel.getBelowBottom() > 0) {
+      frame.refreshHeader(buf); panel.repaint(); return;
+    }    // The cursor keeps its screen position: the row follows the text that
+    // moved under it. The column only follows when the cursor is on a data
+    // cell: the prefix field is a fixed cell, it never scrolls sideways.
+    panel.setGridRow(CursorScroll.row(buf.getTopLine(), oldTop, panel.getGridRow(), buf.size()));
+    if (!panel.isInPrefix()) {
+      // display cells: a surrogate pair stays one column while the text scrolls
+      int row = Math.max(0, Math.min(panel.getGridRow(), Math.max(0, buf.size() - 1)));
+      String t = buf.size() == 0 ? "" : buf.text(row);
+      int cursorCell = TextColumns.cellOfColumn(t, panel.getGridCol());
+      int oldCell = TextColumns.cellOfColumn(t, oldLeft);
+      int newCell = TextColumns.cellOfColumn(t, buf.getLeftCol());
+      panel.setGridCol(TextColumns.charColumn(t, Math.max(0, newCell + (cursorCell - oldCell))));
+      RectMark sel = panel.getSelection();
+      if (sel != null) panel.setSelection(sel.withCaret(panel.getGridRow(), panel.getGridCol()));
+    }
+    frame.refreshHeader(buf); panel.repaint();
+  }
+
+  private void pageScroll(boolean up) {
+    ScrollMode m = scrollKeyMode();
+    if (m == null) return;
+    int oldTop = buf.getTopLine(), oldLeft = buf.getLeftCol();
+    int page = pageLines();
+    if (up) scrollEngine.up(buf, m, page);
+    else scrollEngine.down(buf, m, page);
+    boolean csrAlign = m.getKind() == ScrollMode.Kind.CSR
+        && !ScrollEngine.csrAtEdge(buf, oldTop, page, up);
+    if (!csrAlign) keepScreenPos(oldTop, oldLeft);
+    else { frame.refreshHeader(buf); panel.repaint(); }
+    afterNav("");
+  }
+
+  /** Primary scroll verbs move text: keep the cursor stationary like PF-keys. */
+  /** M/MAX typed in the command field drives F7/F8 as UP/DOWN MAX. */
+  static boolean isMaxWord(String cmd) {
+    return cmd != null && (cmd.trim().equalsIgnoreCase("M") || cmd.trim().equalsIgnoreCase("MAX"));
+  }
+  /** CSR edge-align keeps the buffer cursor: skip the screen-cell keep (primary verbs). */
+  private boolean skipKeepPos(String raw, int oldTop, int oldLeft, int page, int width) {
+    if (raw == null) return false;
+    String[] parts = raw.trim().split("\\s+");
+    if (parts.length == 0) return false;
+    String v = parts[0].toUpperCase();
+    boolean up = v.equals("U") || v.equals("UP");
+    boolean down = v.equals("D") || v.equals("DOWN");
+    boolean left = v.equals("LEFT");
+    boolean right = v.equals("R") || v.equals("RIGHT");
+    if (!up && !down && !left && !right) return false;
+    ScrollMode m = parts.length > 1 ? ScrollMode.parse(parts[1]) : ScrollMode.parse("PAGE");
+    if (m.getKind() != ScrollMode.Kind.CSR) return false;
+    if (left || right) return !ScrollEngine.csrAtEdgeH(buf.getCursorCol(), oldLeft, width, left);
+    return !ScrollEngine.csrAtEdge(buf, oldTop, page, up);
+  }
+  private static boolean isScrollVerb(String raw) {
+    if (raw == null) return false;
+    String t = raw.trim();
+    int sp = t.indexOf(' ');
+    String v = (sp < 0 ? t : t.substring(0, sp)).toUpperCase();
+    return v.equals("U") || v.equals("UP") || v.equals("UPMAX")
+        || v.equals("DOWN") || v.equals("DOWNMAX")
+        || v.equals("LEFT") || v.equals("R") || v.equals("RIGHT")
+        || v.equals("TOP") || v.equals("BOTTOM"); // L is LOCATE, not LEFT
+  }
+  private void help() {
+    showHelp(HelpText.title(), HelpText.body());
+  }
+  private void helpPrefix() {
+    showHelp(HelpText.prefixTitle(), HelpText.prefixBody());
+  }
+  private void helpPrimary() {
+    showHelp(HelpText.primaryTitle(), HelpText.primaryBody());
+  }
+  private void showHelp(String title, String body) {
+    AppIcon.message(frame, title, body, JOptionPane.INFORMATION_MESSAGE);
+  }
+  /**
+   * END/F3 (and the window X): a clean buffer closes at once. A modified one
+   * asks whether to save before exiting, with <em>Yes</em> as the default
+   * button: Yes saves (Save As when the file has no name yet) and exits,
+   * No exits discarding the changes, Esc/closed keeps the editor open. A
+   * failed or cancelled save leaves the editor open.
+   */
+  private void end() {
+    if (endNeedsConfirm(buf.isDirty())) {
+      int r = AppIcon.confirm(frame,
+          endDialogTitle(),
+          endDialogMessage(),
+          JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE, true);
+      if (r == JOptionPane.YES_OPTION) {
+        SaveResult res = doSave();
+        if (!res.ok) { reportSave(res); return; } // the save failed: stay
+        if (buf.isDirty()) return; // the save was cancelled (Save As): stay
+      } else if (r != JOptionPane.NO_OPTION) {
+        panel.requestFocusInWindow(); // Esc / the X button: stay
+        return;
+      }
+    }
+    shutdown();
+  }
+  /** Window X button: same rule as F3/END. */
+  private void attemptClose() { end(); }
+
+  /**
+   * Ctrl+W / menu Cancel / the CANCEL command: exit discarding the buffer,
+   * confirming only when the file was modified.
+   *
+   * @return true when the editor was closed, false when the user refused
+   */
+  private boolean cancel() {
+    if (cancelNeedsConfirm(buf.isDirty())) {
+      int r = AppIcon.confirm(frame,
+          cancelDialogTitle(),
+          cancelDialogMessage(),
+          JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE, true);
+      if (r != JOptionPane.YES_OPTION) return false;
+    }
+    shutdown();
+    return true;
+  }
+
+  /**
+   * Ctrl+Q / menu Quit: quit the editor, asking what to do with the work when
+   * the file was modified. A clean buffer closes at once; a modified one shows
+   * a three-button popup: Salva (save and exit), Scarta (exit without saving)
+   * or Annulla (stay in the editor). The opposite of Ctrl+W, which closes
+   * discarding the changes.
+   */
+  private void quitAndSave() {
+    if (!quitNeedsSave(buf.isDirty())) { shutdown(); return; } // nothing to lose: just exit
+    int option = AppIcon.choose(frame,
+        quitDialogTitle(),
+        quitMessage(buf.getDatasetName()),
+        JOptionPane.WARNING_MESSAGE,
+        quitSave(), quitDiscard(), quitCancel());
+    QuitChoice choice = quitChoice(option);
+    if (choice == QuitChoice.CANCEL) { panel.requestFocusInWindow(); return; }
+    if (choice == QuitChoice.SAVE) {
+      SaveResult res = doSave();
+      if (!res.ok) { reportSave(res); return; } // the save failed: stay in the editor
+      if (buf.isDirty()) return; // the save was cancelled (Save As): stay
+    }
+    shutdown();
+  }
+
+  /** F12 / RETRIEVE: propose an earlier command (never run it). */
+  private void retrieve() {
+    if (history.isEmpty()) { say("No command history", true); return; }
+    if (history.atOldest()) { say("No earlier command", false); return; }
+    showRetrieved(history.previous());
+  }
+
+  /** RETRIEVE [n] / RETR [n]: propose the n-th previous command (default 1). */
+  private void doRetrieve(String cmd) {
+    PrimaryParser.Cmd p = PrimaryParser.parse(cmd);
+    int n = 1;
+    if (!p.args.isEmpty()) {
+      try { n = Math.max(1, Integer.parseInt(p.args.get(0))); }
+      catch (NumberFormatException e) { say("RETRIEVE: invalid count '" + p.args.get(0) + "'", true); return; }
+    }
+    if (history.isEmpty()) { say("No command history", true); return; }
+    showRetrieved(history.back(n));
+  }
+
+  /** Put an earlier command on the command row without executing it (caret at end). */
+  private void showRetrieved(String cmd) {
+    if (cmd == null) return;
+    frame.setCmdRow(cmd, frame.getScrollText());
+    JTextField f = frame.getCmdRowField();
+    f.setCaretPosition(Math.min(f.getText().length(), CmdRow.cmdStart() + cmd.length()));
+    f.requestFocusInWindow();
+    panel.repaint();
+  }
+
+  /** HOST RightCtrl: the Enter of the current context (same lock rules as the key). */
+  private void hostEnter() {
+    escArmed = false;
+    if (checkLocked()) return;
+    java.awt.Component o = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+    if (o == frame.getCmdRowField()) {
+      if (frame.getCommandText().trim().isEmpty()) newLine();
+      else doCommandEnter();
+    } else dataEnter();
+  }
+
+  /**
+   * NEWLINE key: on the mainframe Enter of the data area moves the cursor to
+   * the first prefix cell of the next row (and to the command line from the
+   * last row). In the HOST keymap the plain Enter does it; in the PC keymap
+   * the same behaviour is on Shift+Enter (the plain Enter executes).
+   */
+  boolean isNewLineKey(java.awt.event.KeyEvent e) {
+    return isNewLineKey(kbdMode, e);
+  }
+
+  /** The active keymap (HOST/PC): it decides which key is the NEWLINE. */
+  public KbdMode getKbdMode() { return kbdMode; }
+
+  /** Switch the keymap at runtime (menu) and keep the frame in sync. */
+  public void setKbdMode(KbdMode k) {
+    kbdMode = k == null ? KbdMode.PC : k;
+    frame.setKeymap(kbdMode); // keep frame field + menu check in sync (shutdown reads it back)
+    ctrlTap.reset();
+  }
+
+  /**
+   * Pure key test: HOST -> plain Enter, PC -> Shift+Enter. Ctrl/Meta are
+   * never NEWLINE (they are the copy/paste shortcuts).
+   *
+   * @param mode the active keymap
+   * @param e the key event (null = never a NEWLINE)
+   */
+  static boolean isNewLineKey(KbdMode mode, java.awt.event.KeyEvent e) {
+    if (mode == null) mode = KbdMode.PC;
+    if (e == null) return false;
+    if (e.isControlDown() || e.isMetaDown()) return false;
+    return mode == KbdMode.HOST ? !e.isShiftDown() : e.isShiftDown();
+  }
+
+  /**
+   * The NEWLINE move: the cursor goes to the first prefix cell of the row
+   * below the current one; on the last row it goes back to the command line;
+   * from the command line it goes to the first prefix area.
+   */
+  private void newLine() {
+    escArmed = false;
+    if (checkLocked()) return;
+    ScreenCursor c = cursorFromUI();
+    c.newLine(cursorView());
+    applyCursor(c);
+    // the row below the last visible one scrolls the view (mainframe: the
+    // cursor stays on screen while the text moves up)
+    if (c.getArea() == ScreenCursor.Area.DATA) {
+      int top = buf.getTopLine(), cap = Math.max(1, pageLines());
+      if (c.getRow() >= top + cap) buf.setTopLine(c.getRow() - cap + 1);
+      else if (c.getRow() < top) buf.setTopLine(c.getRow());
+      frame.refreshHeader(buf);
+      panel.repaint();
+    }
+  }
+
+  /**
+   * Enter on the data area: the pending line commands run first (they need
+   * the Enter key, like on the mainframe) and then the cursor makes the
+   * NEWLINE move - unless the command already placed the cursor (the insert
+   * sequences and the TS text split put it on a specific cell).
+   */
+  private void dataEnter() {
+    int row0 = panel.getGridRow(), col0 = panel.getGridCol();
+    boolean marker0 = panel.isOnTopMarker() || panel.isOnBottomMarker()
+        || panel.isOnRuler() || panel.isOnPlace() || panel.isOnBnds() || panel.isOnTabs()
+        || panel.isOnMask() || panel.getBelowBottom() > 0;
+    boolean placed = execPendingPrefixes();
+    boolean moved = marker0 != (panel.isOnTopMarker() || panel.isOnBottomMarker()
+        || panel.isOnRuler() || panel.isOnPlace() || panel.isOnBnds() || panel.isOnTabs()
+        || panel.isOnMask() || panel.getBelowBottom() > 0)
+        || row0 != panel.getGridRow() || col0 != panel.getGridCol();
+    // with software tabs defined, Enter moves to the next software tab field
+    // (always active, even with tabs mode off, as in ISPF)
+    if (!moved && !placed && moveToSoftwareTab()) return;
+    if (!moved && !placed) newLine();
+  }
+
+  /** F5: find next. A command left on the command row is processed first, as in
+   *  ISPF: CHANGE locates its first occurrence without changing it (the manual's
+   *  "instead of pressing Enter after a CHANGE, press PF5"), FIND/EXCLUDE/SHOW
+   *  run as typed. Otherwise this is a plain RFIND. While a CHANGE chain is
+   *  armed this is "find next for change" (red mark). */
+  private void rfind() {
+    String cmd = frame.getCommandText() == null ? "" : frame.getCommandText().trim();
+    String verb = PrimaryParser.parse(cmd).verb;
+    PrimaryEngine.Outcome o;
+    if (isChangeVerb(verb)) {
+      o = primaryEngine.locateChange(buf, cmd, pageLines());   // locate string1, replace nothing
+      frame.setCmdRow("", frame.getScrollText()); // the command line has been consumed
+    } else if (isFindVerb(verb)) {
+      o = primaryEngine.exec(buf, cmd, pageLines(), Math.max(10, panel.visibleCols()));
+      frame.setCmdRow("", frame.getScrollText());
+    } else {
+      o = primaryEngine.exec(buf, "RFIND", pageLines(), Math.max(10, panel.visibleCols()));
+    }
+    handleOutcome("RFIND", o);
+  }
+
+  private static boolean isChangeVerb(String v) {
+    return v.equals("C") || v.equals("CHA") || v.equals("CHG") || v.equals("CHANGE");
+  }
+
+  private static boolean isFindVerb(String v) {
+    switch (v) {
+      case "F": case "FIND": case "FINDNEXT": case "S": case "SHOW":
+      case "EXCLUDE": case "EXCLUDED": case "EXC": case "EX": case "X":
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /** F6: replace the occurrence located by CHANGE (RCHANGE). Without a pending
+   *  target the engine answers "No change pending", reported in red. */
+  private void rchange() {
+    if (PendingCopyMove.blocksChange(panel.getPrefixEdits())) {
+      say(PendingCopyMove.MESSAGE, true);
+      frame.setStatus(PendingCopyMove.MESSAGE, true);
+      return;
+    }
+    PrimaryEngine.Outcome o = primaryEngine.exec(buf, "RCHANGE", pageLines(), Math.max(10, panel.visibleCols()));
+    handleOutcome("RCHANGE", o);
+  }
+
+  private void handleOutcome(String raw, PrimaryEngine.Outcome o) {
+    applyOutcomeHighlight(o);
+    // END (a command still on the line when a PF key runs) follows the F3 popup
+    if (o.requestExit) { end(); return; }
+    // SAVE's own result replaces the engine outcome: a "Save failed" must reach
+    // the message line (the engine's generic text used to overwrite it)
+    if (isSaveCmd(raw)) { SaveResult r = doSave(); o.ok = r.ok; o.message = r.msg; }
+    if (o.cancelExit) { if (!cancel()) o.message = CANCEL_DECLINED_MESSAGE; }
+    frame.refreshHeader(buf);
+    panel.repaint();
+    if (o.locked) {
+      // VIEW: comando rifiutato -> tastiera bloccata, ma il messaggio specifico
+      // resta in vista (keyboardLock lo sovrascriverebbe con "Keyboard locked")
+      lock.lock("read-only VIEW");
+      panel.setKeyboardLocked(true);
+      say(o.message, true);
+      return;
+    }
+    say(o.message, !o.ok);
+    frame.setStatus(o.message, !o.ok); // "No change pending" and friends stay red
+  }
+
+  /**
+   * Applica l'esito di un comando al mark FIND. RESET FIND lo toglie davvero,
+   * anche quando c'e' un CHANGE in sospeso (la catena resta armata: F5/F6
+   * riaccendono l'evidenziazione alla prossima occorrenza).
+   */
+  private void applyOutcomeHighlight(PrimaryEngine.Outcome o) {
+    if (o != null && o.findHighlightOff) findHighlightOff = true;
+    applyFindHighlight();
+    if (findHighlightOff) panel.clearFindMark();
+    else repositionFindMark();
+  }
+
+  /**
+   * The text under a plain FIND keeps its highlight when rows are inserted or
+   * deleted above it: the engine re-resolves the hit through its {@link Line}
+   * object, so the mark moves with the text. Clears it when the line is gone.
+   */
+  private void repositionFindMark() {
+    if (findHighlightOff || panel.getFindMark() == null) return;
+    int r = primaryEngine.hitRow(buf);
+    int c = primaryEngine.findCol, len = primaryEngine.findLen;
+    if (r < 0 || r >= buf.size() || c < 0 || len <= 0) { panel.clearFindMark(); return; }
+    panel.setFindMark(RectMark.of(r, c, r, c + len - 1), panel.isFindMarkChange());
+  }
+
+  /** Single-hit FIND: block cursor to match start, match highlighted with the
+   *  ephemeral FIND mark (white/black), match column scrolled on screen.
+   *  FIND never touches the custom rectangular selection: the two are separate
+   *  and only the find mark is dropped on the next cursor move.
+   *  A pending CHANGE keeps its red mark: re-applied on every command (the mark
+   *  shares the selection lifetime, so cursor moves drop it first). */
+  private void applyFindHighlight() {
+    if (!primaryEngine.findFresh) {
+      if (!findHighlightOff && primaryEngine.isChangePending()) restorePendingMark();
+      return;
+    }
+    findHighlightOff = false; // a fresh FIND/CHANGE lights the highlight again
+    int r = primaryEngine.hitRow(buf), c = primaryEngine.findCol, len = primaryEngine.findLen;
+    if (c < 0 || r < 0 || r >= buf.size() || len <= 0) return;
+    int w = Math.max(10, panel.visibleCols());
+    if (c < buf.getLeftCol() || c >= buf.getLeftCol() + w) buf.setLeftCol(Math.max(0, c - 5));
+    panel.setInPrefix(false);
+    panel.setGridRow(r);
+    // CHANGE/RCHANGE leave the cursor at the END of the new text, mark still on it
+    panel.setGridCol(primaryEngine.cursorAtEnd ? c + len : c);
+    panel.setFindMark(RectMark.of(r, c, r, c + len - 1), primaryEngine.isChangePending());
+    panel.repaint();
+  }
+
+  /** Pending change mark only: never moves the grid cursor, so arrows keep working. */
+  private void restorePendingMark() {
+    int r = primaryEngine.hitRow(buf), c = primaryEngine.findCol, len = primaryEngine.findLen;
+    if (c < 0 || r < 0 || r >= buf.size() || len <= 0) return;
+    panel.setFindMark(RectMark.of(r, c, r, c + len - 1), true);
+  }
+
+  /** Cursor move: drop selection + its mark, then restore the pending change mark. */
+  private void clearSel() {
+    panel.clearSelection();
+    if (!findHighlightOff) restorePendingMark();
+  }
+
+  /** Outcome of a save attempt: message to show + whether it is an error. */
+  public static final class SaveResult {
+    public final boolean ok;
+    public final String msg;
+    public SaveResult(boolean ok, String msg) { this.ok = ok; this.msg = msg == null ? "" : msg; }
+  }
+
+  /** True when the command line really means SAVE - the same parser the engine uses. */
+  static boolean isSaveCmd(String raw) {
+    return "SAVE".equals(PrimaryParser.parse(raw).verb);
+  }
+
+  /** Menu saves speak for themselves; command-line SAVE reports through its Outcome. */
+  private void reportSave(SaveResult r) {
+    if (!r.msg.isEmpty()) say(r.msg, !r.ok);
+  }
+
+  /**
+   * Write the buffer (or ask where, while it is still an unnamed buffer). The
+   * adapters clear the dirty flag only AFTER the bytes are verified on disk, so
+   * a failed or cancelled save keeps the buffer modified and END still warns.
+   */
+  private SaveResult doSave() {
+    if (denyIfView("SAVE")) return new SaveResult(false, ViewPolicy.denied("SAVE"));
+    if (file == null) return doSaveAs();
+    try {
+      if (buf.isFixedEdit()) {
+        java.nio.charset.Charset cs;
+        try {
+          cs = java.nio.charset.Charset.forName(buf.getReadCharset());
+        } catch (Exception e) {
+          cs = java.nio.charset.StandardCharsets.ISO_8859_1;
+        }
+        new FixedRecordAdapter(cs, buf.getLrecl()).save(buf, file);
+        frame.refreshHeader(buf);
+        return new SaveResult(true, "Saved " + file.getFileName()
+            + " (FIXED " + buf.getLrecl() + " bytes)");
+      }
+      new FreeTextAdapter().save(buf, file);
+      frame.refreshHeader(buf);
+      return new SaveResult(true, "Saved " + file.getFileName());
+    } catch (IOException ex) {
+      return new SaveResult(false, "Save failed: " + ex.getMessage());
+    }
+  }
+
+  /** Dialog start directory: current file's dir, else the user home, else cwd. */
+  private String startDir() {
+    return StartDir.resolve(file, System.getProperty("user.home"), System.getProperty("user.dir", "."));
+  }
+
+  /** Popups open on the same screen as the calling frame (multi-monitor safe).
+   *  Native dialogs may ignore placement; relative-to-frame first, then explicit. */
+  private void placeOnCallerScreen(java.awt.Dialog d) {
+    try {
+      d.setLocationRelativeTo(frame);
+      java.awt.Rectangle b = frame.getGraphicsConfiguration().getBounds();
+      java.awt.Point fc = frame.getLocation();
+      java.awt.Dimension fz = frame.getSize();
+      d.setLocation(Math.max(b.x, Math.min(fc.x + Math.max(0, fz.width / 2) - 240, b.x + Math.max(0, b.width - 480))),
+          Math.max(b.y, Math.min(fc.y + 60, b.y + Math.max(0, b.height - 120))));
+    } catch (Exception ignored) { /* OS decides */ }
+  }
+
+  /** Replace (menu "Replace..."): load the chosen file in THIS window, the file
+   *  on screen is lost. Dirty aborts, so nothing is thrown away by surprise. */
+  private void doOpen() {
+    if (buf.isDirty()) { say("Unsaved changes - SAVE or CANCEL first (Replace abandons the current file)", true); return; }
+    FileDialog d = new FileDialog(frame, Messages.get("file.dialog.replace"), FileDialog.LOAD);
+    d.setDirectory(startDir());
+    placeOnCallerScreen(d);
+    d.setVisible(true);
+    if (d.getFile() == null) return;
+    Path p = Path.of(d.getDirectory(), d.getFile());
+    String err = openInThisWindow(p);
+    say(err, err != null);
+  }
+
+  /**
+   * Loads a file into THIS window (the buffer on screen is replaced).
+   *
+   * @return null on success, the error text otherwise
+   */
+  private String openInThisWindow(Path p) {
+    try {
+      Buffer nb = Adapters.loadAsync(p, false);
+      buf.adopt(nb); // righe in EDIT, sessione VIEW adottata (stessa istanza di buffer)
+      // Replace/Open aprono sempre in modo testo: niente stato fixed ereditato,
+      // e i due charset tornano alle preferenze (l'eventuale --charset era
+      // della sola riga di comando della finestra).
+      CharsetSelection hex = CharsetSelection.load(CharsetContext.HEX);
+      charsetFind = hex.active();
+      frame.setCharsetFind(charsetFind);
+      frame.setCharsetFindExtra(null);
+      primaryEngine.setCharset(hex.activeCharset());
+      panel.setHexCharset(hex.activeCharset());
+      charsetSave = CharsetSelection.load(CharsetContext.FILE).active();
+      frame.setCharsetSave(charsetSave);
+      file = p;
+      panel.clearMarkers();
+      panel.getPrefixEdits().clear();
+      panel.getPlaceEdits().clear();
+      panel.setTopMarkEdit(""); panel.setBotMarkEdit("");
+      panel.clearSelection();
+      panel.setInPrefix(false);
+      panel.setGridRow(0);
+      panel.setGridCol(0);
+      applyLanguage(buf.getLanguageOverride());
+      if (buf.isView()) { busy = false; attachView(); } // nuova VIEW: indice in background
+      frame.refreshHeader(buf);
+      panel.repaint();
+      panel.requestFocusInWindow();
+      return openNote("Opened " + p.getFileName());
+    } catch (IOException ex) {
+      return "Open failed: " + ex.getMessage();
+    }
+  }
+
+  /**
+   * Where does File &gt; Open... put the file? A window that shows no file at
+   * all (the argument-less launch: only the Top/Bottom of Data markers) takes
+   * the file itself, instead of leaving an empty window behind and opening
+   * another one. Any other window keeps its content and the file goes to a new
+   * window.
+   *
+   * @param hasFile true when the window already shows a file
+   * @param lineCount number of data lines on screen
+   */
+  static boolean openInCurrentWindow(boolean hasFile, int lineCount) {
+    return openInCurrentWindow(hasFile, lineCount, false);
+  }
+
+  /**
+   * Same rule, with the unsaved changes: a window with pending edits is never
+   * overwritten - the file goes to a new window instead.
+   *
+   * @param dirty true when the buffer has unsaved changes
+   */
+  static boolean openInCurrentWindow(boolean hasFile, int lineCount, boolean dirty) {
+    return !hasFile && lineCount == 0 && !dirty;
+  }
+
+  /** Open message; flags an encoding fallback (the file was not valid in Charset File). */
+  private String openNote(String base) {
+    String want = charsetSave, got = buf.getReadCharset();
+    return want.equalsIgnoreCase(got) ? base : base + " - read as " + got + " (not valid " + want + ")";
+  }
+
+  /** File &gt; New Window: independent process with an empty buffer (no file argument). */
+  private void doNewWindow() {
+    Integer ax = null, ay = null;
+    try {
+      java.awt.Point here = frame.getLocation();
+      ax = here.x + NewWindow.CASCADE_PX;
+      ay = here.y + NewWindow.CASCADE_PX;
+    } catch (Exception ignored) { /* plain restore in the child */ }
+    String err = NewWindow.spawnEmpty(ax, ay);
+    say(err == null ? "New window opened" : "New window failed: " + err, err != null);
+  }
+
+  /** Open (menu "Open..."): pick a file. A window that shows no file at all
+   *  takes it here (an empty terminal would stay empty otherwise); any other
+   *  window keeps its content and the file goes to an independent process. */
+  private void doOpenOther() {
+    FileDialog d = new FileDialog(frame, Messages.get("file.dialog.open"), FileDialog.LOAD);
+    d.setDirectory(startDir());
+    placeOnCallerScreen(d);
+    d.setVisible(true);
+    if (d.getFile() == null) return;
+    openPath(Path.of(d.getDirectory(), d.getFile()));
+  }
+
+  /**
+   * Opens a file with the "Open..." rule: THIS window when it shows no file at
+   * all (and nothing unsaved), otherwise an independent new window, which keeps
+   * the content on screen. Shared by the menu and by a file dropped from the
+   * file manager, so a drop behaves exactly like "Open...".
+   */
+  private void openPath(Path p) {
+    if (openInCurrentWindow(file != null, buf.size(), buf.isDirty())) {
+      String err = openInThisWindow(p);
+      say(err, err != null);
+      return;
+    }
+    Integer ax = null, ay = null;
+    try {
+      java.awt.Point here = frame.getLocation();
+      ax = here.x + NewWindow.CASCADE_PX;
+      ay = here.y + NewWindow.CASCADE_PX;
+    } catch (Exception ignored) { /* plain restore in the child */ }
+    String err = NewWindow.spawn(p, ax, ay);
+    say(err == null ? "Opened " + p.getFileName() + " in new window" : "New window failed: " + err, err != null);
+  }
+
+  /** Save As: new target path, same format as buffer. Cancelling writes nothing
+   *  and says nothing (never a false "Saved"): the buffer stays modified. */
+  private SaveResult doSaveAs() {
+    if (denyIfView("SAVE AS")) return new SaveResult(false, ViewPolicy.denied("SAVE AS"));
+    FileDialog d = new FileDialog(frame, Messages.get("file.dialog.saveAs"), FileDialog.SAVE);
+    d.setDirectory(startDir());
+    // unnamed buffer: offer its dataset name (e.g. the new "noname.txt")
+    String pre = file != null ? file.getFileName().toString()
+        : (buf.getDatasetName() == null ? "" : buf.getDatasetName());
+    if (!pre.isEmpty()) d.setFile(pre);
+    placeOnCallerScreen(d);
+    d.setVisible(true);
+    if (d.getFile() == null || d.getFile().isEmpty()) return new SaveResult(true, "");
+    file = Path.of(d.getDirectory(), d.getFile());
+    buf.setDatasetName(file.getFileName().toString());
+    return doSave();
+  }
+
+  // ---- grid key handling ----
+
+  private void onKeyPressed(KeyEvent e) {
+    // VIEW in indicizzazione: nessun tasto (nemmeno Reset) finche' l'indice non e' pronto
+    if (busyGate()) { e.consume(); return; }
+    // 3270 input inhibit: while locked, only Reset (Esc) does anything
+    if (lock.isLocked() && inhibitedWhenLocked(e.getKeyCode())) {
+      say("Keyboard locked - press Reset (Esc)", true); e.consume(); return;
+    }
+    int kc = e.getKeyCode();
+    // rectangular clipboard + word/line moves (grid only; chrome fields keep native behavior)
+    if (e.isControlDown() || e.isMetaDown()) {
+      escArmed = false;
+      switch (kc) {
+        case KeyEvent.VK_C: rectCopy(); e.consume(); return;
+        case KeyEvent.VK_X: rectCut(); e.consume(); return;
+        case KeyEvent.VK_V: rectPaste(); e.consume(); return;
+        case KeyEvent.VK_Z: if (e.isShiftDown()) doRedo(); else doUndo(); e.consume(); return;
+        // Ctrl+Home/Ctrl+End: inizio/fine del testo della riga del cursore
+        case KeyEvent.VK_HOME: lineEdge(true, e.isShiftDown()); e.consume(); return;
+        case KeyEvent.VK_END: lineEdge(false, e.isShiftDown()); e.consume(); return;
+        // Ctrl+Left/Ctrl+Right: parola precedente/successiva (Shift = selezione)
+        case KeyEvent.VK_LEFT: wordMove(false, e.isShiftDown()); e.consume(); return;
+        case KeyEvent.VK_RIGHT: wordMove(true, e.isShiftDown()); e.consume(); return;
+        default: break;
+      }
+      return;
+    }
+    switch (kc) {
+      case KeyEvent.VK_TAB:
+        escArmed = false;
+        if (!moveToHardwareTab(e.isShiftDown())) chromeTab(e.isShiftDown());
+        e.consume(); return;
+      case KeyEvent.VK_ENTER:
+        escArmed = false;
+        if (isNewLineKey(e)) { dataEnter(); e.consume(); return; }
+        execPendingPrefixes();
+        e.consume(); return;
+      case KeyEvent.VK_UP:
+        escArmed = false;
+        if (e.isShiftDown()) { panel.clearFindMark(); selStart(); } else clearSel();
+        arrowUp(); e.consume(); return;
+      case KeyEvent.VK_DOWN:
+        escArmed = false;
+        if (e.isShiftDown()) { panel.clearFindMark(); selStart(); } else clearSel();
+        arrowDown(); e.consume(); return;
+      case KeyEvent.VK_LEFT:
+        escArmed = false;
+        if (e.isShiftDown()) { panel.clearFindMark(); selStart(); } else clearSel();
+        arrowLeft(); e.consume(); return;
+      case KeyEvent.VK_RIGHT:
+        escArmed = false;
+        if (e.isShiftDown()) { panel.clearFindMark(); selStart(); } else clearSel();
+        arrowRight(); e.consume(); return;
+      case KeyEvent.VK_HOME:
+        escArmed = false;
+        gotoCommand();
+        e.consume(); return;
+      case KeyEvent.VK_END:
+        eraseEol();
+        e.consume(); return;
+      case KeyEvent.VK_PAGE_UP:
+        escArmed = false;
+        pageScroll(true); e.consume(); return;
+      case KeyEvent.VK_PAGE_DOWN:
+        escArmed = false;
+        pageScroll(false); e.consume(); return;
+      case KeyEvent.VK_INSERT:
+        escArmed = false;
+        panel.toggleInsert();
+        say(panel.isInsertMode() ? "Insert mode" : "Overwrite mode", false);
+        frame.refreshHeader(buf);
+        e.consume(); return;
+      case KeyEvent.VK_BACK_SPACE:
+        escArmed = false;
+        backspace(); e.consume(); return;
+      case KeyEvent.VK_DELETE:
+        escArmed = false;
+        deleteAt(); e.consume(); return;
+      case KeyEvent.VK_ESCAPE:
+        handleEscape(); e.consume(); return;
+      default: break;
+    }
+  }
+
+  /**
+   * Pompa della coda AWT durante una scansione lunga (FIND/CHANGE ALL).
+   *
+   * <p>La scansione gira sull'EDT e non può dispatchare eventi (un comando
+   * rientrante modificherebbe il buffer a metà lavoro). Qui la coda viene solo
+   * svuotata da {@link ScanPump}: un {@code Esc} premuto ferma la scansione, gli
+   * altri tasti sono ignorati (l'utente sta aspettando), gli eventi non-tastiera
+   * sono rimessi in coda e verranno dispatchati a scansione finita.</p>
+   *
+   * <p>{@code EventQueue.peekEvent()} blocca quando la coda è vuota: si mette
+   * un evento sentinella in coda e si legge finché non lo si incontra, così lo
+   * svuotamento è non bloccante.</p>
+   *
+   * @return true quando l'utente ha chiesto l'interruzione
+   */
+  private boolean pumpScanEvents() {
+    if (!SwingUtilities.isEventDispatchThread()) return false; // test/chiamate fuori EDT
+    EventQueue q = Toolkit.getDefaultToolkit().getSystemEventQueue();
+    q.postEvent(PUMP_MARK);
+    boolean cancel = ScanPump.drain(() -> {
+      try {
+        AWTEvent e = q.getNextEvent();
+        return e == PUMP_MARK ? null : e; // la sentinella chiude lo svuotamento
+      } catch (InterruptedException ex) {
+        Thread.currentThread().interrupt();
+        return null;
+      }
+    }, q::postEvent);
+    if (cancel) {
+      frame.setStatus("Cancelling... (Esc)", false);
+      frame.flushStatus();
+    }
+    return cancel;
+  }
+
+  /** Evento sentinella della pompa: sorgente propria, id riservato, mai dispatchato. */
+  private static final AWTEvent PUMP_MARK =
+      new AWTEvent(new Object(), AWTEvent.RESERVED_ID_MAX) { };
+
+  /** Esc = Reset-unlock (1st press) then clear (2nd consecutive press). */
+  void handleEscape() {
+    if (lock.isLocked()) {
+      lock.reset();
+      panel.setKeyboardLocked(false);
+      say("Reset - keyboard unlocked", false);
+      frame.setStatus("Reset");
+      escArmed = false;
+      panel.repaint();
+      return;
+    }
+    if (!escArmed) {
+      escArmed = true;
+      say("Reset", false);
+      panel.repaint();
+      return;
+    }
+    escArmed = false;
+    panel.getPrefixEdits().clear();
+    panel.getPlaceEdits().clear();
+    panel.getTabsEdits().clear();
+    panel.setTopMarkEdit(""); panel.setBotMarkEdit("");
+    panel.setPrefixTyping(false);
+    panel.setPlaceTyping(false);
+    panel.setTabsTyping(false);
+    panel.setMarkerTyping(false);
+    panel.setRulerTyping(false);
+    panel.setBndsTyping(false);
+    panel.setMaskTyping(false);
+    panel.clearSelection();
+    frame.setCmdRow("", frame.getScrollText());
+    say("", false);
+    panel.repaint();
+  }
+
+  boolean isLocked() { return lock.isLocked(); }
+
+  /** 3270 input inhibit: while locked, only Reset (Esc) does anything. */
+  static boolean inhibitedWhenLocked(int keyCode) { return keyCode != KeyEvent.VK_ESCAPE; }
+
+  /** @return true when locked (message shown), i.e. the caller must stop. */
+  private boolean checkLocked() {
+    if (busyGate()) return true;
+    if (!lock.isLocked()) return false;
+    say("Keyboard locked - press Reset (Esc)", true);
+    return true;
+  }
+
+  /** Single message line: panel store (compat) + status bar (visible). */
+  private void say(String m, boolean err) {
+    panel.setMessage(m, err);
+    frame.setStatus(m, err);
+  }
+
+  private void keyboardLock(String reason) {
+    lock.lock(reason);
+    panel.setKeyboardLocked(true);
+    say("Keyboard locked - " + reason + " (Reset=Esc)", true);
+    frame.setStatus("Keyboard locked", true);
+    panel.repaint();
+  }
+
+  /**
+   * VIEW: rifiuta un'operazione di modifica che non passa dagli engine (menu,
+   * scorciatoie, salvataggio). Mostra il messaggio e blocca la tastiera.
+   *
+   * @return true quando l'operazione e' stata rifiutata
+   */
+  private boolean denyIfView(String what) {
+    if (buf.isEdit()) return false;
+    lock.lock("read-only VIEW");
+    panel.setKeyboardLocked(true);
+    say(ViewPolicy.denied(what), true);
+    panel.repaint();
+    return true;
+  }
+
+  /** Typed control characters (Ctrl+C/X/V...) are handled in keyPressed and must
+   *  never reach the text. Real glyphs pass through, including AltGr ones. */
+  static boolean ignoreTypedChar(char ch) {
+    return ch != '\n' && ch != '\t' && ch != 27 && Character.isISOControl(ch);
+  }
+
+  /** Type into the marker prefix cells (Top/Bottom of Data, cols 2-7). */
+  private void typeMarkerChar(char ch) {
+    boolean top = panel.isOnTopMarker();
+    int cell = markerCell(panel.getMarkerCol());
+    if (cell < 0) { keyboardLock("protected position"); return; }
+    String upd = PrefixField.writeAt(top ? panel.getTopMarkEdit() : panel.getBotMarkEdit(), cell, ch);
+    if (top) panel.setTopMarkEdit(upd); else panel.setBotMarkEdit(upd);
+    if (cell < 5) {
+      int next = ScreenGrid.prefixScreenCol(cell + 1);
+      if (top) panel.setOnTopMarker(true, next);
+      else panel.setOnBottomMarker(true, next);
+    }
+    panel.setMarkerTyping(true); // the command stays where it was typed until Enter/PF
+    panel.repaint();
+  }
+
+  /** Type into the placeholder's line-command field (cols 2-7 of the message row). */
+  private void typePlaceChar(char ch) {
+    int first = panel.getPlaceRow();
+    int cell = markerCell(panel.getMarkerCol());
+    if (cell < 0) { keyboardLock("protected position"); return; }
+    String upd = PrefixField.writeAt(panel.getPlaceEdits().getOrDefault(first, ""), cell, ch);
+    panel.getPlaceEdits().put(first, upd);
+    if (cell < 5) panel.setOnPlace(true, first, ScreenGrid.prefixScreenCol(cell + 1)); // ends the typing phase...
+    panel.setPlaceTyping(true);                        // ...so re-arm it (text stays under the caret)
+    panel.repaint();
+  }
+
+  /** Index of the line-command cell for a screen column, or -1 (protected). */
+  private static int markerCell(int screenCol) { return ScreenGrid.prefixIndex(screenCol); }
+
+  /**
+   * Typing on the virtual {@code =BNDS>} boundary row: in the line-command
+   * field it accepts D/DELETE (executed on Enter) to remove the row; in the
+   * data area only {@code '<'} and {@code '>'} mean something, they move the
+   * left/right bound to the column under the caret. Every other character is
+   * ignored (the row is not part of the file).
+   */
+  private void typeBndsChar(char ch) {
+    int screenCol = panel.getMarkerCol();
+    if (screenCol < ScreenGrid.DATA_X0) {
+      int row = panel.getBndsRow();
+      if (ScreenGrid.isTapp(screenCol)) { keyboardLock("protected position"); return; }
+      int cell = markerCell(screenCol);
+      if (cell < 0) { keyboardLock("protected position"); return; }
+      String cur = panel.getBndsEdits().getOrDefault(row, "");
+      panel.getBndsEdits().put(row, PrefixField.writeAt(cur, cell, ch));
+      if (cell < 5) panel.setOnBnds(true, row, ScreenGrid.prefixScreenCol(cell + 1));
+      panel.setBndsTyping(true); // the edit stays put until Enter/PF
+      panel.repaint();
+      return;
+    }
+    int col = buf.getLeftCol() + (screenCol - ScreenGrid.DATA_X0) + 1; // 1-based data column
+    mvsedit.model.Profile p = buf.getProfile();
+    int[] nb = mvsedit.view.BoundsRow.withMarker(p.leftBound, p.rightBound, ch, col, buf.dataWidth());
+    if (nb != null) {
+      p.leftBound = nb[0];
+      p.rightBound = nb[1];
+      say("BOUNDS " + p.leftBound + " " + p.rightBound, false);
+      panel.setOnBnds(true, panel.getBndsRow(), screenCol + 1); // the caret goes on, like a 3270 field
+    } else if (ch == '<' || ch == '>') {
+      say(ch == '<' ? "Left bound must stay left of the right bound"
+          : "Right bound must stay right of the left bound", true);
+    }
+    panel.repaint();
+  }
+
+  /**
+   * Typing on the virtual {@code =COLS>} ruler row: in the line-command field
+   * it accepts D/DELETE (executed on Enter) to remove the row; the data area is
+   * display-only, nothing is ever written.
+   */
+  private void typeRulerChar(char ch) {
+    int screenCol = panel.getMarkerCol();
+    if (screenCol >= ScreenGrid.DATA_X0) return; // the ruler itself is display-only
+    int row = panel.getRulerRow();
+    if (ScreenGrid.isTapp(screenCol)) { keyboardLock("protected position"); return; }
+    int cell = markerCell(screenCol);
+    if (cell < 0) { keyboardLock("protected position"); return; }
+    String cur = panel.getRulerEdits().getOrDefault(row, "");
+    panel.getRulerEdits().put(row, PrefixField.writeAt(cur, cell, ch));
+    if (cell < 5) panel.setOnRuler(true, row, ScreenGrid.prefixScreenCol(cell + 1));
+    panel.setRulerTyping(true); // the edit stays put until Enter/PF
+    panel.repaint();
+  }
+
+  /**
+   * Backspace/Delete on the =COLS> line-command field: edits the pending
+   * D/DELETE command (the ruler itself is display-only).
+   */
+  private void eraseRulerMark(int delta) {
+    int row = panel.getRulerRow();
+    if (row < 0) return;
+    int screenCol = panel.getMarkerCol();
+    if (screenCol >= ScreenGrid.DATA_X0) return; // display-only data area
+    int cell = markerCell(screenCol);
+    if (cell < 0) { keyboardLock("protected position"); return; }
+    if (cell == 0) return;
+    String cur = panel.getRulerEdits().getOrDefault(row, "");
+    String upd = PrefixField.eraseFrom(cur, cell - 1);
+    if (upd.isEmpty()) panel.getRulerEdits().remove(row);
+    else panel.getRulerEdits().put(row, upd);
+    panel.setOnRuler(true, row, ScreenGrid.prefixScreenCol(cell - 1));
+    panel.setRulerTyping(true);
+    panel.repaint();
+  }
+
+  /**
+   * Backspace/Delete on the =BNDS> row: with the caret in the line-command
+   * field it edits the pending D/DELETE command; the data area is
+   * display-only.
+   */
+  private void eraseBndsMark(int delta) {
+    int row = panel.getBndsRow();
+    if (row < 0) return;
+    int screenCol = panel.getMarkerCol();
+    if (screenCol >= ScreenGrid.DATA_X0) return; // display-only data area
+    int cell = markerCell(screenCol);
+    if (cell < 0) { keyboardLock("protected position"); return; }
+    if (cell == 0) return;
+    String cur = panel.getBndsEdits().getOrDefault(row, "");
+    String upd = PrefixField.eraseFrom(cur, cell - 1);
+    if (upd.isEmpty()) panel.getBndsEdits().remove(row);
+    else panel.getBndsEdits().put(row, upd);
+    panel.setOnBnds(true, row, ScreenGrid.prefixScreenCol(cell - 1));
+    panel.setBndsTyping(true);
+    panel.repaint();
+  }
+
+  /**
+   * Typing on the virtual {@code =TABS>} tab-definition row. In the data area
+   * {@code -}/{@code _} define a software tab, {@code *} a hardware tab,
+   * a blank clears the mark of the column; every other character is ignored
+   * (the row is not part of the file, so nothing is ever written on it).
+   * In the line-command field the row accepts D/DELETE (executed on Enter) to
+   * remove the =TABS> row, like ISPF.
+   */
+  private void typeTabsChar(char ch) {
+    int row = panel.getTabsRow();
+    if (row < 0 || row >= buf.size()) return;
+    int screenCol = panel.getMarkerCol();
+    if (screenCol < ScreenGrid.DATA_X0) {
+      if (ScreenGrid.isTapp(screenCol)) { keyboardLock("protected position"); return; }
+      int cell = markerCell(screenCol);
+      if (cell < 0) { keyboardLock("protected position"); return; }
+      String cur = panel.getTabsEdits().getOrDefault(row, "");
+      panel.getTabsEdits().put(row, PrefixField.writeAt(cur, cell, ch));
+      if (cell < 5) panel.setOnTabs(true, row, ScreenGrid.prefixScreenCol(cell + 1));
+      panel.setTabsTyping(true); // the edit stays put until Enter/PF
+      panel.repaint();
+      return;
+    }
+    int col = buf.getLeftCol() + (screenCol - ScreenGrid.DATA_X0) + 1; // 1-based data column
+    if (col < 1 || col > buf.dataWidth()) return;
+    mvsedit.model.TabStops t = buf.getProfile().tabs;
+    if (mvsedit.model.TabStops.isMark(ch)) t.set(col, ch);
+    else if (ch == ' ') t.clear(col);
+    else return; // every other character is ignored
+    int next = Math.min(screenCol + 1, ScreenGrid.DATA_X0 + Math.max(1, panel.visibleCols()) - 1);
+    panel.setOnTabs(true, row, next);
+    panel.repaint();
+  }
+
+  /**
+   * Backspace/Delete on the =TABS> row: with the caret in the line-command
+   * field it edits the pending D/DELETE command, in the data area it removes
+   * the mark at (Delete) or left of (Backspace) the caret.
+   */
+  private void eraseTabsMark(int delta) {
+    if (!buf.isEdit()) { keyboardLock("read-only VIEW"); return; } // VIEW: the row is read-only
+    int row = panel.getTabsRow();
+    if (row < 0 || row >= buf.size()) return;
+    int screenCol = panel.getMarkerCol();
+    if (screenCol < ScreenGrid.DATA_X0) {
+      int cell = markerCell(screenCol);
+      if (cell < 0) { keyboardLock("protected position"); return; }
+      if (cell == 0) return;
+      String cur = panel.getTabsEdits().getOrDefault(row, "");
+      String upd = PrefixField.eraseFrom(cur, cell - 1);
+      if (upd.isEmpty()) panel.getTabsEdits().remove(row);
+      else panel.getTabsEdits().put(row, upd);
+      panel.setOnTabs(true, row, ScreenGrid.prefixScreenCol(cell - 1));
+      panel.setTabsTyping(true);
+      panel.repaint();
+      return;
+    }
+    int col = buf.getLeftCol() + (screenCol - ScreenGrid.DATA_X0) + 1 + delta;
+    if (col < 1 || col > buf.dataWidth()) return;
+    buf.getProfile().tabs.clear(col);
+    panel.repaint();
+  }
+
+  /**
+   * Typing on the virtual {@code =MASK>} mask row. In the data area the
+   * character becomes part of the mask draft (the row starts blank; Enter
+   * confirms it into the profile); in the line-command field the row accepts
+   * D/DELETE (executed on Enter) to remove the =MASK> row, like ISPF.
+   */
+  private void typeMaskChar(char ch) {
+    if (!buf.isEdit()) { keyboardLock("read-only VIEW"); return; } // VIEW: the row is read-only
+    int row = panel.getMaskRow();
+    if (row < 0 || row >= buf.size() || !buf.isMaskAbove(row)) return;
+    int screenCol = panel.getMarkerCol();
+    if (screenCol < ScreenGrid.DATA_X0) {
+      if (ScreenGrid.isTapp(screenCol)) { keyboardLock("protected position"); return; }
+      int cell = markerCell(screenCol);
+      if (cell < 0) { keyboardLock("protected position"); return; }
+      String cur = panel.getMaskEdits().getOrDefault(row, "");
+      panel.getMaskEdits().put(row, PrefixField.writeAt(cur, cell, ch));
+      if (cell < 5) panel.setOnMask(true, row, ScreenGrid.prefixScreenCol(cell + 1));
+      panel.setMaskTyping(true); // the edit stays put until Enter/PF
+      panel.repaint();
+      return;
+    }
+    int col = buf.getLeftCol() + (screenCol - ScreenGrid.DATA_X0); // 0-based data column
+    if (col < 0 || col >= buf.dataWidth()) return;
+    buf.getProfile().mask.writeAt(col, ch);
+    int next = Math.min(screenCol + 1, ScreenGrid.DATA_X0 + Math.max(1, panel.visibleCols()) - 1);
+    panel.setOnMask(true, row, next);
+    panel.setMaskTyping(true);
+    panel.repaint();
+  }
+
+  /**
+   * Backspace/Delete on the =MASK> row: with the caret in the line-command
+   * field it edits the pending D/DELETE command, in the data area it removes
+   * the character left of (Backspace) or at (Delete) the caret.
+   */
+  private void eraseMaskChar(int delta) {
+    if (!buf.isEdit()) { keyboardLock("read-only VIEW"); return; } // VIEW: the row is read-only
+    int row = panel.getMaskRow();
+    if (row < 0 || row >= buf.size()) return;
+    int screenCol = panel.getMarkerCol();
+    if (screenCol < ScreenGrid.DATA_X0) {
+      int cell = markerCell(screenCol);
+      if (cell < 0) { keyboardLock("protected position"); return; }
+      if (cell == 0) return;
+      String cur = panel.getMaskEdits().getOrDefault(row, "");
+      String upd = PrefixField.eraseFrom(cur, cell - 1);
+      if (upd.isEmpty()) panel.getMaskEdits().remove(row);
+      else panel.getMaskEdits().put(row, upd);
+      panel.setOnMask(true, row, ScreenGrid.prefixScreenCol(cell - 1));
+      panel.setMaskTyping(true);
+      panel.repaint();
+      return;
+    }
+    int col = buf.getLeftCol() + (screenCol - ScreenGrid.DATA_X0);
+    int at = col + delta;
+    if (at < 0) return;
+    buf.getProfile().mask.deleteAt(col, delta);
+    int next = delta < 0 ? Math.max(ScreenGrid.DATA_X0, screenCol + delta) : screenCol;
+    panel.setOnMask(true, row, next);
+    panel.setMaskTyping(true);
+    panel.repaint();
+  }
+
+  /**
+   * Typing on a nibble cell (HEX RW + VERT): the digit rebuilds the byte, the
+   * byte is decoded back with the Charset Hex charset and, when it is a single
+   * character, replaces the one at the cursor. The character stays the source
+   * of truth: the nibbles are recomputed from it (no second copy of the data).
+   *
+   * <p>A key that is not a hexadecimal digit is refused, and a byte with no
+   * single character in the charset leaves the text untouched (ISPF would flag
+   * the field): both are red messages, not a keyboard lock.
+   */
+  private void typeHexChar(char ch) {
+    int row = panel.getGridRow();
+    if (row < 0 || row >= buf.size()) return;
+    if (!panel.isHexEditable(row)) { keyboardLock("protected position"); return; }
+    int digit = Character.digit(ch, 16);
+    if (digit < 0) { say(HexView.MSG_NOT_HEX, true); return; }
+    int col = panel.getGridCol();
+    String t = buf.text(row);
+    String nc = HexView.withNibble(t, col, panel.getHexPart() == 1, digit, panel.getHexCharset());
+    if (nc == null) { say(HexView.MSG_INVALID, true); return; } // no char for that byte
+    StringBuilder sb = new StringBuilder(t);
+    int end = col < sb.length() ? col + Character.charCount(sb.codePointAt(col)) : col + 1;
+    while (sb.length() < end) sb.append(' ');
+    sb.replace(col, end, nc); // a surrogate pair is one character: replace it whole
+    String nt = sb.toString();
+    if (nt.length() > buf.getLrecl() && nt.length() > t.length()) {
+      // the record is full: lock instead of silently cutting the text below
+      keyboardLock("record full");
+      return;
+    }
+    buf.snapshotOncePerStroke();
+    buf.line(row).setText(nt);
+    buf.setDirty(true);
+    panel.setGridCol(col + 1); // the caret goes on, like a 3270 field
+    // LF/CR are record separators for the reader: the byte is accepted (a hex
+    // editor must be able to write any byte) but the next load splits the line
+    if (HexView.isRecordBreak(nc.charAt(0))) say(HexView.MSG_RECORD_BREAK, false);
+    frame.refreshHeader(buf);
+    panel.repaint();
+  }
+
+  private void onKeyTyped(KeyEvent e) {
+    char ch = e.getKeyChar();
+    if (ch == '\n' || ch == '\t' || ch == 27 || e.isActionKey() || ignoreTypedChar(ch)) return;
+    // Alt+letter opens a menu (Alt+F): it must never reach the text. AltGr
+    // (Ctrl+Alt) is a real character on many layouts, so it still passes.
+    if (e.isAltDown() && !e.isControlDown()) return;
+    escArmed = false;
+    if (busyGate()) { e.consume(); return; }
+    if (lock.isLocked()) { say("Keyboard locked - press Reset (Esc)", true); e.consume(); return; }
+    if (!buf.isEdit() && !panel.isInPrefix()) {
+      // VIEW: solo l'area di prefisso accetta testo (X/XX/C/CC/HX...); i dati,
+      // i marker, le righe =BNDS>/=TABS> e la riga dei messaggi sono celle protette.
+      keyboardLock("read-only VIEW");
+      e.consume();
+      return;
+    }
+    panel.clearSelection(); // typing replaces the selection with new text
+    if (panel.getBelowBottom() > 0) { keyboardLock("protected position"); e.consume(); return; }
+    if (panel.isOnTopMarker() || panel.isOnBottomMarker()) {
+      int mc = panel.getMarkerCol();
+      if (mc > 5) { keyboardLock("protected position"); e.consume(); return; }
+      if (ch == '\b') return;
+      typeMarkerChar(ch);
+      e.consume(); return;
+    }
+    if (panel.isOnPlace()) { // excluded-lines message row: cells 0-5 only
+      int mc = panel.getMarkerCol();
+      if (mc > 5) { keyboardLock("protected position"); e.consume(); return; }
+      if (ch == '\b') return;
+      typePlaceChar(ch);
+      e.consume(); return;
+    }
+    if (panel.isOnRuler()) { typeRulerChar(ch); e.consume(); return; }
+    if (panel.isOnBnds()) { typeBndsChar(ch); e.consume(); return; }
+    if (panel.isOnTabs()) { typeTabsChar(ch); e.consume(); return; }
+    if (panel.isOnMask()) { typeMaskChar(ch); e.consume(); return; }
+    if (panel.isOnHex()) { typeHexChar(ch); e.consume(); return; } // HEX RW: a nibble cell
+    if (panel.isInPrefix()) {
+      if (panel.getPrefixCol() == EditPanel.PREFIX_SEP) { keyboardLock("protected position"); e.consume(); return; }
+      if (ch == '\b') return;
+      String cur = panel.getPrefixEdits().getOrDefault(panel.getGridRow(), "");
+      setPrefixEdit(panel.getGridRow(), PrefixField.writeAt(cur, panel.getPrefixCol(), ch));
+      if (panel.getPrefixCol() < 5) panel.setPrefixCol(panel.getPrefixCol() + 1); // 6 cells
+      panel.setPrefixTyping(true); // text stays under the cursor until the cursor moves
+      panel.repaint(); e.consume(); return;
+    }
+    // data typing
+    if (buf.getGridRowSafe(panel.getGridRow()) == null) return;
+    int row = panel.getGridRow();
+    if (row < 0 || row >= buf.size()) return;
+    // TE text entry area: its rows are one continuous line wrapped on the
+    // display, so typing past the right bound continues on the next row at the
+    // left bound; at the last row the keyboard locks (no blank space left).
+    if (TextEntry.active(buf, row)) {
+      int lb = Math.max(1, buf.getProfile().leftBound);
+      int rb = Math.max(lb, buf.getProfile().rightBound);
+      int[] next = TextEntry.wrap(buf, row, panel.getGridCol(), lb, rb);
+      if (next != null) {
+        row = next[0];
+        panel.setGridRow(row);
+        panel.setGridCol(next[1]);
+        buf.setCursorRow(row);
+      } else if (panel.getGridCol() >= rb) {
+        keyboardLock("protected position");
+        e.consume();
+        return;
+      }
+    }
+    if (buf.size() > 0 && panel.getGridRow() != buf.getCursorRow()) buf.setCursorRow(panel.getGridRow());
+    Line l = buf.line(row);
+    int col = panel.getGridCol();
+    char c = ch;
+    if (buf.getProfile().caps) c = Character.toUpperCase(c);
+    String t = l.getText();
+    String nt = mvsedit.edit.GridTyping.type(t, col, c, panel.isInsertMode(), buf.getLrecl());
+    if (nt == null) { // the record is full: locking beats losing the typed text
+      keyboardLock("record full");
+      e.consume();
+      return;
+    }
+    buf.snapshotOncePerStroke();
+    l.setText(nt);
+    buf.setDirty(true);
+    panel.setGridCol(col + 1);
+    frame.refreshHeader(buf);
+    e.consume();
+  }
+
+  /** Focus cycle helpers: HOME -> command input -> data (caret placed, never selected). */
+  private void gotoCommand() { escArmed = false; panel.clearMarkers(); panel.clearSelection(); focusCaret(frame.getCmdRowField(), mvsedit.view.CmdRow.cmdStart()); }
+
+  /**
+   * A command typed on the {@code Command ===>} row has been consumed: the
+   * keyboard cursor goes back to that row, exactly where HOME puts it. Unlike
+   * HOME the marks of the command that has just run are left alone (a FIND
+   * highlight must stay).
+   */
+  private void caretToCommand() {
+    focusCaret(frame.getCmdRowField(), CmdRow.cmdStart());
+  }
+
+  /**
+   * Consume the command row (the key command used it) and leave the caret on
+   * the command line, at its first cell like Home. {@code setCmdRow} rewrites
+   * the whole row text, so the caret would land at its end, i.e. in the
+   * {@code Scroll ===>} field: it is put back only when the command row already
+   * had the focus (the PF key consumed the command the user had just typed).
+   */
+  private void clearCmdRowHome() {
+    boolean onCommandRow = frame.getCmdRowField().isFocusOwner();
+    frame.setCmdRow("", frame.getScrollText());
+    if (onCommandRow) caretToCommand();
+  }
+
+  /** Fold marker A/B targets into the row map, consuming those marker edits. */
+  private void foldMarkers() {
+    PrefixEngine.foldMarkerTargets(panel.getPrefixEdits(),
+        panel.getTopMarkEdit(), panel.getBotMarkEdit(), buf.size());
+    if (panel.getTopMarkEdit().trim().equalsIgnoreCase("A")) panel.setTopMarkEdit("");
+    if (panel.getBotMarkEdit().trim().equalsIgnoreCase("B")) panel.setBotMarkEdit("");
+  }
+
+  /**
+   * Execute pending prefix commands (grid Enter, title/status Enter).
+   *
+   * @return true when a command placed the caret itself (insert sequences, TS
+   *         text split, COLS/BOUNDS rows): the caller must not do the NEWLINE
+   *         move, even when the caret happens to be on the same cell as before.
+   */
+  private boolean execPendingPrefixes() {
+    completeScrollField(); // Enter also confirms a partial Scroll value
+    panel.clearSelection();
+    foldMarkers();
+    panel.setPrefixTyping(false); // Enter ends the typing phase: line commands right-align
+    panel.setMarkerTyping(false); // Top/Bottom commands right-align too
+    // =TABS> line commands (D/DELETE) typed on the virtual rows
+    String tabsErr = foldTabs();
+    if (!tabsErr.isEmpty()) {
+      say(tabsErr, true);
+      frame.setStatus(tabsErr, true);
+      panel.requestFocusInWindow();
+      return false;
+    }
+    // =COLS> line commands (D/DELETE) typed on the virtual rows
+    String rulerErr = foldRuler();
+    if (!rulerErr.isEmpty()) {
+      say(rulerErr, true);
+      frame.setStatus(rulerErr, true);
+      panel.requestFocusInWindow();
+      return false;
+    }
+    // =BNDS> line commands (D/DELETE) typed on the virtual rows
+    String bndsErr = foldBnds();
+    if (!bndsErr.isEmpty()) {
+      say(bndsErr, true);
+      frame.setStatus(bndsErr, true);
+      panel.requestFocusInWindow();
+      return false;
+    }
+    // =MASK> line commands (D/DELETE) typed on the virtual row
+    String maskErr = foldMask();
+    if (!maskErr.isEmpty()) {
+      say(maskErr, true);
+      frame.setStatus(maskErr, true);
+      panel.requestFocusInWindow();
+      return false;
+    }
+    // Enter confirms the mask text (draft -> defined), like ISPF
+    buf.getProfile().mask.commit();
+    // excluded-lines message marks expand here too (same rules as the command row)
+    String gapErr = foldGaps();
+    if (!gapErr.isEmpty()) {
+      say(gapErr, true);
+      frame.setStatus(gapErr, true);
+      panel.requestFocusInWindow();
+      return false;
+    }
+    // ISPF insert sequences: I[n] finalizes the whole batch on the first Enter;
+    // a bare I commits one line and opens the next.
+    if (panel.getPrefixEdits().isEmpty()
+        && panel.getTopMarkEdit().isEmpty() && panel.getBotMarkEdit().isEmpty()
+        && !panel.isOnTopMarker() && !panel.isOnBottomMarker()
+        && !panel.isOnRuler() && !panel.isOnPlace() && !panel.isOnBnds() && !panel.isOnTabs()
+        && !panel.isOnMask()
+        && panel.getBelowBottom() <= 0) {
+      // TE text entry area: Enter after typed text starts a new paragraph (one
+      // blank line left on the display); on a blank row it ends the mode and
+      // flows the paragraphs into real lines inside the bounds.
+      TextEntry.Enter te = TextEntry.enter(buf, panel.getGridRow(),
+          buf.getProfile().leftBound, buf.getProfile().rightBound);
+      if (te != null) {
+        frame.refreshHeader(buf);
+        syncGridCursor(te.row, te.col);
+        repositionFindMark();
+        say(te.message, false);
+        panel.repaint();
+        return true;
+      }
+      Line cur = (buf.isEdit() && panel.getGridRow() >= 0 && panel.getGridRow() < buf.size())
+          ? buf.line(panel.getGridRow()) : null;
+      boolean onSingle = cur != null && cur.isPendingInsert() && !cur.isPendingMulti();
+      // On a pending insert line with software tabs, Enter walks the tabs of
+      // that same line: the next field strictly right of the caret, without
+      // wrapping. The line is committed (or removed when blank) only when the
+      // caret is already on the last tab.
+      if (onSingle) {
+        int tab = InsertPending.nextTabColumn(buf.getProfile().tabs, cur.getText(),
+            panel.getGridCol());
+        if (tab >= 0) {
+          panel.clearSelection();
+          keepColVisible(tab);
+          panel.setInPrefix(false);
+          panel.setGridCol(tab);
+          frame.refreshHeader(buf);
+          panel.repaint();
+          return true;
+        }
+      }
+      if (!onSingle && InsertPending.hasMulti(buf)) {
+        InsertPending.MultiResult m =
+            InsertPending.finalizeMulti(buf, panel.getGridRow(), panel.getGridCol());
+        if (m != null) {
+          frame.refreshHeader(buf);
+          if (buf.size() == 0) { // all rows were empty: park on the Top marker again
+            parkOnTopMarker();
+          } else {
+            syncGridCursor(m.row, m.col);
+          }
+          repositionFindMark();
+          say(m.message(), false);
+          panel.repaint();
+          return true;
+        }
+      }
+      // A single pending line is handled by Enter even when the caret has been
+      // moved off it with the arrows: it is treated as if Enter had been pressed
+      // on its last tab (removed when blank, committed otherwise). The caret
+      // then stays on its own logical line, shifted by the removal/insertion.
+      int pendingRow = onSingle ? panel.getGridRow() : InsertPending.singlePendingRow(buf);
+      InsertPending.Result c =
+          pendingRow >= 0 ? InsertPending.commit(buf, pendingRow) : null;
+      if (c != null) {
+        frame.refreshHeader(buf);
+        if (buf.size() == 0) { // the blank pending row of an empty file was removed
+          parkOnTopMarker();
+        } else if (onSingle) {
+          syncGridCursor(c.row, c.col);
+        } else {
+          int row = InsertPending.awayCaretRow(panel.getGridRow(), pendingRow, c.continued);
+          int col = panel.getGridCol();
+          buf.setCursorRow(row);
+          buf.setCursorCol(col);
+          buf.clamp();
+          syncGridCursor(row, col);
+        }
+        repositionFindMark();
+        say(c.continued ? "1 line inserted" : "Insert ended", false);
+        panel.repaint();
+        return true;
+      }
+    }
+    boolean placed = !tabsFoldMessage.isEmpty() || !maskFoldMessage.isEmpty()
+        || !rulerFoldMessage.isEmpty() || !bndsFoldMessage.isEmpty(); // D on a service row: the caret already moved
+    if (!panel.getPrefixEdits().isEmpty()) {
+      PrefixEngine.Result r = prefixEngine.apply(buf, new HashMap<>(panel.getPrefixEdits()),
+          splitRow(), panel.getGridCol(), teAreaRows());
+      panel.getPrefixEdits().clear();
+      panel.getPrefixEdits().putAll(r.pending); // marks still waiting for target/partner stay
+      rerouteHiddenPending(); // waiting marks on hidden rows go back to their message row
+      resyncHiddenCursor();
+      say(r.message, !r.ok);
+      if (r.locked) { // VIEW: prefisso rifiutato, marche lasciate per la correzione
+        lock.lock("read-only VIEW");
+        panel.setKeyboardLocked(true);
+        frame.refreshHeader(buf);
+        panel.repaint();
+        return true;
+      }
+      if (r.cursorRow >= 0) {
+        if (r.caretOnMask) caretOnMaskRow(r.cursorRow, r.cursorCol);
+        else if (r.caretOnTabs) caretOnTabsRow(r.cursorRow, r.cursorCol);
+        else if (r.caretOnBnds) caretOnBndsRow(r.cursorRow, r.cursorCol);
+        else syncGridCursor(r.cursorRow, r.cursorCol);
+        placed = true;
+      }
+    } else say(serviceFoldMessage(), false);
+    if (!panel.getTopMarkEdit().isEmpty() || !panel.getBotMarkEdit().isEmpty()) {
+      PrefixEngine.Result r = prefixEngine.applyMarkers(buf, panel.getTopMarkEdit(), panel.getBotMarkEdit(), teAreaRows());
+      if (r.locked) { // VIEW: la marca resta, la tastiera si blocca
+        lock.lock("read-only VIEW");
+        panel.setKeyboardLocked(true);
+        say(r.message, true);
+        frame.refreshHeader(buf);
+        panel.repaint();
+        return placed;
+      }
+      if (r.ok) {
+        panel.setTopMarkEdit(""); panel.setBotMarkEdit("");
+        syncMarkerCursor();
+      }
+      say(r.message, !r.ok); // on error the marker edit stays for fixing
+    }
+    repositionFindMark(); // line commands may have inserted/deleted rows
+    frame.refreshHeader(buf); panel.repaint();
+    return placed;
+  }
+
+  /** After a marker insert: leave the marker, cursor on the new line, scroll only if off-screen. */
+  private void syncMarkerCursor() {
+    syncGridCursor(buf.getCursorRow(), buf.getCursorCol());
+  }
+
+  /** Put the caret on a data row (0-based), scrolling only when it is off-screen.
+   *  With no data row at all (an empty new file) the caret parks on the Top of
+   *  Data marker: a data row index would leave it on a row that is not painted. */
+  private void syncGridCursor(int row, int col) {
+    if (buf.size() == 0) { parkOnTopMarker(); return; }
+    int top = buf.getTopLine();
+    int rows = Math.max(5, panel.visibleRows());
+    int newTop = VisibleLines.revealTop(top, row, rows, buf.size(),
+        RowFlags.of(buf), buf.getProfile().hexMode, buf.getProfile().hideExcluded);
+    if (newTop != top) buf.setTopLine(newTop);
+    panel.clearMarkers();
+    panel.setInPrefix(false);
+    panel.setGridRow(row);
+    panel.setGridCol(col);
+    panel.repaint();
+  }
+
+  /**
+   * Caret on the first prefix cell of the {@code Top of Data} marker: the park
+   * position of an empty data set (new file, last blank pending row removed).
+   * The technical blank (col 1) is never addressable, so the column is
+   * {@link ScreenGrid#PREFIX_X0}, not 0.
+   */
+  private void parkOnTopMarker() {
+    panel.clearMarkers();
+    panel.setInPrefix(false);
+    panel.setOnTopMarker(true, ScreenGrid.PREFIX_X0);
+    panel.setGridCol(0);
+  }
+
+  /**
+   * Split point for the {@code TS} line command: the row of the caret, or -1
+   * when the caret is not in the text (prefix area, markers) so that TS moves
+   * the whole line down. The column is always {@code panel.getGridCol()}.
+   */
+  private int splitRow() {
+    if (panel.isInPrefix() || panel.isOnTopMarker() || panel.isOnBottomMarker()
+        || panel.isOnRuler() || panel.isOnPlace() || panel.isOnBnds() || panel.isOnTabs()
+        || panel.isOnMask()) return -1;
+    return panel.getGridRow();
+  }
+
+  /**
+   * Put the caret on the virtual {@code =BNDS>} boundary line above data row
+   * {@code row}, on the cell of the given data column (the left bound): the
+   * line is where the '<' and '>' markers are typed.
+   */
+  private void caretOnBndsRow(int row, int fileCol) {
+    int left = buf.getLeftCol();
+    int vis = Math.max(10, panel.visibleCols());
+    int cell = fileCol - 1 - left; // 0-based cell inside the visible window
+    if (cell < 0) cell = 0;
+    if (cell > vis - 1) cell = vis - 1;
+    panel.clearMarkers();
+    panel.setInPrefix(false);
+    panel.setOnBnds(true, row, ScreenGrid.screenCol(cell));
+    panel.repaint();
+  }
+
+  /**
+   * Put the caret on the virtual {@code =TABS>} tab-definition line above data
+   * row {@code row}, on the cell of the given data column.
+   */
+  private void caretOnTabsRow(int row, int fileCol) {
+    int left = buf.getLeftCol();
+    int vis = Math.max(10, panel.visibleCols());
+    int cell = fileCol - 1 - left; // 0-based cell inside the visible window
+    if (cell < 0) cell = 0;
+    if (cell > vis - 1) cell = vis - 1;
+    panel.clearMarkers();
+    panel.setInPrefix(false);
+    panel.setOnTabs(true, row, ScreenGrid.screenCol(cell));
+    panel.repaint();
+  }
+
+  /**
+   * Put the caret on the virtual {@code =MASK>} mask line above data row
+   * {@code row}, on the cell of the given data column: the line is where the
+   * mask characters are typed.
+   */
+  private void caretOnMaskRow(int row, int fileCol) {
+    int left = buf.getLeftCol();
+    int vis = Math.max(10, panel.visibleCols());
+    int cell = fileCol - 1 - left; // 0-based cell inside the visible window
+    if (cell < 0) cell = 0;
+    if (cell > vis - 1) cell = vis - 1;
+    panel.clearMarkers();
+    panel.setInPrefix(false);
+    panel.setOnMask(true, row, ScreenGrid.screenCol(cell));
+    panel.repaint();
+  }
+
+  /** True when hardware tabs are active: tabs mode ON and a '*' defined. */
+  private boolean hardwareTabsActive() {
+    return buf.getProfile().tabsOn && buf.getProfile().tabs.hasHardware();
+  }
+
+  /**
+   * Enter on the text: the caret goes to the next software tab field (the
+   * first nonblank character of the field, or its beginning when it is all
+   * blanks). Software tabs are always active when defined, even with tabs mode
+   * off (ISPF rule). Returns false when no software tab is defined or the
+   * caret is not on the text.
+   */
+  private boolean moveToSoftwareTab() {
+    mvsedit.model.TabStops t = buf.getProfile().tabs;
+    if (!t.hasSoftware() || !cursorOnText()) return false;
+    int[] field = t.nextSoftwareField(panel.getGridCol() + 1);
+    if (field == null) return false;
+    int col = mvsedit.model.TabStops.fieldTarget(field, buf.text(panel.getGridRow())) - 1;
+    panel.clearSelection();
+    keepColVisible(col);
+    panel.setInPrefix(false);
+    panel.setGridCol(col);
+    frame.refreshHeader(buf);
+    panel.repaint();
+    return true;
+  }
+
+  /**
+   * Tab/Shift+Tab on the text with tabs mode ON: the caret goes one space to
+   * the right of the next/previous hardware tab (the asterisk). Returns false
+   * when hardware tabs do not apply, so the caller keeps the normal TAB move.
+   */
+  private boolean moveToHardwareTab(boolean back) {
+    if (!hardwareTabsActive() || !cursorOnText()) return false;
+    mvsedit.model.TabStops t = buf.getProfile().tabs;
+    int cur = panel.getGridCol() + 1;
+    int target = back
+        ? t.previousHardware(cur, buf.dataWidth())
+        : t.nextHardware(cur, buf.dataWidth());
+    if (target < 1) return false;
+    int col = target - 1;
+    panel.clearSelection();
+    keepColVisible(col);
+    panel.setInPrefix(false);
+    panel.setGridCol(col);
+    frame.refreshHeader(buf);
+    panel.repaint();
+    return true;
+  }
+
+  // ---- 3270 cursor: arrows/TAB move the cursor, never the text ----
+
+  private ScreenCursor.View cursorView() {
+    RowFlags flags = RowFlags.of(buf);
+    int rows = Math.max(5, panel.visibleRows());
+    VisibleLines.Win win = VisibleLines.window(buf.getTopLine(), rows, buf.size(), flags,
+        buf.getProfile().hexMode, buf.getProfile().hideExcluded);
+    int belowCap = win.showBottom
+        ? Math.max(0, rows - (win.items.size() + (win.showTop ? 1 : 0) + 1))
+        : 0;
+    int firstVis = VisibleLines.nextData(flags, buf.getTopLine(), buf.size());
+    int lastVis = firstVis;
+    for (VisibleLines.Item it : win.items) if (it.isData()) lastVis = it.row;
+    // painted placeholder rows: each is an addressable cursor stop (their line-command field)
+    int gaps = 0;
+    for (VisibleLines.Item it : win.items) if (it.gap) gaps++;
+    int[] gapRows = new int[gaps];
+    int gi = 0;
+    for (VisibleLines.Item it : win.items) if (it.gap) gapRows[gi++] = it.row;
+    return new ScreenCursor.View(buf.getTopLine(), pageLines(), buf.dataWidth(), buf.size(),
+        buf.getLeftCol(), Math.max(10, panel.visibleCols()),
+        win.showTop, win.showBottom,
+        frame.getTitleField().getText().length(),
+        frame.getGeometry().cols(), belowCap, flags, firstVis, lastVis, gapRows,
+        buf.getProfile().hexMode,
+        buf.isEdit() ? buf.getProfile().hexEdit : HexEdit.RO); // VIEW: the nibble rows stay protected
+  }
+
+  private ScreenCursor cursorFromUI() {
+    java.awt.Component o = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+    if (o == frame.getCmdRowField()) return ScreenCursor.atCommand(frame.getCmdRowField().getCaretPosition());
+    if (o == frame.getTitleField()) return ScreenCursor.atTitle(frame.getTitleField().getCaretPosition());
+    int maxMarker = ScreenGrid.DATA_X0 + buf.dataWidth();
+    if (panel.getBelowBottom() > 0) return ScreenCursor.atBelow(panel.getBelowBottom(), Math.min(panel.getMarkerCol(), maxMarker));
+    if (panel.isOnRuler()) {
+      int rr = panel.getRulerRow();
+      if (rr >= 0 && rr < buf.size() && buf.isRulerAbove(rr))
+        return ScreenCursor.atRuler(rr, Math.min(panel.getMarkerCol(), maxMarker));
+      panel.clearMarkers(); // ruler vanished (e.g. RESET): fall through to the data row
+    }
+    if (panel.isOnPlace()) {
+      int pr = panel.getPlaceRow();
+      if (!buf.getProfile().hideExcluded && pr >= 0 && pr < buf.size() && buf.isExcluded(pr))
+        return ScreenCursor.atPlace(pr, Math.min(panel.getMarkerCol(), maxMarker));
+      panel.clearMarkers(); // run gone (RESET/undo/HIDE): fall through to the data row
+    }
+    if (panel.isOnBnds()) {
+      int br = panel.getBndsRow();
+      if (br >= 0 && br < buf.size() && buf.isBndsAbove(br))
+        return ScreenCursor.atBnds(br, Math.min(panel.getMarkerCol(), maxMarker));
+      panel.clearMarkers(); // the =BNDS> row is gone (RESET): fall through to the data row
+    }
+    if (panel.isOnTabs()) {
+      int tr = panel.getTabsRow();
+      if (tr >= 0 && tr < buf.size() && buf.isTabsAbove(tr))
+        return ScreenCursor.atTabs(tr, Math.min(panel.getMarkerCol(), maxMarker));
+      panel.clearMarkers(); // the =TABS> row is gone (D/RESET): fall through to the data row
+    }
+    if (panel.isOnMask()) {
+      int mr = panel.getMaskRow();
+      if (mr >= 0 && mr < buf.size() && buf.isMaskAbove(mr))
+        return ScreenCursor.atMask(mr, Math.min(panel.getMarkerCol(), maxMarker));
+      panel.clearMarkers(); // the =MASK> row is gone (D/RESET): fall through to the data row
+    }
+    if (panel.isOnHex()) {
+      int hr = Math.max(0, Math.min(Math.max(0, buf.size() - 1), panel.getGridRow()));
+      if (panel.isHexEditable(hr))
+        return ScreenCursor.atHex(hr, panel.getHexPart(), panel.cellOffsetOf(hr, panel.getGridCol()));
+      panel.setOnHex(false, 1); // HEX RO/OFF/DATA: back to the character row
+    }
+    if (panel.isOnTopMarker()) return ScreenCursor.atTopMarker(Math.min(panel.getMarkerCol(), maxMarker));
+    if (panel.isOnBottomMarker()) return ScreenCursor.atBotMarker(Math.min(panel.getMarkerCol(), maxMarker));
+    int r = Math.max(0, Math.min(Math.max(0, buf.size() - 1), panel.getGridRow()));
+    if (panel.isInPrefix()) {
+      if (panel.getPrefixCol() == EditPanel.PREFIX_SEP) return ScreenCursor.atGap(r);
+      return ScreenCursor.atPrefix(r, panel.getPrefixCol());
+    }
+    // the cursor works in SCREEN columns: the file column is leftCol + the
+    // column inside the visible window (the horizontal scroll counts)
+    return ScreenCursor.atData(r, panel.cellOffsetOf(r, panel.getGridCol()));
+  }
+
+  private void applyCursor(ScreenCursor c) {
+    switch (c.getArea()) {
+      case TITLE: focusCaret(frame.getTitleField(), c.getCol()); break;
+      case COMMAND: focusCaret(frame.getCmdRowField(), c.getCol()); break;
+      case TOPMARK:
+        panel.setInPrefix(false); panel.setOnTopMarker(true, c.getCol()); panel.requestFocusInWindow(); break;
+      case BOTMARK:
+        panel.setInPrefix(false); panel.setOnBottomMarker(true, c.getCol()); panel.requestFocusInWindow(); break;
+      case RULER:
+        panel.setInPrefix(false); panel.setOnRuler(true, c.getRow(), c.getCol()); panel.requestFocusInWindow(); break;
+      case BNDS:
+        panel.setInPrefix(false); panel.setOnBnds(true, c.getRow(), c.getCol()); panel.requestFocusInWindow(); break;
+      case TABS:
+        panel.setInPrefix(false); panel.setOnTabs(true, c.getRow(), c.getCol()); panel.requestFocusInWindow(); break;
+      case MASK:
+        panel.setInPrefix(false); panel.setOnMask(true, c.getRow(), c.getCol()); panel.requestFocusInWindow(); break;
+      case PLACE:
+        panel.setInPrefix(false); panel.setOnPlace(true, c.getRow(), c.getCol()); panel.requestFocusInWindow(); break;
+      case BELOW:
+        panel.setInPrefix(false); panel.setBelowBottom(Math.max(1, c.getRow()), c.getCol()); panel.requestFocusInWindow(); break;
+      case HEX: {
+        int hr = Math.max(0, Math.min(Math.max(0, buf.size() - 1), c.getRow()));
+        panel.clearMarkers();
+        panel.setGridRow(hr);
+        panel.setOnHex(true, c.getPart());
+        panel.setGridCol(Math.max(0, panel.charColAtCell(hr, c.getCol() - ScreenGrid.DATA_X0)));
+        panel.requestFocusInWindow(); break;
+      }
+      case DATA:
+      default:
+        panel.clearMarkers();
+        panel.setGridRow(Math.max(0, Math.min(Math.max(0, buf.size() - 1), c.getRow())));
+        if (c.getCol() < ScreenGrid.DATA_X0) {
+          // the prefix field (cols 2-7) or the separator (col 8)
+          panel.setInPrefix(true);
+          panel.setPrefixCol(c.getCol() == ScreenGrid.SEP_X0 ? EditPanel.PREFIX_SEP
+              : Math.max(0, c.getCol() - ScreenGrid.PREFIX_X0));
+        } else {
+        // screen column -> file column: the horizontal scroll counts and a
+        // surrogate pair occupies a single cell
+        panel.setInPrefix(false);
+        int cr = Math.max(0, Math.min(Math.max(0, buf.size() - 1), c.getRow()));
+        panel.setGridCol(Math.max(0, panel.charColAtCell(cr, c.getCol() - ScreenGrid.DATA_X0)));
+      }
+        panel.requestFocusInWindow(); break;
+    }
+    // rectangular selection follows the caret while inside data cells
+    RectMark sel = panel.getSelection();
+    if (sel != null) {
+      if (!panel.isOnTopMarker() && !panel.isOnBottomMarker() && !panel.isOnRuler()
+          && !panel.isOnPlace() && !panel.isOnBnds() && !panel.isOnTabs() && !panel.isOnMask() && panel.getBelowBottom() <= 0 && !panel.isInPrefix())
+        panel.setSelection(sel.withCaret(panel.getGridRow(), panel.getGridCol()));
+      else panel.clearSelection();
+    }
+    frame.refreshHeader(buf);
+  }
+
+  /** Begin/extend rectangular selection from the current data cell. */
+  private void selStart() {
+    if (panel.isOnTopMarker() || panel.isOnBottomMarker() || panel.isOnRuler() || panel.isOnPlace()
+        || panel.isOnBnds() || panel.isOnTabs() || panel.isOnMask() || panel.getBelowBottom() > 0 || panel.isInPrefix()) {
+      panel.clearSelection();
+      return;
+    }
+    if (panel.getSelection() == null)
+      panel.setSelection(RectMark.start(panel.getGridRow(), panel.getGridCol()));
+  }
+
+  /**
+   * Ctrl+Home / Ctrl+End: il cursore va al primo carattere non blank della riga
+   * (colonna 1 se la riga e' di soli blank) o all'ultimo non blank (l'ultimo
+   * carattere se la riga e' di soli blank). Shift estende il rettangolo.
+   */
+  private void lineEdge(boolean begin, boolean extend) {
+    textMove(extend, t -> begin ? WordNav.beginOfLine(t) : WordNav.endOfLine(t));
+  }
+
+  /**
+   * Ctrl+Right (inizio della parola successiva) / Ctrl+Left (inizio della
+   * parola corrente quando il cursore e' dentro una parola, altrimenti della
+   * precedente). Shift estende il rettangolo.
+   */
+  private void wordMove(boolean next, boolean extend) {
+    Language lang = panel.getLanguage();
+    int col = panel.getGridCol();
+    textMove(extend, t -> next ? WordNav.beginNextWord(t, col, lang)
+                               : WordNav.beginPrevWord(t, col, lang));
+  }
+
+  /**
+   * Sposta il cursore sulla colonna del file calcolata da {@code target} nella
+   * riga corrente. Vale solo sul testo del file: prefisso, marker e righe
+   * virtuali non hanno una posizione di parola (nessun effetto). Con
+   * {@code extend} il rettangolo si estende fino alla nuova cella, come con
+   * Shift+frecce.
+   */
+  private void textMove(boolean extend, java.util.function.ToIntFunction<String> target) {
+    if (!cursorOnText()) return;
+    int row = panel.getGridRow();
+    String text = buf.text(row);
+    int col = Math.max(0, target.applyAsInt(text == null ? "" : text));
+    col = TextColumns.normalize(text == null ? "" : text, col); // never between a surrogate pair
+    if (extend) { panel.clearFindMark(); selStart(); } else clearSel();
+    keepColVisible(col);
+    panel.setInPrefix(false);
+    panel.setGridRow(row);
+    panel.setGridCol(col);
+    RectMark sel = panel.getSelection();
+    if (sel != null) panel.setSelection(sel.withCaret(row, col));
+    frame.refreshHeader(buf);
+    panel.repaint();
+  }
+
+  /** True quando il cursore e' su una cella di testo del file (non prefisso/marker/righe virtuali). */
+  private boolean cursorOnText() {
+    return !panel.isInPrefix() && !panel.isOnTopMarker() && !panel.isOnBottomMarker()
+        && !panel.isOnRuler() && !panel.isOnPlace() && !panel.isOnBnds() && !panel.isOnTabs()
+        && !panel.isOnMask()
+        && panel.getBelowBottom() <= 0
+        && panel.getGridRow() >= 0 && panel.getGridRow() < buf.size();
+  }
+
+  /** Orizzontale: se la colonna non e' in finestra, la porta in vista (come FIND). */
+  private void keepColVisible(int col) {
+    int w = Math.max(10, panel.visibleCols());
+    int row = Math.max(0, Math.min(panel.getGridRow(), Math.max(0, buf.size() - 1)));
+    String t = buf.size() == 0 ? "" : buf.text(row);
+    int cell = TextColumns.cellOfColumn(t, col);
+    int leftCell = TextColumns.cellOfColumn(t, buf.getLeftCol());
+    if (cell < leftCell || cell >= leftCell + w)
+      buf.setLeftCol(Math.max(0, TextColumns.charColumn(t, Math.max(0, cell - 5))));
+  }
+
+  private boolean rectReady() {
+    if (panel.getSelection() == null) { say("No selection - Shift+arrows to select", true); return false; }
+    return true;
+  }
+
+  /** Ctrl+Z / Edit>Undo: step back one snapshot (typing and cut/paste included). */
+  private void doUndo() {
+    if (denyIfView("UNDO")) return;
+    if (!buf.undo()) { say("Nothing to undo", false); return; }
+    afterUndoRedo("Undone");
+  }
+
+  /** Ctrl+Shift+Z / Edit>Redo: re-apply the last undone change. */
+  private void doRedo() {
+    if (denyIfView("REDO")) return;
+    if (!buf.redo()) { say("Nothing to redo", false); return; }
+    afterUndoRedo("Redone");
+  }
+
+  /** Undo/redo can change the line count: clamp the grid cursor, drop the marks, repaint. */
+  private void afterUndoRedo(String msg) {
+    panel.setGridRow(panel.getGridRow()); // clamp to the buffer + sync buf cursor
+    resyncHiddenCursor();
+    panel.clearSelection();
+    frame.refreshHeader(buf);
+    panel.repaint();
+    say(msg, false);
+    frame.setStatus(msg);
+  }
+
+  private void rectCopy() {
+    if (!rectReady()) return;
+    boolean excludeFormal = panel.isNullsOn();
+    rectClip = RectBlock.copy(buf, panel.getSelection(), excludeFormal);
+    SysClip.write(RectBlock.toText(rectClip)); // system first, internal kept as fallback
+    int[] n = panel.getSelection().normalized();
+    say("Copied " + (n[2] - n[0] + 1) + "x" + (n[3] - n[1] + 1), false);
+  }
+
+  private void rectCut() {
+    if (denyIfView("CUT")) return;
+    if (!rectReady()) return;
+    boolean excludeFormal = panel.isNullsOn();
+    rectClip = RectBlock.copy(buf, panel.getSelection(), excludeFormal);
+    SysClip.write(RectBlock.toText(rectClip));
+    RectBlock.cut(buf, panel.getSelection(), excludeFormal);
+    panel.clearSelection();
+    frame.refreshHeader(buf);
+    panel.repaint();
+    say("Cut - UNDO to restore", false);
+  }
+
+  private void rectPaste() {
+    if (denyIfView("PASTE")) return;
+    // system clipboard wins (cross-application); internal is the fallback
+    String sys = SysClip.read();
+    List<String> data = (sys != null && !sys.isEmpty()) ? RectBlock.parseText(sys) : rectClip;
+    if (data.isEmpty()) { say("Clipboard empty", true); return; }
+    if (panel.isOnTopMarker() || panel.isOnBottomMarker() || panel.isOnRuler() || panel.isOnPlace() || panel.getBelowBottom() > 0 || panel.isInPrefix()) {
+      say("Paste needs a data cell cursor", true); return;
+    }
+    int r = panel.getGridRow(), c = panel.getGridCol();
+    int startCell = 0;
+    if (r >= 0 && r < buf.size()) startCell = TextColumns.cellOfColumn(buf.text(r), c);
+    if (!RectBlock.paste(buf, r, c, data)) {
+      say("Paste would exceed FIXED record of " + buf.getLrecl() + " bytes", true);
+      return;
+    }
+    int w = 0;
+    for (String s : data) w = Math.max(w, TextColumns.count(s));
+    int lastRow = r + data.size() - 1;
+    lastRow = Math.max(0, Math.min(lastRow, Math.max(0, buf.size() - 1)));
+    panel.clearSelection();
+    panel.setGridRow(lastRow);
+    panel.setGridCol(buf.size() == 0 ? 0
+        : TextColumns.charColumn(buf.text(lastRow), startCell + Math.max(0, w - 1)));
+    frame.refreshHeader(buf);
+    panel.repaint();
+    say("Pasted " + data.size() + "x" + w, false);
+  }
+
+  private static void focusCaret(JTextField f, int caret) {
+    f.requestFocusInWindow();
+    int want = Math.max(0, caret);
+    // pad the document with spaces so the caret can sit past the end of the
+    // text (full-row roaming); readers trim, title is pre-padded by the frame
+    try {
+      javax.swing.text.Document doc = f.getDocument();
+      if (want > doc.getLength()) {
+        StringBuilder pad = new StringBuilder();
+        while (doc.getLength() + pad.length() < want) pad.append(' ');
+        doc.insertString(doc.getLength(), pad.toString(), null);
+      }
+    } catch (javax.swing.text.BadLocationException ignored) { /* fall back to clamp below */ }
+    f.setCaretPosition(Math.max(0, Math.min(f.getText().length(), want)));
+    // belt & braces: a freshly focused caret must be painted even if no
+    // keystroke ever triggers a damage repaint on this field (row 1 case)
+    if (f.getCaret() != null) f.getCaret().setVisible(true);
+  }
+
+  /** TAB confined to the viewport (protected fields skipped, 3270 style). */
+  private void chromeTab(boolean back) {
+    escArmed = false;
+    if (checkLocked()) return;
+    ScreenCursor c = cursorFromUI();
+    ScreenCursor.View v = cursorView();
+    if (back) c.shiftTab(v); else c.tab(v);
+    // plain caret placement here: selectAll happens only on explicit HOME key
+    applyCursor(c);
+  }
+
+  private void arrowUp() { ScreenCursor c = cursorFromUI(); c.up(cursorView()); applyCursor(c); }
+  private void arrowDown() { ScreenCursor c = cursorFromUI(); c.down(cursorView()); applyCursor(c); }
+  private void arrowLeft() { ScreenCursor c = cursorFromUI(); c.left(cursorView()); applyCursor(c); }
+  private void arrowRight() { ScreenCursor c = cursorFromUI(); c.right(cursorView()); applyCursor(c); }
+  private void backspace() {
+    panel.clearSelection();
+    if (panel.getBelowBottom() > 0) { keyboardLock("protected position"); return; }
+    if (panel.isOnTabs()) { eraseTabsMark(-1); return; }
+    if (panel.isOnMask()) { eraseMaskChar(-1); return; }
+    if (panel.isOnRuler()) { eraseRulerMark(-1); return; }
+    if (panel.isOnBnds()) { eraseBndsMark(-1); return; }
+    if (panel.isOnTopMarker() || panel.isOnBottomMarker()) {
+      int cell = markerCell(panel.getMarkerCol());
+      if (cell < 0) { keyboardLock("protected position"); return; }
+      if (cell == 0) return;
+      editMarkerAt(cell - 1);
+      int prev = ScreenGrid.prefixScreenCol(cell - 1);
+      if (panel.isOnTopMarker()) panel.setOnTopMarker(true, prev);
+      else panel.setOnBottomMarker(true, prev);
+      panel.setMarkerTyping(true); // still typing: the command keeps its place
+      panel.repaint(); return;
+    }
+    if (panel.isOnPlace()) {
+      int cell = markerCell(panel.getMarkerCol());
+      if (cell < 0) { keyboardLock("protected position"); return; }
+      if (cell == 0) return;
+      editPlaceAt(cell - 1);
+      panel.setOnPlace(true, panel.getPlaceRow(), ScreenGrid.prefixScreenCol(cell - 1));
+      panel.setPlaceTyping(true); // still typing: the cell keeps its place
+      panel.repaint(); return;
+    }
+    if (panel.isInPrefix()) {
+      if (panel.getPrefixCol() == EditPanel.PREFIX_SEP) { keyboardLock("protected position"); return; }
+      int c = panel.getPrefixCol();
+      if (c <= 0) return;
+      String cur = panel.getPrefixEdits().getOrDefault(panel.getGridRow(), "");
+      setPrefixEdit(panel.getGridRow(), PrefixField.deleteAt(cur, c - 1));
+      panel.setPrefixCol(c - 1);
+      panel.setPrefixTyping(true); // still typing: the cell keeps its place
+      panel.repaint(); return;
+    }
+    // VIEW: le celle dati sono protette (il prefisso, sopra, resta scrivibile)
+    if (!buf.isEdit()) { keyboardLock("read-only VIEW"); return; }
+    int row = panel.getGridRow(), col = panel.getGridCol();
+    if (row < 0 || row >= buf.size() || col <= 0) return;
+    Line l = buf.line(row);
+    String t = l.getText();
+    StringBuilder sb = new StringBuilder(t);
+    int from = TextColumns.prev(t, col);
+    int to = Math.min(col, sb.length());
+    if (from < to) sb.delete(from, to); // a surrogate pair is deleted whole
+    l.setText(sb.toString());
+    buf.setDirty(true);
+    panel.setGridCol(from);
+    frame.refreshHeader(buf);
+  }
+  /** Blank one marker prefix cell (backspace/delete); cursor moves by the caller. */
+  private void editMarkerAt(int col) {
+    boolean top = panel.isOnTopMarker();
+    String cur = top ? panel.getTopMarkEdit() : panel.getBotMarkEdit();
+    String upd = PrefixField.deleteAt(cur, col);
+    if (top) panel.setTopMarkEdit(upd); else panel.setBotMarkEdit(upd);
+  }
+
+  /** Blank one cell of the placeholder line-command field (backspace/delete). */
+  private void editPlaceAt(int col) {
+    int first = panel.getPlaceRow();
+    String upd = PrefixField.deleteAt(panel.getPlaceEdits().getOrDefault(first, ""), col);
+    if (upd.isEmpty()) panel.getPlaceEdits().remove(first);
+    else panel.getPlaceEdits().put(first, upd);
+  }
+  /** Mainframe END (erase to end of line), dispatched on the logical cursor. */
+  private void eraseEol() {
+    escArmed = false;
+    if (checkLocked()) return;
+    panel.clearSelection();
+    ScreenCursor c = cursorFromUI();
+    switch (c.getArea()) {
+      case COMMAND: {
+        JTextField f = frame.getCmdRowField();
+        String upd = CmdRow.eraseTail(f.getText(), f.getCaretPosition(), frame.getGeometry().cols());
+        if (upd == null) { keyboardLock("protected field"); return; }
+        int caret = f.getCaretPosition();
+        frame.getCmdRowFilter().runBypass(() -> f.setText(upd));
+        f.setCaretPosition(Math.max(0, Math.min(caret, upd.length())));
+        panel.repaint(); return;
+      }
+      case TOPMARK:
+      case BOTMARK: {
+        int cell = markerCell(panel.getMarkerCol());
+        if (cell < 0) { keyboardLock("protected position"); return; }
+        String upd = PrefixField.eraseFrom(
+            c.getArea() == ScreenCursor.Area.TOPMARK ? panel.getTopMarkEdit() : panel.getBotMarkEdit(), cell);
+        if (c.getArea() == ScreenCursor.Area.TOPMARK) panel.setTopMarkEdit(upd);
+        else panel.setBotMarkEdit(upd);
+        panel.setMarkerTyping(true); // still typing: the command keeps its place
+        return;
+      }
+      case PLACE: {
+        int mc = panel.getMarkerCol();
+        if (mc > 5) { keyboardLock("protected position"); return; }
+        int first = panel.getPlaceRow();
+        String upd = PrefixField.eraseFrom(panel.getPlaceEdits().getOrDefault(first, ""), mc);
+        if (upd.isEmpty()) panel.getPlaceEdits().remove(first);
+        else panel.getPlaceEdits().put(first, upd);
+        panel.setPlaceTyping(true); // still typing: the text keeps its place
+        panel.repaint();
+        return;
+      }
+      case TABS: {
+        if (!buf.isEdit()) { keyboardLock("read-only VIEW"); return; } // VIEW: the row is read-only
+        int mc = panel.getMarkerCol();
+        if (mc < ScreenGrid.DATA_X0) {
+          // the line-command field of the virtual row: clear the pending edit
+          int cell = markerCell(mc);
+          if (cell < 0) { keyboardLock("protected position"); return; }
+          String upd = PrefixField.eraseFrom(
+              panel.getTabsEdits().getOrDefault(panel.getTabsRow(), ""), cell);
+          if (upd.isEmpty()) panel.getTabsEdits().remove(panel.getTabsRow());
+          else panel.getTabsEdits().put(panel.getTabsRow(), upd);
+          panel.setTabsTyping(true);
+          panel.repaint();
+          return;
+        }
+        int col = buf.getLeftCol() + (mc - ScreenGrid.DATA_X0) + 1;
+        mvsedit.model.TabStops t = buf.getProfile().tabs;
+        for (int cc = col; cc <= buf.dataWidth(); cc++) t.clear(cc);
+        panel.repaint();
+        return;
+      }
+      case MASK: {
+        if (!buf.isEdit()) { keyboardLock("read-only VIEW"); return; } // VIEW: the row is read-only
+        int mc = panel.getMarkerCol();
+        if (mc < ScreenGrid.DATA_X0) {
+          // the line-command field of the virtual row: clear the pending edit
+          int cell = markerCell(mc);
+          if (cell < 0) { keyboardLock("protected position"); return; }
+          int mr = panel.getMaskRow();
+          String upd = PrefixField.eraseFrom(panel.getMaskEdits().getOrDefault(mr, ""), cell);
+          if (upd.isEmpty()) panel.getMaskEdits().remove(mr);
+          else panel.getMaskEdits().put(mr, upd);
+          panel.setMaskTyping(true);
+          panel.repaint();
+          return;
+        }
+        int col = buf.getLeftCol() + (mc - ScreenGrid.DATA_X0); // 0-based data column
+        buf.getProfile().mask.eraseFrom(col);
+        panel.repaint();
+        return;
+      }
+      case DATA: {
+        if (panel.isInPrefix()) {
+          if (panel.getPrefixCol() == EditPanel.PREFIX_SEP) { keyboardLock("protected position"); return; }
+          String cur = panel.getPrefixEdits().getOrDefault(panel.getGridRow(), "");
+          setPrefixEdit(panel.getGridRow(), PrefixField.eraseFrom(cur, panel.getPrefixCol()));
+          panel.setPrefixTyping(true); // still typing: the cell keeps its place
+          panel.repaint(); return;
+        }
+        if (!buf.isEdit()) { keyboardLock("read-only VIEW"); return; }
+        int row = panel.getGridRow(), col = panel.getGridCol();
+        if (row < 0 || row >= buf.size()) return;
+        Line l = buf.line(row);
+        String t = l.getText();
+        int cut = Math.max(0, Math.min(col, t.length()));
+        if (cut >= t.length()) return; // cursor past EOL: nothing to erase
+        l.setText(t.substring(0, cut));
+        buf.setDirty(true);
+        frame.refreshHeader(buf);
+        panel.repaint(); return;
+      }
+      default: keyboardLock("protected position"); return; // gap handled above; BELOW/TITLE lock
+    }
+  }
+  private void deleteAt() {
+    panel.clearSelection();
+    if (panel.getBelowBottom() > 0) { keyboardLock("protected position"); return; }
+    if (panel.isOnTabs()) { eraseTabsMark(0); return; }
+    if (panel.isOnMask()) { eraseMaskChar(0); return; }
+    if (panel.isOnRuler()) { eraseRulerMark(0); return; }
+    if (panel.isOnBnds()) { eraseBndsMark(0); return; }
+    if (panel.isOnTopMarker() || panel.isOnBottomMarker()) {
+      int mc = panel.getMarkerCol();
+      if (mc > 5) { keyboardLock("protected position"); return; }
+      editMarkerAt(mc);
+      panel.setMarkerTyping(true); // still typing: the command keeps its place
+      panel.repaint(); return;
+    }
+    if (panel.isOnPlace()) {
+      int mc = panel.getMarkerCol();
+      if (mc > 5) { keyboardLock("protected position"); return; }
+      editPlaceAt(mc);
+      panel.setPlaceTyping(true); // still typing: the cell keeps its place
+      panel.repaint(); return;
+    }
+    if (panel.isInPrefix()) {
+      if (panel.getPrefixCol() == EditPanel.PREFIX_SEP) { keyboardLock("protected position"); return; }
+      String cur = panel.getPrefixEdits().getOrDefault(panel.getGridRow(), "");
+      setPrefixEdit(panel.getGridRow(), PrefixField.deleteAt(cur, panel.getPrefixCol()));
+      panel.setPrefixTyping(true); // still typing: the cell keeps its place
+      panel.repaint(); return;
+    }
+    if (!buf.isEdit()) { keyboardLock("read-only VIEW"); return; }
+    int row = panel.getGridRow(), col = panel.getGridCol();
+    if (row < 0 || row >= buf.size()) return;
+    Line l = buf.line(row);
+    StringBuilder sb = new StringBuilder(l.getText());
+    if (col < sb.length()) {
+      int to = col + Character.charCount(sb.codePointAt(col));
+      sb.delete(col, to); // a surrogate pair is deleted whole
+    }
+    l.setText(sb.toString());
+    buf.setDirty(true);
+    panel.repaint();
+  }
+  /**
+   * Righe dati di una pagina PIENA: la capacita' del pannello, non le righe
+   * disegnate adesso. In fondo al file il marker {@code Bottom of Data} occupa
+   * una riga (e in cima lo fa {@code Top of Data}), quindi contare le righe
+   * visibili darebbe una pagina da 1-2 righe e lo scroll (F7/F8, UP/DOWN) si
+   * muoverebbe di una riga sola invece che di una pagina.
+   */
+  private int pageLines() {
+    if (panel.getHeight() <= 0) return 20;
+    int rows = Math.max(5, panel.visibleRows());
+    return Math.max(1, MarkerRules.pageCapacity(rows, buf.getTopLine()));
+  }
+  /**
+   * Default size of a bare {@code TE} text entry area: ISPF fills the display
+   * from the line following the TE command down, so the area covers the data
+   * rows below the caret.
+   */
+  private int teAreaRows() {
+    return Math.max(1, pageLines() - 1);
+  }
+  private void afterNav(String msg) {
+    frame.refreshHeader(buf);
+    panel.repaint();
+    if (!msg.isEmpty()) say(msg, false);
+  }
+}

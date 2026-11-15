@@ -1,0 +1,1396 @@
+package mvsedit.primary;
+
+import mvsedit.model.Buffer;
+import mvsedit.model.HexEdit;
+import mvsedit.model.HexMode;
+import mvsedit.model.Line;
+import mvsedit.model.Profile;
+import mvsedit.model.ScrollMode;
+import mvsedit.scroll.ScrollEngine;
+import mvsedit.view.HexView;
+import mvsedit.view.RowFlags;
+import mvsedit.view.VisibleLines;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Executes primary (command-line) commands. Returns message for status line.
+ * lastFind/lastChange support '=' repeat and RFIND/RCHANGE.
+ */
+public class PrimaryEngine {
+  private final ScrollEngine scroll = new ScrollEngine();
+  public String lastFind = null;
+  public int lastHit = -1;
+  /** Single-hit FIND position (data column + matched length), for RFIND
+   *  continuation. findFresh gates the controller highlight (one exec only). */
+  public int findCol = -1, findLen = 0;
+  public boolean findFresh = false;
+  /** After CHANGE/RCHANGE the cursor sits at the END of the new text; the mark
+   *  still covers [findCol, findCol+findLen-1]. The controller reads this. */
+  public boolean cursorAtEnd = false;
+  /** Line object that held the last hit: re-resolves the row after a line is
+   *  inserted or deleted above it (the plain {@code lastHit} index goes stale). */
+  private Line findLine;
+
+  /**
+   * Row of the last find hit, re-resolved through the anchored {@link Line}
+   * object so the highlight follows the text when rows shift. Returns -1 when
+   * the hit line no longer exists, {@code lastHit} when there is no anchor
+   * (VIEW, where Line objects do not exist).
+   */
+  public int hitRow(Buffer b) {
+    if (findLine == null || b == null || !b.isEdit()) return lastHit;
+    int i = b.getLines().indexOf(findLine);
+    if (i >= 0) lastHit = i;
+    return i;
+  }
+
+  /** Remember the line of a fresh hit (EDIT only: VIEW has no Line objects). */
+  private void anchorHit(Buffer b, int row) {
+    findLine = (b != null && b.isEdit() && row >= 0 && row < b.size()) ? b.line(row) : null;
+  }
+  /** RFIND hit EOF without a match: next F5 restarts from the top. */
+  public boolean bottomArmed = false;
+  /** Backward counterpart of bottomArmed: next F5 restarts from the bottom. */
+  public boolean topArmed = false;
+  /** True when the last search was an EXCLUDE: the next RFIND (F5) hides the
+   *  next occurrence too, like ISPF (F5 repeats the last command). */
+  private boolean lastExclude = false;
+  /** Row hidden by the last EXCLUDE: the next occurrence is looked for after it,
+   *  so no occurrence between the two is skipped. */
+  private int lastExcludeRow = -1;
+  /** FIND column restriction (1-based, -1 = anywhere): match must start there. */
+  public int lastFindCol = -1;
+  /** Raw string tokens of the last search / last replacement, for '*' repeats. */
+  private String lastString1Token, lastString2Token;
+  /** Direction an RFIND/RCHANGE continues in (NEXT for NEXT/ALL/FIRST, PREV for LAST/PREV). */
+  private FindSpec.Dir lastRepeatDir = FindSpec.Dir.NEXT;
+  /** Full operand list kept for RFIND / '=' repeats (null = nothing searched yet).
+   *  Re-parsed on every repeat, so a Charset Hex change applies without retyping. */
+  private List<String> lastArgs;
+  /** Operands of the last CHANGE: while set, RFIND/F5 walks the change chain instead
+   *  of repeating a FIND. A fresh FIND/EXCLUDE/SHOW disarms it (RESET FIND does
+   *  not: it only turns the highlight off). */
+  private List<String> lastChangeArgs;
+  /** The CHANGE occurrence F6/RCHANGE would replace: located, not replaced yet. */
+  private ChangeSpec pendingChange;
+  /** Charset for X'..' (Settings > Charset Hex). */
+  private Charset charset = StandardCharsets.ISO_8859_1;
+  /** Data lines the panel is showing right now (set by exec/locateChange). Used to
+   *  keep the viewport still when a hit is already visible. */
+  private int visibleLines = 20;
+
+  /** Avanzamento di una scansione lunga, gia' formattato per la barra di stato. */
+  public interface Progress { void progress(String message); }
+
+  /**
+   * Controllo di interruzione di una scansione lunga. La UI pompa la coda degli
+   * eventi e risponde {@code true} quando l'utente ha premuto Esc; nei test
+   * (nessuna pompa installata) la scansione prosegue e arriva a fine file.
+   */
+  public interface Pump { boolean pump(); }
+
+  /** Righe fra due controlli di interruzione ({@code Esc}). */
+  public static final int SCAN_PUMP_ROWS = 1000;
+
+  /** Destinazione degli aggiornamenti durante la scansione (null = nessuno). */
+  private Progress progress;
+  /** Pompa degli eventi per l'interruzione con Esc (null = nessuna). */
+  private Pump pump;
+
+  /** Orologio delle scansioni (nanoTime): i test lo sostituiscono, nessuna attesa. */
+  java.util.function.LongSupplier clock = System::nanoTime;
+
+  /**
+   * Aggancia la barra di stato: durante FIND/CHANGE su file enormi riceve un
+   * testo aggiornato ogni 250 ms (animazione, percentuale, conteggi).
+   */
+  public void setProgress(Progress p) { this.progress = p; }
+
+  /**
+   * Aggancia la pompa degli eventi: ogni {@link #SCAN_PUMP_ROWS} righe la
+   * scansione la chiama; {@code true} significa "Esc premuto, fermati qui".
+   */
+  public void setPump(Pump p) { this.pump = p; }
+
+  /** Change the X'..' decoder live; the next FIND/RFIND picks it up. */
+  public void setCharset(Charset cs) { this.charset = cs == null ? StandardCharsets.ISO_8859_1 : cs; }
+  public Charset getCharset() { return charset; }
+
+  /** F6/RCHANGE has an occurrence to replace (red mark, cursor sits on string1). */
+  public boolean isChangePending() { return pendingChange != null; }
+  /** RFIND/F5 walks the change chain until a fresh FIND disarms it. */
+  public boolean isChangeArmed() { return lastChangeArgs != null; }
+
+  /** Error text from the last resolveRange (null when the label range resolved). */
+  private String rangeError;
+
+  public static class Outcome {
+    public boolean ok = true;
+    public String message = "";
+    public boolean requestExit = false; // END with/without save handled by controller via dirty
+    public boolean cancelExit = false;
+    /** Comando rifiutato dalla sola lettura (VIEW): il controller blocca la tastiera. */
+    public boolean locked = false;
+    /** RESET FIND (o RESET senza operandi): togli il mark FIND, la ricerca resta. */
+    public boolean findHighlightOff = false;
+  }
+
+  public Outcome exec(Buffer b, String rawLine, int pageSize, int pageWidth) {
+    Outcome o = new Outcome();
+    visibleLines = Math.max(1, pageSize);
+    PrimaryParser.Cmd c = PrimaryParser.parse(rawLine);
+    String v = c.verb;
+    List<String> a = c.args;
+    if (v.isEmpty()) { o.message = ""; return o; }
+    if (v.equals("=")) v = "RFIND"; // simplified: repeat find
+    // VIEW (sola lettura): elenco bianco; il rifiuto blocca la tastiera come
+    // una cella protetta. Il controllo sta qui perche' qui si conosce il verbo.
+    if (!b.isEdit() && !mvsedit.control.ViewPolicy.allowsPrimary(v)) {
+      o.ok = false;
+      o.locked = true;
+      o.message = mvsedit.control.ViewPolicy.denied(v);
+      return o;
+    }
+    findFresh = false; // stale single-hit highlight never survives a new command
+    cursorAtEnd = false;
+    try {
+      switch (v) {
+        // --- find / change ---
+        case "F": case "FIND": case "RFIND": case "FINDNEXT":
+          o.message = doRfind(b, a); break;
+        // CHANGE locates (pending); RCHANGE/F6 replaces the located occurrence
+        case "C": case "CHA": case "CHG": case "CHANGE":
+          o.message = doChange(b, a, o); break;
+        case "RCHANGE": case "RCHA": case "RCHG":
+          o.message = doApplyChange(b, o); break;
+        // EXCLUDE aliases per the ISPF syntax: EXCLUDE EXCLUDED EXC EX X
+        case "EXCLUDE": case "EXCLUDED": case "EXC": case "EX": case "X":
+          o.message = doExclude(b, a); break;
+        // reverse the exclude status: no range = whole file, labela alone = one line
+        case "FLIP": doFlip(b, a, o); break;
+        case "S": case "SHOW": o.message = doShow(b, a); break;
+        // HIDE removes the excluded-lines messages from the display
+        case "HIDE": o.message = doHide(b, a, o); break;
+        // --- navigation ---
+        case "U": case "UP": o.message = doScroll(b, a, pageSize, true, false, o); break;
+        case "D": case "DOWN": o.message = doScroll(b, a, pageSize, false, false, o); break;
+        case "LEFT": o.message = doHScroll(b, a, pageWidth, true, o); break;
+        case "R": case "RIGHT": o.message = doHScroll(b, a, pageWidth, false, o); break;
+        case "TOP": case "UPMAX": scroll.top(b); o.message = "Top of data"; break;
+        case "BOTTOM": case "DOWNMAX": scroll.bottom(b, pageSize); o.message = "Bottom of data"; break;
+        case "L": case "LOC": case "LOCATE": o.message = doLocate(b, a); break;
+        case "RESET": case "RES": o.message = doReset(b, a, o); break;
+        case "DELETE": case "DEL": o.message = doDelete(b, a, o); break;
+        // CUT/PASTE use the internal named buffers and need the panel's prefix marks:
+        // the controller handles them; reaching here means they ran without marks.
+        case "CUT": case "PASTE":
+          o.ok = false; o.message = v + " needs C/CC/M/MM or A/B/O/OO marks on the command row"; break;
+        case "RETRIEVE": case "RETR":
+          o.message = "RETRIEVE fills the command line with an earlier command (F12)"; break;
+        // --- file ---
+        // SAVE only reaches here to be recognised: the CONTROLLER writes the file and
+        // clears dirty/marks (adapters do it after the write really succeeded). Marking
+        // clean here would let END drop the edits after a failed or cancelled save.
+        case "SAVE": o.message = ""; break;
+        case "END": o.requestExit = true; break; // F3 rule: the controller asks to save
+        case "CANCEL": case "CAN": o.cancelExit = true; o.message = ""; break;
+        case "UNDO": o.message = b.undo() ? "Undone" : "Nothing to undo"; break;
+        // --- profile ---
+        case "CAPS": o.message = setCaps(b, a); break;
+        case "NUM": case "NUMBER": case "NUMBERS": case "SEQ": case "SEQUENCE": o.message = setNumbers(b, a); break;
+        case "BOUNDS": case "BNDS": case "BOUND": case "BND": case "BOU":
+          o.message = setBounds(b, a); break;
+        case "COLS": o.message = "Columns " + fmtCols(b); break;
+        case "LRECL": o.message = doLrecl(b, a, pageWidth, o); break;
+        case "RENUM": o.message = "RENUM has no effect: no sequence area in free text"; break;
+        case "HEX": setHexMode(b, a, o); break;
+        case "NULLS": {
+          boolean on = toggle(b.getProfile().nulls, a);
+          if (on && b.isFixedLrecl()) {
+            o.ok = false;
+            o.message = "NULLS ON is incompatible with fixed records (padding is 0x00)";
+            break;
+          }
+          b.getProfile().nulls = on;
+          o.message = "NULLS " + onoff(on);
+          break;
+        }
+        case "TABS": o.message = setTabs(b, a); break;
+        case "PROFILE": o.message = profileStr(b); break;
+        case "SORT": o.message = doSort(b, a, o); break;
+        case "COPY": case "MOVE": case "CREATE": case "REPLACE":
+          o.message = v + " needs dataset operands on mainframe - not applicable locally (use C/M/R+A/B instead)"; break;
+        case "LABEL": case ".": o.message = doLabel(b, a); break;
+        case "COMPARE": case "SUBMIT": case "PRINT":
+          o.message = v + " not supported in clone"; break;
+        case "HELP": case "?": o.message = "Key help (F1)"; break;
+        default: o.ok = false; o.message = "Invalid command '" + v + "'";
+      }
+    } catch (Exception ex) {
+      o.ok = false; o.message = ex.getMessage() == null ? "Command failed" : ex.getMessage();
+    }
+    if (b.isEdit() && b.getProfile().caps) applyCaps(b);
+    return o;
+  }
+
+  // ---- implementations ----
+
+  /**
+   * FIND / RFIND: with operands it starts a new search, without them it goes
+   * on with the last one. After an EXCLUDE the continuation hides the next
+   * occurrence as well (ISPF: F5 repeats the last command).
+   */
+  private String doRfind(Buffer b, List<String> a) {
+    boolean repeat = a == null || a.isEmpty();
+    return doFind(b, a, repeat && lastExclude, repeat);
+  }
+
+  /**
+   * EXCLUDE (X): hides the matching line. The search stays in exclude mode, so
+   * F5 hides the next occurrence too.
+   */
+  private String doExclude(Buffer b, List<String> a) {
+    return doFind(b, a, true, a == null || a.isEmpty(), "EXCLUDE");
+  }
+
+  private String doFind(Buffer b, List<String> a, boolean exclude) {
+    return doFind(b, a, exclude, a == null || a.isEmpty());
+  }
+
+  private String doFind(Buffer b, List<String> a, boolean exclude, boolean repeat) {
+    return doFind(b, a, exclude, repeat, "FIND");
+  }
+
+  /** Apre l'avanzamento di una scansione e annuncia subito che e' iniziata. */
+  private ScanProgress scan(String verb, int from, int to, ScanProgress.Counters counters) {
+    if (progress == null) return null;
+    ScanProgress sp = new ScanProgress(verb, (long) to - from + 1, counters, clock.getAsLong());
+    progress.progress(sp.message(0, 0, 0)); // la barra di stato non tace fino al primo tick
+    return sp;
+  }
+
+  /** Aggiorna la barra di stato quando i 250 ms sono passati (non a ogni riga). */
+  private void tick(ScanProgress sp, long done, int found, int changed) {
+    if (sp == null || (done & 15) != 0) return;
+    if (sp.due(clock.getAsLong())) progress.progress(sp.message(done, found, changed));
+  }
+
+  /**
+   * @param repeat continue an existing search (RFIND, '=' or the change chain):
+   *        always NEXT, never wraps on the first press, stops at the bottom and
+   *        arms the restart. A fresh search (repeat = false) records its operands
+   *        and disarms any pending change chain.
+   */
+  private String doFind(Buffer b, List<String> a, boolean exclude, boolean repeat, String verb) {
+    // F5 during a change chain is "find next for change", not an RFIND
+    if (repeat && a != null && a.isEmpty() && !exclude && lastChangeArgs != null) return doChangeNext(b);
+    boolean fresh = !repeat;
+    // the mode survives into the next RFIND: after an EXCLUDE, F5 hides the
+    // next occurrence instead of just locating it
+    if (fresh || exclude) lastExclude = exclude;
+    List<String> use = a == null || a.isEmpty() ? lastArgs : a;
+    if (use == null) return "Nothing to find";
+    // re-parsed every time: the current Charset Hex decodes X'..' on each repeat
+    FindSpec s = parseSearch(use, exclude, fresh);
+    if (s.error != null) { findFresh = false; return s.error; }
+    if (fresh) {
+      if (!s.matchAll && !s.needle.isEmpty()) lastString1Token = s.display;
+      lastArgs = List.copyOf(s.resolvedArgs);
+      bottomArmed = false;
+      topArmed = false;
+      lastChangeArgs = null; // a fresh FIND/EXCLUDE/SHOW disarms a change chain
+      pendingChange = null;
+      // RFIND/RCHANGE continue in the direction of the original search
+      lastRepeatDir = (s.dir == FindSpec.Dir.LAST || s.dir == FindSpec.Dir.PREV)
+          ? FindSpec.Dir.PREV : FindSpec.Dir.NEXT;
+    }
+    lastFind = s.needle;
+    lastFindCol = s.startCol;
+    FindSpec.Dir dir = repeat ? lastRepeatDir : s.dir;
+    if (b.size() == 0) { findFresh = false; return notFoundMsg(s); }
+    int[] range = resolveRange(b, s);
+    if (range == null) { findFresh = false; return rangeError; }
+    if (dir == FindSpec.Dir.ALL || s.matchAll) return findAll(b, s, range, exclude, verb);
+
+    boolean backward = dir == FindSpec.Dir.PREV || dir == FindSpec.Dir.LAST;
+    int row, from;
+    if (repeat && !backward && bottomArmed) {  // second press restarts from the top
+      bottomArmed = false;
+      row = range[0];
+      from = 0;
+    } else if (repeat && backward && topArmed) { // second press restarts from the bottom
+      topArmed = false;
+      row = range[1];
+      from = Integer.MAX_VALUE;
+    } else if (dir == FindSpec.Dir.LAST) {     // bottom of the range, then upward
+      row = range[1];
+      from = Integer.MAX_VALUE;
+    } else if (dir == FindSpec.Dir.FIRST) {    // top of the range, then downward
+      row = range[0];
+      from = 0;
+    } else if (dir == FindSpec.Dir.PREV) {     // repeat: from the cursor upward
+      if (repeat) {
+        row = Math.min(Math.max(b.getCursorRow(), range[0]), range[1]);
+        from = b.getCursorCol() - 1;
+      } else {                                 // fresh command line: from the bottom
+        row = range[1];
+        from = Integer.MAX_VALUE;
+      }
+    } else {                                   // NEXT
+      if (repeat) {                            // RFIND: from the cursor downward
+        if (exclude && lastExcludeRow >= 0) {  // EXCLUDE next: continue after the hidden line
+          row = Math.min(Math.max(lastExcludeRow + 1, range[0]), range[1]);
+          from = 0;
+        } else {
+          row = Math.min(Math.max(b.getCursorRow(), range[0]), range[1]);
+          from = nextFrom(b, true);
+        }
+      } else {                                 // fresh command line: from the top (col 1 included)
+        row = range[0];
+        from = 0;
+      }
+    }
+    int hit = -1, hitCol = -1;
+    ScanProgress sp = backward
+        ? scan(exclude ? "EXCLUDE" : verb, range[0], row, ScanProgress.Counters.NONE)
+        : scan(exclude ? "EXCLUDE" : verb, row, range[1], ScanProgress.Counters.NONE);
+    b.beginScan(); // una FIND che non trova scorre tutto il file: come FIND ALL
+    boolean cancelled = false;
+    int sincePump = 0;
+    try {
+      if (backward) {
+        for (int i = row; i >= range[0] && hit < 0; i--) {
+          if (exclude && b.isExcluded(i)) continue; // EXCLUDE acts on visible lines only
+          hitCol = lastMatchAt(b, i, s, i == row ? from : Integer.MAX_VALUE);
+          if (hitCol >= 0) hit = i;
+          tick(sp, row - i + 1L, 0, 0);
+          if (++sincePump >= SCAN_PUMP_ROWS) {
+            sincePump = 0;
+            if (pump != null && pump.pump()) { cancelled = true; break; }
+          }
+        }
+      } else {
+        for (int i = row; i <= range[1] && hit < 0; i++) {
+          if (exclude && b.isExcluded(i)) continue; // EXCLUDE acts on visible lines only
+          hitCol = matchAt(b, i, s, i == row ? from : 0);
+          if (hitCol >= 0) hit = i;
+          tick(sp, i - row + 1L, 0, 0);
+          if (++sincePump >= SCAN_PUMP_ROWS) {
+            sincePump = 0;
+            if (pump != null && pump.pump()) { cancelled = true; break; }
+          }
+        }
+      }
+    } finally {
+      b.endScan();
+    }
+    if (hit < 0 && cancelled) return verb + " interrupted";
+    // A fresh miss is NO string FOUND: only a repeat stops and arms the restart
+    // (manual: BOTTOM/TOP OF DATA REACHED first, wrap on the next RFIND/RCHANGE).
+    if (hit < 0) {
+      if (repeat && !backward) { bottomArmed = true; return "Bottom of data reached"; }
+      if (repeat && backward) { topArmed = true; return "Top of data reached"; }
+      return notFoundMsg(s);
+    }
+    lastHit = hit;
+    b.setCursorRow(hit);
+    b.setCursorCol(Math.max(0, hitCol));
+    bottomArmed = false;
+    topArmed = false;
+    if (exclude) {
+      reveal(b, hit); // keep the viewport when the hit is already visible
+      b.setExcluded(hit, true);
+      lastExcludeRow = hit; // the next EXCLUDE continues after this line
+      relocateCursor(b);
+      return "Line " + (hit + 1) + " excluded";
+    }
+    b.setExcluded(hit, false);      // a found row leaves hiding (standard highlight follows)
+    reveal(b, hit);                 // scroll only when the hit is off screen
+    findCol = hitCol;
+    findLen = Math.max(0, FindMatcher.lengthAt(b.text(hit), s, hitCol));
+    anchorHit(b, hit);
+    findFresh = true;
+    return "Found at line " + (hit + 1);
+  }
+
+  /** Parse a fresh search, reusing the last string when no string was typed
+   *  (FIND ALL / EXCLUDE X after a previous search), and resolving '*'. */
+  private FindSpec parseSearch(List<String> use, boolean exclude, boolean fresh) {
+    String last1 = lastString1Token;
+    FindSpec s = exclude ? FindSpec.parseExclude(use, charset, last1) : FindSpec.parse(use, charset, last1);
+    if (fresh && "Nothing to find".equals(s.error) && last1 != null) {
+      List<String> w = new ArrayList<>(use);
+      w.add(0, last1);
+      s = exclude ? FindSpec.parseExclude(w, charset, null) : FindSpec.parse(w, charset, null);
+    }
+    return s;
+  }
+
+  /** ALL: exact occurrence count over the range; cursor + highlight on the first. */
+  private String findAll(Buffer b, FindSpec s, int[] range, boolean exclude, String verb) {
+    int n = 0, first = -1, firstCol = -1, firstLen = 0;
+    Profile p = b.getProfile();
+    String label = exclude ? "EXCLUDE ALL" : verb + " ALL";
+    // EXCLUDE conta righe nascoste, non occorrenze: nessun "found" nell'avanzamento
+    ScanProgress sp = scan(label, range[0], range[1],
+        exclude ? ScanProgress.Counters.NONE : ScanProgress.Counters.FOUND);
+    b.beginScan(); // full scan: read each row once, no row cache (see Buffer.beginScan)
+    boolean cancelled = false;
+    try {
+      for (int i = range[0]; i <= range[1]; i++) {
+        tick(sp, i - range[0], n, 0); // righe gia' lette: il conteggio e' coerente
+        if (i > range[0] && (i - range[0]) % SCAN_PUMP_ROWS == 0
+            && pump != null && pump.pump()) { cancelled = true; break; }
+        boolean hidden = b.isExcluded(i);
+        if (exclude && hidden) continue; // count and hide visible lines only
+        if (s.xonly && !hidden) continue;
+        if (s.nxonly && hidden) continue;
+        if (s.matchAll) { // EXCLUDE ALL: no string, every line of the range matches
+          b.setExcluded(i, true); lastExcludeRow = i; n++; continue;
+        }
+        String txt = b.text(i);
+        String up = FindMatcher.upperOf(txt, s);
+        int at = FindMatcher.firstIn(txt, up, s, 0, p.leftBound, p.rightBound);
+        if (at < 0) continue;
+        if (exclude) { b.setExcluded(i, true); lastExcludeRow = i; n++; continue; }
+        n += countMatches(txt, up, s, p, at);
+        if (hidden) b.setExcluded(i, false); // found rows leave hiding
+        if (first < 0) {
+          first = i; firstCol = at;
+          firstLen = Math.max(0, FindMatcher.lengthAt(txt, s, at));
+        }
+      }
+    } finally {
+      b.endScan();
+    }
+    if (n == 0) {
+      // interrotta prima di trovare qualcosa: non e' un "not found" definitivo
+      return cancelled ? label + " interrupted" : notFoundMsg(s);
+    }
+    if (exclude) {
+      relocateCursor(b);
+      return n + " lines excluded" + (cancelled ? " (interrupted)" : "");
+    }
+    placeHit(b, first, firstCol, firstLen);
+    return n + " occurrences" + (cancelled ? " (interrupted)" : "");
+  }
+
+  /** Occurrences on one line, starting from the first match {@code at}. */
+  private static int countMatches(String txt, String up, FindSpec s, Profile p, int at) {
+    int n = 0;
+    while (at >= 0) {
+      n++;
+      int len = FindMatcher.lengthAt(txt, s, at);
+      // fixed strings count overlapping occurrences (old behaviour); a regex
+      // advances past the whole match so the scan always makes progress
+      int from = s.isRegex() ? at + Math.max(1, len) : at + 1;
+      if (from > txt.length()) break;
+      at = FindMatcher.firstIn(txt, up, s, from, p.leftBound, p.rightBound);
+    }
+    return n;
+  }
+
+  /** .labela/.labelb (and .ZFIRST/.ZLAST) -> inclusive [from,to] line indexes. */
+  private int[] resolveRange(Buffer b, FindSpec s) {
+    int from = 0, to = b.size() - 1;
+    if (s.labela != null) {
+      from = findLabel(b, s.labela);
+      if (from < 0) { rangeError = "Label ." + s.labela + " not found"; return null; }
+    }
+    if (s.labelb != null) {
+      to = findLabel(b, s.labelb);
+      if (to < 0) { rangeError = "Label ." + s.labelb + " not found"; return null; }
+    }
+    if (from > to) { rangeError = "Label range is reversed"; return null; }
+    return new int[] { from, to };
+  }
+
+  /**
+   * Resolve a label operand (with or without the leading dot). The virtual
+   * system labels .ZFIRST and .ZLAST always mean the first/last data line:
+   * they are positions, not bookmarks, so no row displays them.
+   *
+   * @return the 0-based row, or -1 when the label/file has no such line
+   */
+  static int findLabel(Buffer b, String ref) {
+    if (b == null || ref == null) return -1;
+    String lab = (ref.startsWith(".") ? ref.substring(1) : ref).trim().toUpperCase();
+    if (lab.isEmpty()) return -1;
+    if (lab.equals("ZFIRST")) return b.size() == 0 ? -1 : 0;
+    if (lab.equals("ZLAST")) return b.size() == 0 ? -1 : b.size() - 1;
+    for (int i = 0; i < b.size(); i++) {
+      String l = b.label(i);
+      if (l != null && lab.equalsIgnoreCase(l)) return i;
+    }
+    return -1;
+  }
+
+  /** RFIND continues past the match we sit on; a new FIND starts after the cursor.
+   *  After a change the highlight covers the replacement, so findLen - which may be
+   *  0 when string2 is empty - resumes exactly where the new text ends. */
+  private int nextFrom(Buffer b, boolean repeat) {
+    int cur = b.getCursorCol();
+    if (repeat && lastHit == b.getCursorRow() && findCol >= 0) {
+      if (cur <= findCol) return findCol + findLen;
+      // after a change the cursor sits at the end of the replacement: resume
+      // exactly there, or the first character of the new text would be skipped
+      if (cur == findCol + findLen) return cur;
+    }
+    return cur + 1;
+  }
+
+  /**
+   * Cursor ended up on a hidden row (e.g. X excluded its own line):
+   * move to the nearest visible row so it never goes invisible.
+   */
+  private void relocateCursor(Buffer b) {
+    int cur = b.getCursorRow();
+    if (cur < 0 || cur >= b.size() || !b.isExcluded(cur)) return;
+    int n = cur + 1;
+    while (n < b.size() && b.isExcluded(n)) n++;
+    if (n >= b.size()) {
+      n = cur - 1;
+      while (n >= 0 && b.isExcluded(n)) n--;
+    }
+    if (n >= 0 && n < b.size()) b.setCursorRow(n);
+  }
+
+  /** Cursor + viewport + single-hit highlight state for a found match. */
+  private void placeHit(Buffer b, int row, int col, int len) {
+    lastHit = row;
+    b.setCursorRow(row);
+    b.setCursorCol(Math.max(0, col));
+    b.setExcluded(row, false);      // a found row leaves hiding (also un-hides it for reveal)
+    reveal(b, row);
+    bottomArmed = false;
+    topArmed = false;
+    findCol = col; findLen = len; findFresh = true; cursorAtEnd = false;
+    anchorHit(b, row);
+  }
+
+  /**
+   * Keep the viewport as it is when the hit is already on screen; scroll only
+   * when it is outside the current window. In that case the found line becomes
+   * the SECOND displayed data line (manual), i.e. topLine = row - 1.
+   */
+  private void reveal(Buffer b, int row) {
+    if (isVisible(b, row)) return;
+    b.setTopLine(Math.max(0, row - 1));
+  }
+
+  /** True when {@code row} is one of the data lines the panel is showing now. */
+  private boolean isVisible(Buffer b, int row) {
+    int size = b.size();
+    if (row < 0 || row >= size) return false;
+    int top = Math.max(0, b.getTopLine());
+    if (row < top) return false;
+    RowFlags flags = RowFlags.of(b);
+    if (flags.excluded(row)) return false; // a hidden row is not on screen
+    // The panel paints a window of SCREEN rows, not of buffer rows: a record
+    // shown in hex costs three rows and the virtual =COLS>/=BNDS>/=TABS>/=MASK>
+    // rows count too, so the data lines on screen can end well before the page
+    // capacity. Ask the same window the paint builds: counting only visible
+    // buffer rows made a found row just below the last painted one look
+    // "visible", so the view never scrolled to it.
+    int rows = visibleLines + (top <= 0 ? 1 : 0); // visibleLines = page capacity
+    VisibleLines.Win win = VisibleLines.window(top, rows, size, flags,
+        b.getProfile().hexMode, b.getProfile().hideExcluded);
+    return VisibleLines.dataRowIndex(win, row) >= 0;
+  }
+
+  /** Absolute column of the first match at/after fromCol, or -1 (X/NX + bounds). */
+  private int matchAt(Buffer b, int i, FindSpec s, int fromCol) {
+    if (s.xonly && !b.isExcluded(i)) return -1;
+    if (s.nxonly && b.isExcluded(i)) return -1;
+    if (s.matchAll) return 0; // EXCLUDE ALL: no string, every line of the range matches
+    Profile p = b.getProfile();
+    return FindMatcher.firstIn(b.text(i), s, fromCol, p.leftBound, p.rightBound);
+  }
+
+  /** Absolute column of the last match starting at or before toCol, or -1 (PREV/LAST). */
+  private int lastMatchAt(Buffer b, int i, FindSpec s, int toCol) {
+    if (s.xonly && !b.isExcluded(i)) return -1;
+    if (s.nxonly && b.isExcluded(i)) return -1;
+    if (s.matchAll) return 0;
+    Profile p = b.getProfile();
+    return FindMatcher.lastIn(b.text(i), s, toCol, p.leftBound, p.rightBound);
+  }
+
+  /** Miss message, honouring the active column restriction. */
+  private String notFoundMsg(FindSpec s) {
+    if (s.matchAll) return "No lines to exclude"; // EXCLUDE ALL on an all-hidden range
+    String base = "String '" + s.display + "' not found";
+    if (s.startCol >= 1) return base + " at column " + s.startCol;
+    if (s.rightCol >= 1) return base + " between columns " + s.leftCol + " and " + s.rightCol;
+    return base;
+  }
+
+  /**
+   * CHANGE string1 string2 [operands]: locates string1 exactly like FIND would
+   * (nothing is replaced yet) and arms the change chain, so F6 replaces the
+   * located occurrence and F5 walks to the next one. ALL replaces in one pass.
+   */
+  /**
+   * CHANGE string1 string2 [operands]: locates string1 exactly like FIND would
+   * and replaces the FIRST occurrence immediately (manual: after the change the
+   * cursor sits at the end of the changed string). ALL replaces every occurrence
+   * in one pass. The chain stays armed: F5 locates the next occurrence without
+   * touching it, F6 replaces the located one.
+   */
+  private String doChange(Buffer b, List<String> a, Outcome o) {
+    lastExclude = false; // a CHANGE is not an EXCLUDE: the next F5 finds, it does not hide
+    ChangeSpec cs = ChangeSpec.parse(a, charset, lastString1Token, lastString2Token);
+    if (cs.error != null) {
+      o.ok = false; pendingChange = null; lastChangeArgs = null;
+      return cs.error;
+    }
+    lastString1Token = cs.find.display;
+    lastString2Token = cs.toDisplay;
+    pendingChange = null;
+    if (cs.isAll()) {
+      lastChangeArgs = cs.resolvedArgs;
+      return doChangeAll(b, cs);
+    }
+    String loc = doFind(b, cs.findArgs, false, false, "CHANGE"); // locate: labels/columns/word/X-NX inherited
+    lastChangeArgs = cs.resolvedArgs;            // doFind fresh disarms the chain: re-arm it
+    if (!findFresh) return loc;                  // not found / bad label: nothing replaced
+    return applyLocatedChange(b, cs, o);         // Enter = immediate replacement
+  }
+
+  /**
+   * F5 with a CHANGE command still on the command line. The manual ("instead of
+   * pressing Enter after a CHANGE command, press PF5") treats this as the locate
+   * step: the FIRST occurrence of string1 is found but nothing is replaced, the
+   * chain is armed, so the next F6 replaces it and further F5 find the next.
+   * Mirrors {@link #doChange} minus the immediate replacement.
+   */
+  public Outcome locateChange(Buffer b, String rawChange, int pageSize) {
+    Outcome o = new Outcome();
+    visibleLines = Math.max(1, pageSize);
+    findFresh = false;
+    cursorAtEnd = false;
+    // VIEW: anche il solo locate di CHANGE e' rifiutato (armerebbe una catena
+    // che non puo' mai applicare la sostituzione)
+    if (!b.isEdit()) {
+      o.ok = false;
+      o.locked = true;
+      o.message = mvsedit.control.ViewPolicy.denied("CHANGE");
+      return o;
+    }
+    PrimaryParser.Cmd c = PrimaryParser.parse(rawChange);
+    o.message = doChangeLocate(b, c.args, o);
+    if (b.getProfile().caps) applyCaps(b);
+    return o;
+  }
+
+  /** Locate step of CHANGE (no replacement), shared by F5 on the command line. */
+  private String doChangeLocate(Buffer b, List<String> a, Outcome o) {
+    lastExclude = false; // the change chain is not an exclude chain
+    ChangeSpec cs = ChangeSpec.parse(a, charset, lastString1Token, lastString2Token);
+    if (cs.error != null) {
+      o.ok = false; pendingChange = null; lastChangeArgs = null;
+      return cs.error;
+    }
+    lastString1Token = cs.find.display;
+    lastString2Token = cs.toDisplay;
+    pendingChange = null;
+    String loc = doFind(b, cs.findArgs, false, false, "CHANGE"); // fresh: from the top, disarms the chain
+    lastChangeArgs = cs.resolvedArgs;           // re-arm for the F6/F5 chain
+    if (!findFresh) return loc;                 // not found / bad label: nothing pending
+    pendingChange = cs;
+    cursorAtEnd = false;                        // the cursor sits on string1, not past it
+    return pendingMsg(loc);
+  }
+
+  /** F5 while a change chain is armed: locate the next occurrence, change nothing. */
+  private String doChangeNext(Buffer b) {
+    ChangeSpec cs = ChangeSpec.parse(lastChangeArgs, charset, lastString1Token, lastString2Token);
+    if (cs.error != null) return cs.error;
+    String msg = doFind(b, cs.findArgs, false, true, "CHANGE");
+    if (findFresh) { pendingChange = cs; cursorAtEnd = false; return pendingMsg(msg); }
+    return msg; // bottom/not found: a target already located stays usable
+  }
+
+  /** F6 / RCHANGE: replace the located occurrence. Without a pending target it
+   *  repeats CHANGE on the next occurrence (manual: RCHANGE changes the next one).
+   *  An ALL spec (CHANGE ALL ... + F5 + F6) still changes every occurrence. */
+  private String doApplyChange(Buffer b, Outcome o) {
+    cursorAtEnd = false;
+    lastExclude = false; // the change chain is not an exclude chain
+    if (pendingChange != null) {
+      if (pendingChange.isAll()) return doChangeAll(b, pendingChange);
+      return applyLocatedChange(b, pendingChange, o);
+    }
+    if (lastChangeArgs == null) { o.ok = false; return "No change pending"; }
+    ChangeSpec cs = ChangeSpec.parse(lastChangeArgs, charset, lastString1Token, lastString2Token);
+    if (cs.error != null) { o.ok = false; return cs.error; }
+    if (cs.isAll()) return doChangeAll(b, cs);
+    String loc = doFind(b, cs.findArgs, false, true, "CHANGE");
+    if (!findFresh) return loc;
+    return applyLocatedChange(b, cs, o);
+  }
+
+  /** Replace the occurrence the engine is sitting on (lastHit/findCol). */
+  private String applyLocatedChange(Buffer b, ChangeSpec cs, Outcome o) {
+    int row = lastHit, col = findCol;
+    if (!regionMatches(b, row, col, cs)) {
+      // edited since the locate: find it again before touching any text
+      String loc = doFind(b, cs.findArgs, false, true, "CHANGE");
+      if (!findFresh || !regionMatches(b, lastHit, findCol, cs)) {
+        pendingChange = null;
+        o.ok = false;
+        return findFresh ? "Change target no longer matches '" + cs.find.display + "'" : loc;
+      }
+      row = lastHit; col = findCol;
+    }
+    Line l = b.line(row);
+    String txt = l.getText();
+    int len = FindMatcher.lengthAt(txt, cs.find, col);
+    if (len <= 0) {
+      pendingChange = null; o.ok = false;
+      return "Change target no longer matches '" + cs.find.display + "'";
+    }
+    String repl = replacement(cs, txt.substring(col, col + len));
+    String changed = txt.substring(0, col) + repl + txt.substring(col + len);
+    if (!b.fitsRecord(changed)) {
+      o.ok = false;
+      return "Change would exceed FIXED record of " + b.getLrecl() + " bytes";
+    }
+    b.snapshot(); // one undo step per replaced occurrence
+    l.setText(changed);
+    l.setExcluded(false); // a changed line is redisplayed (even if hidden after the locate)
+    l.setChangeFlag("==CHG>");
+    b.touch();
+    // cursor at the END of the new text, mark still on the changed string (manual)
+    b.setCursorRow(row);
+    b.setCursorCol(col + repl.length());
+    reveal(b, row); // keep the viewport when the changed line is already visible
+    lastHit = row;
+    findCol = col;
+    findLen = repl.length();
+    anchorHit(b, row);
+    findFresh = true;
+    cursorAtEnd = true;
+    bottomArmed = false;
+    topArmed = false;
+    pendingChange = null;
+    return "'" + cs.find.display + "' changed to '" + cs.toDisplay + "'";
+  }
+
+  /** The located region must still hold string1 before it is replaced. */
+  private boolean regionMatches(Buffer b, int row, int col, ChangeSpec cs) {
+    if (row < 0 || row >= b.size() || col < 0) return false;
+    FindSpec f = cs.find;
+    String t = b.text(row);
+    if (f.isRegex()) return FindMatcher.lengthAt(t, f, col) > 0;
+    int n = f.needle.length();
+    if (n == 0 || col + n > t.length()) return false;
+    if (f.kind == FindSpec.Kind.PICTURE) return PictureMatcher.matchesAt(t, col, f.pattern);
+    String got = t.substring(col, col + n);
+    return f.caseSensitive ? got.equals(f.needle) : got.equalsIgnoreCase(f.needle);
+  }
+
+  /** Picture string2 (= keep, > upper, < lower) or the plain replacement text. */
+  private String replacement(ChangeSpec cs, String matched) {
+    if (!cs.toPicture) return cs.to;
+    StringBuilder sb = new StringBuilder();
+    for (int k = 0; k < cs.toPattern.length(); k++) {
+      char pc = cs.toPattern.charAt(k);
+      char mc = k < matched.length() ? matched.charAt(k) : ' ';
+      switch (pc) {
+        case '=': sb.append(mc); break;
+        case '>': sb.append(Character.toUpperCase(mc)); break;
+        case '<': sb.append(Character.toLowerCase(mc)); break;
+        default: sb.append(pc);
+      }
+    }
+    return sb.toString();
+  }
+
+  private String pendingMsg(String found) {
+    return found + " - change pending (F6 change, F5 next)";
+  }
+
+  /** ALL: every occurrence in the label range, one snapshot, cursor at the end
+   *  of the first changed string, ==CHG> on the changed lines. */
+  private String doChangeAll(Buffer b, ChangeSpec cs) {
+    int[] range = resolveRange(b, cs.find);
+    if (range == null) return rangeError;
+    // due passate sulle stesse righe (primo trovato, poi sostituzione): la
+    // percentuale riparte, il conteggio e' quello della passata che cambia
+    ScanProgress sp = scan("CHANGE ALL", range[0], range[1], ScanProgress.Counters.FOUND_CHANGED);
+    int firstRow = -1, firstCol = -1;
+    String firstMatched = "";
+    boolean cancelled = false;
+    for (int i = range[0]; i <= range[1] && firstRow < 0; i++) {
+      tick(sp, i - range[0] + 1L, 0, 0);
+      if (i > range[0] && (i - range[0]) % SCAN_PUMP_ROWS == 0
+          && pump != null && pump.pump()) { cancelled = true; break; }
+      int at = matchAt(b, i, cs.find, 0);
+      if (at < 0) continue;
+      firstRow = i; firstCol = at;
+      String t = b.line(i).getText();
+      int len = FindMatcher.lengthAt(t, cs.find, at);
+      if (len > 0) firstMatched = t.substring(at, at + len);
+    }
+    if (cancelled) return "CHANGE ALL interrupted (no change made)";
+    if (firstRow < 0) return notFoundMsg(cs.find);
+    b.snapshot();
+    int n = 0;
+    for (int i = range[0]; i <= range[1]; i++) {
+      if (i > range[0] && (i - range[0]) % SCAN_PUMP_ROWS == 0
+          && pump != null && pump.pump()) { cancelled = true; break; }
+      n += changeAllInLine(b, i, cs);
+      // in ALL ogni occorrenza trovata viene sostituita: i due conteggi coincidono
+      tick(sp, i - range[0] + 1L, n, n);
+    }
+    b.touch();
+    String repl = replacement(cs, firstMatched);
+    placeHit(b, firstRow, firstCol, repl.length());
+    b.setCursorCol(firstCol + repl.length());
+    cursorAtEnd = true;
+    return n + " occurrences changed" + (cancelled ? " (interrupted)" : "");
+  }
+
+  /** Replace every match on one line (X/NX filter, bounds and word rule honoured).
+   *  The scan runs over the original text, so a replacement that contains string1
+   *  (e.g. a -> ab) is never rewritten twice. */
+  private int changeAllInLine(Buffer b, int i, ChangeSpec cs) {
+    Line l = b.line(i);
+    if (cs.find.xonly && !l.isExcluded()) return 0;
+    if (cs.find.nxonly && l.isExcluded()) return 0;
+    String txt = l.getText();
+    Profile p = b.getProfile();
+    StringBuilder out = new StringBuilder();
+    int idx = 0, hits = 0, at;
+    while ((at = FindMatcher.firstIn(txt, cs.find, idx, p.leftBound, p.rightBound)) >= 0) {
+      int len = FindMatcher.lengthAt(txt, cs.find, at);
+      if (len <= 0) { l.setChangeFlag("==ERR>"); break; } // cannot determine the match
+      String matched = txt.substring(at, at + len);
+      out.append(txt, idx, at).append(replacement(cs, matched));
+      idx = at + len;
+      hits++;
+    }
+    if (hits > 0) {
+      out.append(txt, idx, txt.length());
+      String changed = out.toString();
+      if (!b.fitsRecord(changed)) {
+        l.setChangeFlag("==ERR>"); // nessun troncamento silenzioso
+        return 0;
+      }
+      l.setText(changed);
+      l.setExcluded(false); // a changed line is redisplayed (standard edit behaviour)
+      l.setChangeFlag("==CHG>");
+    }
+    return hits;
+  }
+
+  private String doShow(Buffer b, List<String> a) {
+    if (a.isEmpty() || a.get(0).equalsIgnoreCase("ALL")) {
+      lastExclude = false; // SHOW ends the exclude chain: the next F5 is a plain find
+      int n = 0; for (int i = 0; i < b.size(); i++) if (b.isExcluded(i)) { b.setExcluded(i, false); n++; }
+      return n + " lines shown";
+    }
+    return doFind(b, a, false);
+  }
+
+  private String doScroll(Buffer b, List<String> a, int page, boolean up, boolean unused, Outcome o) {
+    ScrollMode m;
+    if (a.isEmpty()) m = ScrollMode.parse("PAGE");
+    else {
+      try { m = ScrollMode.parseStrict(a.get(0)); }
+      catch (IllegalArgumentException e) { o.ok = false; return "Invalid scroll amount '" + a.get(0) + "'"; }
+    }
+    if (up) scroll.up(b, m, page); else scroll.down(b, m, page);
+    return "";
+  }
+  private String doHScroll(Buffer b, List<String> a, int w, boolean left, Outcome o) {
+    ScrollMode m;
+    if (a.isEmpty()) m = ScrollMode.parse("PAGE");
+    else {
+      try { m = ScrollMode.parseStrict(a.get(0)); }
+      catch (IllegalArgumentException e) { o.ok = false; return "Invalid scroll amount '" + a.get(0) + "'"; }
+    }
+    if (left) scroll.left(b, m, w); else scroll.right(b, m, w);
+    return fmtCols(b);
+  }
+
+  /**
+   * LRECL [n]: sets the record width (the maximum number of characters per
+   * line), exactly like the double click on the status-bar label. Valid values
+   * are {@code 1..Integer.MAX_VALUE}; without an operand the current value is
+   * shown. In a fixed-record VIEW ({@code --lrecl}) the width is a file
+   * attribute and cannot be changed.
+   */
+  private String doLrecl(Buffer b, List<String> a, int pageWidth, Outcome o) {
+    if (b.isFixedLrecl()) {
+      o.ok = false;
+      return mvsedit.view.RecordWidth.fixedMessage(b.getLrecl());
+    }
+    if (a == null || a.isEmpty()) return "LRECL " + b.getLrecl();
+    if (a.size() > 1) {
+      o.ok = false;
+      return "Invalid LRECL (one value)";
+    }
+    int n = mvsedit.view.RecordWidth.parse(a.get(0));
+    if (n < 0) {
+      o.ok = false;
+      return "Invalid LRECL '" + a.get(0) + "' (1.." + Integer.MAX_VALUE + ")";
+    }
+    b.setLrecl(n);
+    // the right boundary never stays past the new record width
+    b.getProfile().rightBound = Math.min(b.getProfile().rightBound, n);
+    // a narrower record must not leave the window past its end
+    b.setLeftCol(ScrollEngine.clampLeft(b.getLeftCol(), b, Math.max(1, pageWidth)));
+    return "LRECL " + n;
+  }
+
+  private String doLocate(Buffer b, List<String> a) {
+    if (a.isEmpty()) return "LOCATE needs line# or .label";
+    String t = a.get(0);
+    // LOCATE CHG / LOCATE ERR: first line flagged by the last CHANGE (manual),
+    // scanning from the cursor to the end of data and then wrapping to the top
+    String up = t.toUpperCase();
+    String want = null;
+    if (up.equals("CHG") || up.equals("CHANGED") || up.equals("==CHG>")) want = "==CHG>";
+    else if (up.equals("ERR") || up.equals("ERROR") || up.equals("==ERR>")) want = "==ERR>";
+    if (want != null) {
+      if (b.size() == 0) return "No " + want + " lines";
+      int from = Math.max(0, Math.min(b.size() - 1, b.getCursorRow()));
+      for (int k = 1; k <= b.size(); k++) {
+        int i = (from + k) % b.size();
+        if (want.equals(b.changeFlag(i))) {
+          b.setExcluded(i, false);
+          b.setCursorRow(i); b.setTopLine(i);
+          return "Line " + (i + 1) + " " + want;
+        }
+      }
+      return "No " + want + " lines";
+    }
+    if (t.startsWith(".")) {
+      String lab = t.substring(1).toUpperCase();
+      int idx = findLabel(b, t); // .ZFIRST/.ZLAST included (virtual system labels)
+      if (idx >= 0) {
+        b.setExcluded(idx, false);
+        b.setCursorRow(idx); b.setTopLine(idx); return "Located ." + lab;
+      }
+      return "Label ." + lab + " not found";
+    }
+    try {
+      int n = Integer.parseInt(t);
+      if (b.size() == 0) return "No data"; // empty file: no line to locate
+      int idx = Math.max(0, Math.min(b.size() - 1, n - 1));
+      b.setExcluded(idx, false);
+      b.setCursorRow(idx); b.setTopLine(idx);
+      return "Line " + (idx + 1);
+    } catch (NumberFormatException e) { return "Invalid LOCATE operand"; }
+  }
+
+  /**
+   * RESET [CHANGE] [COMMAND] [ERROR] [EXCLUDED] [FIND] [HIDE] [LABEL]
+   *       [SOURCE] [SPECIAL] [ALL] [range].
+   *
+   * <p>Senza operandi esegue tutto tranne LABEL; ALL esegue tutto, label
+   * comprese. CHANGE/ERROR agiscono solo sul rispettivo flag, FIND spegne solo
+   * l'evidenziazione (la ricerca resta valida) e SPECIAL toglie le righe
+   * virtuali =COLS>, =BNDS>, =TABS>, =MASK>. Il range vale per le operazioni
+   * sulle righe, non per FIND.
+   */
+  private String doReset(Buffer b, List<String> a, Outcome o) {
+    ResetSpec r = ResetSpec.parse(a).resolve(b);
+    if (r.error != null) {
+      o.ok = false;
+      return r.error;
+    }
+    int n = 0;
+    int from = Math.max(0, r.from);
+    int to = Math.min(b.size() - 1, r.to);
+    for (int i = from; i <= to; i++) {
+      if (r.excluded && b.isExcluded(i)) { b.setExcluded(i, false); n++; }
+      if (r.special) { // righe virtuali temporanee del clone
+        if (b.isRulerAbove(i)) { b.setRulerAbove(i, false); n++; } // =COLS>
+        if (b.isBndsAbove(i)) { b.setBndsAbove(i, false); n++; }   // =BNDS>
+        if (b.isTabsAbove(i)) { b.setTabsAbove(i, false); n++; }   // =TABS>
+        if (b.isMaskAbove(i)) { b.setMaskAbove(i, false); n++; }   // =MASK>
+      }
+      if (r.change && "==CHG>".equals(b.changeFlag(i))) { b.setChangeFlag(i, null); n++; }
+      if (r.errorFlag && "==ERR>".equals(b.changeFlag(i))) { b.setChangeFlag(i, null); n++; }
+      if (r.command && b.isPendingInsert(i)) { // chiude la sequenza I/In
+        b.setPendingInsert(i, false);
+        b.setPendingMulti(i, false);
+        n++;
+      }
+      if (r.label && b.label(i) != null) { b.setLabel(i, null); n++; }
+    }
+    if (r.special) b.getProfile().mask.resetDraft(); // la bozza va con la riga =MASK>
+    if (r.hide && b.getProfile().hideExcluded) {      // RESET HIDE / RESET / RESET ALL
+      b.getProfile().hideExcluded = false;
+      n++;
+    }
+    if (r.find) {
+      // solo l'evidenziazione: lastFind/lastArgs e la catena CHANGE restano,
+      // pronti per il prossimo FIND/RFIND/CHANGE/RCHANGE
+      o.findHighlightOff = true;
+      if (lastFind != null || lastArgs != null || lastChangeArgs != null) n++;
+    }
+    boolean onlyHide = r.hide && !r.change && !r.command && !r.errorFlag && !r.excluded
+        && !r.find && !r.label && !r.special;
+    if (onlyHide) return "HIDE OFF";
+    boolean onlyLabel = r.label && !r.change && !r.command && !r.errorFlag && !r.excluded
+        && !r.find && !r.hide && !r.special;
+    if (onlyLabel) return "Labels reset";
+    boolean onlyFind = r.find && !r.change && !r.command && !r.errorFlag && !r.excluded
+        && !r.hide && !r.label && !r.special;
+    if (onlyFind) return "FIND highlight off";
+    return n + " reset";
+  }
+
+  /**
+   * FLIP [labela [labelb]]: reverse the exclude status of every line in the
+   * range (excluded lines become visible, visible ones are excluded). No range
+   * at all = the whole file; labela alone = that single line only (unlike FIND,
+   * where labela alone just starts a range). Display state: never dirty, no
+   * undo step. Headless-testable.
+   */
+  private String doFlip(Buffer b, List<String> a, Outcome o) {
+    int from = 0, to = b.size() - 1;
+    if (a != null && !a.isEmpty()) {
+      String lab1 = flipLabel(a.get(0));
+      int s = findLabel(b, lab1);
+      if (s < 0) { o.ok = false; o.message = "Label ." + lab1 + " not found"; return o.message; }
+      if (a.size() == 1) { from = to = s; } // labelb missing: a single line
+      else {
+        String lab2 = flipLabel(a.get(1));
+        int e = findLabel(b, lab2);
+        if (e < 0) { o.ok = false; o.message = "Label ." + lab2 + " not found"; return o.message; }
+        if (s > e) { o.ok = false; o.message = "Label range is reversed"; return o.message; }
+        from = s; to = e;
+      }
+    }
+    int n = 0;
+    for (int i = from; i <= to && i < b.size(); i++) {
+      b.setExcluded(i, !b.isExcluded(i));
+      n++;
+    }
+    o.message = n + (n == 1 ? " line flipped" : " lines flipped");
+    return o.message;
+  }
+
+  /**
+   * HIDE [EXCLUDE|EXCLUDED|EXC|EX|X]: removes the "N Line(s) not Displayed"
+   * messages from the display and underscores the line-number field of the
+   * line above each hidden run. It changes only the display: the rows stay
+   * excluded and {@code RESET HIDE} brings the messages back.
+   */
+  private String doHide(Buffer b, List<String> a, Outcome o) {
+    if (a != null && !a.isEmpty()) {
+      String op = a.get(0) == null ? "" : a.get(0).toUpperCase();
+      if (!op.equals("EXCLUDE") && !op.equals("EXCLUDED") && !op.equals("EXC")
+          && !op.equals("EX") && !op.equals("X")) {
+        o.ok = false;
+        return "Invalid HIDE operand (EXCLUDE, EXCLUDED, EXC, EX, X)";
+      }
+      if (a.size() > 1) {
+        o.ok = false;
+        return "Invalid HIDE operand (EXCLUDE, EXCLUDED, EXC, EX, X)";
+      }
+    }
+    b.getProfile().hideExcluded = true;
+    return "HIDE ON";
+  }
+
+  /** ".name" / "name" / ".ZLAST" -> upper-case label without the dot. */
+  private static String flipLabel(String t) {
+    if (t == null) return "";
+    String s = t.startsWith(".") ? t.substring(1) : t;
+    return s.toUpperCase();
+  }
+
+  /**
+   * DELETE|DEL [ALL] [labela labelb] [X|NX]: remove the lines of the range
+   * (both ends included), following the ISPF syntax. Without a label range the
+   * range is the whole file, so ALL is needed to say "everything" (a bare
+   * DELETE is refused, the manual's precaution against errors); a single label
+   * is refused too - the manual says to write the same label twice for one
+   * line. X deletes only the excluded lines, NX only the ones that are not
+   * excluded; without them every line of the range goes. Numbers (1-based) and
+   * .ZFIRST/.ZLAST are accepted as operands; the numbers are a clone extension.
+   * All the removed lines are one undo step, and nothing is deleted when the
+   * range or the X/NX filter finds no line.
+   */
+  private String doDelete(Buffer b, List<String> a, Outcome o) {
+    DeleteSpec s = DeleteSpec.parse(a);
+    if (s.error != null) { o.ok = false; return s.error; }
+    if (b.size() == 0) return "No data";
+    int from = 0, to = b.size() - 1; // default range: .ZFIRST .ZLAST
+    if (s.posa != null) {
+      int f = parsePos(b, s.posa), t = parsePos(b, s.posb);
+      if (f < 0 || f >= b.size()) { o.ok = false; return posError(s.posa); }
+      if (t < 0 || t >= b.size()) { o.ok = false; return posError(s.posb); }
+      if (f > t) { o.ok = false; return "Label range is reversed"; }
+      from = f; to = t;
+    }
+    boolean filter = s.xOnly || s.nxOnly;
+    int n = 0;
+    for (int i = from; i <= to; i++)
+      if (!filter || b.isExcluded(i) == s.xOnly) n++;
+    if (n == 0) return "No lines to delete"; // e.g. DELETE ALL X with nothing excluded
+    b.snapshot(); // one undo step for the whole block
+    for (int i = to; i >= from; i--)
+      if (!filter || b.isExcluded(i) == s.xOnly) b.getLines().remove(i);
+    b.touch(); b.clamp();
+    return n + " deleted";
+  }
+
+  /** The red message for a range operand that does not resolve. */
+  private static String posError(String t) {
+    if (t.startsWith(".")) return "Label ." + t.substring(1) + " not found";
+    return "Line " + t + " out of range";
+  }
+  private int parsePos(Buffer b, String t) {
+    try {
+      if (t.startsWith(".")) return findLabel(b, t); // .ZFIRST/.ZLAST included
+      return Integer.parseInt(t) - 1;
+    } catch (NumberFormatException e) { return -1; }
+  }
+
+  private String setCaps(Buffer b, List<String> a) {
+    if (a.isEmpty()) return "CAPS " + onoff(b.getProfile().caps);
+    b.getProfile().caps = a.get(0).equalsIgnoreCase("ON");
+    if (b.getProfile().caps) applyCaps(b);
+    return "CAPS " + onoff(b.getProfile().caps);
+  }
+  private void applyCaps(Buffer b) { /* applied on input path; keep */ }
+  private String setNumbers(Buffer b, List<String> a) {
+    if (a.isEmpty()) return "NUMBERS " + onoff(b.getProfile().numbers);
+    b.getProfile().numbers = a.get(0).equalsIgnoreCase("ON");
+    return "NUMBERS " + onoff(b.getProfile().numbers);
+  }
+
+  /**
+   * HEX [ON|VERT|DATA|OFF|RW|RO]: the hexadecimal display mode (ISPF). ON (VERT)
+   * shows the high-nibble and the low-nibble row under the characters, DATA
+   * shows the hexadecimal string (two characters per byte). Without an operand
+   * the display mode toggles. HEX OFF also cancels every record left in hex by
+   * HX/HXX (ISPF rule).
+   *
+   * <p>HEX RW / HEX RO choose whether the nibble rows are editable (session
+   * state, not persisted). HEX RW is refused when the display is HEX DATA (the
+   * DATA rows are not aligned with the characters) and when the Charset Hex is
+   * multibyte (a byte is not a character); HEX DATA is refused while HEX RW is
+   * on, so the two can never be active together.
+   */
+  private void setHexMode(Buffer b, List<String> a, Outcome o) {
+    Profile p = b.getProfile();
+    String arg = (a == null || a.isEmpty()) ? "" : a.get(0).trim().toUpperCase(java.util.Locale.ROOT);
+    if (arg.equals("RW")) {
+      if (p.hexMode == HexMode.DATA) { o.ok = false; o.message = HexView.MSG_DATA_RW; return; }
+      if (HexView.isMultibyte(charset)) { o.ok = false; o.message = HexView.MSG_MULTIBYTE; return; }
+      p.hexEdit = HexEdit.RW;
+      o.message = "HEX " + p.hexEdit.label();
+      return;
+    }
+    if (arg.equals("RO")) {
+      p.hexEdit = HexEdit.RO;
+      o.message = "HEX " + p.hexEdit.label();
+      return;
+    }
+    HexMode mode;
+    if (arg.isEmpty()) {
+      mode = p.hexMode == HexMode.OFF ? HexMode.VERT : HexMode.OFF;
+    } else if (arg.equals("ON") || arg.equals("VERT")) {
+      mode = HexMode.VERT;
+    } else if (arg.equals("DATA")) {
+      if (p.hexEdit == HexEdit.RW) { o.ok = false; o.message = HexView.MSG_RW_DATA; return; }
+      mode = HexMode.DATA;
+    } else if (arg.equals("OFF")) {
+      mode = HexMode.OFF;
+    } else {
+      o.ok = false;
+      o.message = "HEX accepts ON|VERT|DATA|OFF|RW|RO";
+      return;
+    }
+    p.hexMode = mode;
+    if (mode == HexMode.OFF) for (int i = 0; i < b.size(); i++) b.setHex(i, false);
+    o.message = "HEX " + mode.label();
+  }
+  /**
+   * BOUNDS [left right | * | MAX]: sets the boundary columns (1-based data
+   * columns) that limit the shifts and the searches. Without operands it
+   * shows the current setting; {@code *} (or MAX) is the whole record.
+   */
+  private String setBounds(Buffer b, List<String> a) {
+    Profile p = b.getProfile();
+    int width = Math.max(1, b.dataWidth());
+    if (a == null || a.isEmpty()) return "BOUNDS " + p.leftBound + " " + p.rightBound;
+    String first = a.get(0);
+    if (first.equals("*") || first.equalsIgnoreCase("MAX")) {
+      p.leftBound = 1;
+      p.rightBound = width;
+      return "BOUNDS " + p.leftBound + " " + p.rightBound;
+    }
+    if (a.size() < 2) return "BOUNDS needs two columns (BOUNDS left right)";
+    int left, right;
+    try {
+      left = Integer.parseInt(a.get(0));
+      right = Integer.parseInt(a.get(1));
+    } catch (NumberFormatException e) {
+      return "Invalid BOUNDS";
+    }
+    if (left < 1 || right < left || right > width)
+      return "Invalid BOUNDS (columns 1-" + width + ")";
+    p.leftBound = left;
+    p.rightBound = right;
+    return "BOUNDS " + left + " " + right;
+  }
+  private String setTabs(Buffer b, List<String> a) {
+    Profile p = b.getProfile();
+    boolean on = true, all = false;
+    for (String t : a) {
+      String u = t == null ? "" : t.toUpperCase();
+      if (u.equals("ON")) on = true;
+      else if (u.equals("OFF")) on = false;
+      else if (u.equals("STD")) { on = true; all = false; }
+      else if (u.equals("ALL")) { on = true; all = true; }
+      else return "Invalid TABS operand (ON, OFF, STD, ALL)";
+    }
+    p.tabsOn = on;
+    if (!on) return "TABS OFF";
+    p.tabsAll = all;
+    return "TABS ON " + (all ? "ALL" : "STD");
+  }
+  private boolean toggle(boolean cur, List<String> a) {
+    if (a.isEmpty()) return !cur;
+    return a.get(0).equalsIgnoreCase("ON");
+  }
+  private String onoff(boolean v) { return v ? "ON" : "OFF"; }
+  private String fmtCols(Buffer b) {
+    int l = b.getLeftCol() + 1, r = Math.min(b.dataWidth(), l + 71);
+    return String.format("%05d %05d", l, r);
+  }
+  private String profileStr(Buffer b) {
+    Profile p = b.getProfile();
+    return "CAPS " + onoff(p.caps) + " BOUNDS " + p.leftBound + " " + p.rightBound
+        + " TABS " + (p.tabsOn ? (p.tabsAll ? "ON ALL" : "ON STD") : "OFF")
+        + " NULLS " + onoff(p.nulls)
+        + " HEX " + p.hexMode.label() + "/" + p.hexEdit.label()
+        + " LRECL " + b.getLrecl();
+  }
+  /**
+   * SORT: puts the data in the requested order. The comparison uses the given
+   * fields (or the whole bounded area when there are no operands) and only the
+   * data inside the current boundaries takes part; the rest of the record
+   * stays where it is. The line flags (label, ==CHG&gt;, excluded) travel with
+   * the data they belong to.
+   */
+  private String doSort(Buffer b, List<String> a, Outcome o) {
+    SortSpec s = SortSpec.parse(a);
+    if (s.error != null) { o.ok = false; return s.error; }
+    Profile p = b.getProfile();
+    final int left = p.leftBound, right = p.rightBound;
+    // the fields: without operands the whole bounded area is the (ascending) key
+    List<SortSpec.Field> fields = new ArrayList<>();
+    for (SortSpec.Field f : s.fields) {
+      int st = f.start < 0 ? left : f.start;
+      int en = f.end < 0 ? right : f.end;
+      fields.add(new SortSpec.Field(st, en, f.asc ? 1 : -1));
+    }
+    if (fields.isEmpty()) fields.add(new SortSpec.Field(left, right, 1));
+    for (SortSpec.Field f : fields) {
+      if (f.start < left || f.end > right || f.start > f.end) {
+        o.ok = false;
+        return "Sort field must be within the boundaries (" + left + "-" + right + ")";
+      }
+    }
+    // the range of lines to sort
+    int from = 0, to = b.size() - 1;
+    String la = s.labela, lb = s.labelb;
+    if (la != null && lb == null
+        && (la.equalsIgnoreCase("ZFIRST") || la.equalsIgnoreCase("ZLAST"))) {
+      la = null; lb = null; // .ZFIRST / .ZLAST alone mean the whole file
+    }
+    if (la != null) {
+      from = findLabel(b, la);
+      if (from < 0) { o.ok = false; return "Label ." + la + " not found"; }
+    }
+    if (lb != null) {
+      to = findLabel(b, lb);
+      if (to < 0) { o.ok = false; return "Label ." + lb + " not found"; }
+    }
+    if ((s.labela != null || s.labelb != null) && from > to) { o.ok = false; return "Label range is reversed"; }
+    // the lines to reorder: X only the excluded ones, NX only the others,
+    // without an operand every line of the range takes part
+    List<Integer> idx = new ArrayList<>();
+    for (int i = Math.max(0, from); i <= to && i < b.size(); i++) {
+      boolean ex = b.line(i).isExcluded();
+      if (s.xOnly && !ex) continue;
+      if (s.nxOnly && ex) continue;
+      idx.add(i);
+    }
+    if (idx.size() < 2) return "Sorted";
+    // Keys are built once per row with the Charset Hex: the sort is stable and
+    // the comparator only walks int[], never the charset, inside O(n log n).
+    List<SortRow> sorted = new ArrayList<>(idx.size());
+    for (int i : idx) {
+      Line l = b.line(i);
+      int[][] keys = new int[fields.size()][];
+      for (int k = 0; k < fields.size(); k++) {
+        SortSpec.Field f = fields.get(k);
+        keys[k] = SortKey.of(l.getText(), f.start, f.end, charset);
+      }
+      sorted.add(new SortRow(l, keys));
+    }
+    sorted.sort((x, y) -> {                    // stable: equal keys keep their order
+      for (int k = 0; k < fields.size(); k++) {
+        int c = SortKey.compare(x.keys[k], y.keys[k]);
+        if (c != 0) return fields.get(k).asc ? c : -c;
+      }
+      return 0;
+    });
+    // the text outside the boundaries does not move
+    List<String> head = new ArrayList<>(), tail = new ArrayList<>();
+    for (int i : idx) {
+      String t = b.line(i).getText();
+      int len = t.length();
+      head.add(t.substring(0, Math.min(left - 1, len)));
+      tail.add(len > right ? t.substring(right) : "");
+    }
+    b.snapshot();
+    // the line objects are permuted: the flags travel with the data
+    for (int k = 0; k < idx.size(); k++) b.getLines().set(idx.get(k), sorted.get(k).line);
+    // ... and only the bounded part of the record is taken from the new line
+    for (int k = 0; k < idx.size(); k++) {
+      Line l = b.line(idx.get(k));
+      String t = l.getText();
+      int len = t.length();
+      String seg = t.substring(Math.min(left - 1, len), Math.min(right, len));
+      l.setText(head.get(k) + seg + tail.get(k));
+    }
+    b.touch();
+    return "Sorted";
+  }
+
+  /** One row of the sort: its {@link Line} and the keys of every field. */
+  private static final class SortRow {
+    final Line line;
+    final int[][] keys;
+
+    SortRow(Line line, int[][] keys) {
+      this.line = line;
+      this.keys = keys;
+    }
+  }
+
+  private String doLabel(Buffer b, List<String> a) {
+    if (a.size() < 2) return "LABEL needs line# .name";
+    try {
+      int idx = Integer.parseInt(a.get(0)) - 1;
+      if (idx < 0 || idx >= b.size()) return "Invalid line";
+      b.setLabel(idx, a.get(1).startsWith(".") ? a.get(1).substring(1) : a.get(1));
+      return "Label set";
+    } catch (NumberFormatException e) { return "Invalid LABEL"; }
+  }
+}

@@ -1,0 +1,162 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>mvsedit</groupId>
+    <artifactId>mvsedit-parent</artifactId>
+    <version>1.0.0-B1-SNAPSHOT</version>
+    <relativePath>../pom.xml</relativePath>
+  </parent>
+  <artifactId>mvsedit-clone</artifactId>
+  <packaging>jar</packaging>
+  <properties>
+    <maven.compiler.source>11</maven.compiler.source>
+    <maven.compiler.target>11</maven.compiler.target>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <!-- R8: lo shrinker/obfuscator (successore di ProGuard, stessa sintassi delle regole) -->
+    <r8.version>8.9.35</r8.version>
+    <!-- Directory delle classi impacchettate nel jar: per default le classi normali,
+         il profilo "obfuscated" la sostituisce con l'output di R8. -->
+    <obf.classes.dir>${project.build.outputDirectory}</obf.classes.dir>
+  </properties>
+  <dependencies>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <version>5.9.3</version>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+  <pluginRepositories>
+    <!-- com.android.tools:r8 (usato dal plugin antrun) e' pubblicato nel
+         repository Google, non su Maven Central -->
+    <pluginRepository>
+      <id>google</id>
+      <url>https://dl.google.com/dl/android/maven2</url>
+    </pluginRepository>
+  </pluginRepositories>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>2.22.2</version>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-jar-plugin</artifactId>
+        <version>3.3.0</version>
+        <configuration>
+          <!-- nel build offuscato package le classi prodotte da R8 -->
+          <classesDirectory>${obf.classes.dir}</classesDirectory>
+          <!-- ricostruisci sempre il jar: il contenuto di classesDirectory cambia
+               a seconda del profilo attivo (normale o output di R8) -->
+          <forceCreation>true</forceCreation>
+          <archive><manifest><mainClass>mvsedit.App</mainClass></manifest></archive>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+  <profiles>
+    <profile>
+      <!-- Build non offuscato: "mvn -Pplain package".
+           La sua sola presenza disattiva il profilo "obfuscated" (activeByDefault),
+           cosi' il jar viene impacchettato dalle classi normali. -->
+      <id>plain</id>
+    </profile>
+    <profile>
+      <!-- Build offuscato (predefinito): "mvn package".
+           Le classi passano da R8 (shrink + obfuscation); il jar e' quello che
+           viene distribuito. Vedi proguard-rules.pro per le regole. -->
+      <id>obfuscated</id>
+      <activation>
+        <activeByDefault>true</activeByDefault>
+      </activation>
+      <properties>
+        <obf.classes.dir>${project.build.directory}/r8out</obf.classes.dir>
+      </properties>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-antrun-plugin</artifactId>
+            <version>3.1.0</version>
+            <dependencies>
+              <!-- R8 gira come libreria del plugin antrun -->
+              <dependency>
+                <groupId>com.android.tools</groupId>
+                <artifactId>r8</artifactId>
+                <version>${r8.version}</version>
+              </dependency>
+            </dependencies>
+            <executions>
+              <execution>
+                <id>obf-clean</id>
+                <phase>prepare-package</phase>
+                <goals><goal>run</goal></goals>
+                <configuration>
+                  <target>
+                    <delete dir="${project.build.directory}/r8out" quiet="true"/>
+                    <delete dir="${project.build.directory}/jdk-lib" quiet="true"/>
+                    <!-- R8 vuole la directory di output gia' esistente -->
+                    <mkdir dir="${project.build.directory}/r8out"/>
+                  </target>
+                </configuration>
+              </execution>
+              <execution>
+                <!-- libreria per R8: le classi del JDK estratte dai jmod -->
+                <id>obf-lib</id>
+                <phase>prepare-package</phase>
+                <goals><goal>run</goal></goals>
+                <configuration>
+                  <target>
+                    <exec executable="${java.home}/bin/java" failonerror="true">
+                      <arg value="${project.basedir}/src/build/java/JmodLib.java"/>
+                      <arg value="${java.home}/jmods"/>
+                      <arg value="${project.build.directory}/jdk-lib"/>
+                    </exec>
+                  </target>
+                </configuration>
+              </execution>
+              <execution>
+                <!-- jar di ingresso per R8 (classi + risorse) -->
+                <id>obf-input</id>
+                <phase>prepare-package</phase>
+                <goals><goal>run</goal></goals>
+                <configuration>
+                  <target>
+                    <jar destfile="${project.build.directory}/r8-in.jar"
+                         basedir="${project.build.outputDirectory}"/>
+                  </target>
+                </configuration>
+              </execution>
+              <execution>
+                <!-- R8: shrink + obfuscation -->
+                <id>obf-r8</id>
+                <phase>prepare-package</phase>
+                <goals><goal>run</goal></goals>
+                <configuration>
+                  <target>
+                    <java classname="com.android.tools.r8.R8" fork="true" failonerror="true">
+                      <classpath refid="maven.plugin.classpath"/>
+                      <arg value="--release"/>
+                      <arg value="--classfile"/>
+                      <arg value="--lib"/>
+                      <arg value="${project.build.directory}/jdk-lib"/>
+                      <arg value="--pg-conf"/>
+                      <arg value="${project.basedir}/proguard-rules.pro"/>
+                      <arg value="--output"/>
+                      <arg value="${project.build.directory}/r8out"/>
+                      <arg value="${project.build.directory}/r8-in.jar"/>
+                    </java>
+                  </target>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
+</project>

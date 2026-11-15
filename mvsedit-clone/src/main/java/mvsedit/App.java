@@ -1,0 +1,203 @@
+package mvsedit;
+
+import mvsedit.control.EditController;
+import mvsedit.io.Adapters;
+import mvsedit.io.FixedPolicy;
+import mvsedit.model.Buffer;
+import mvsedit.charset.FixedCharsets;
+import mvsedit.view.ScreenGeometry;
+import java.nio.charset.Charset;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import javax.swing.*;
+
+/**
+ * Entry point: {@code java -jar mvsedit-clone.jar [file] [--view]
+ * [--at x y] [--charset NAME] [--lrecl N] [--model N|CxR]}.
+ *
+ * <p>{@code --lrecl N} apre il file come sequenza di record fissi di N byte.
+ * Senza {@code --view} il charset decide: biunivoco &rarr; EDIT (con la variante
+ * {@code -B} per gli EBCDIC del gruppo A, es. {@code IBM037-B}), altrimenti
+ * VIEW; {@code --view} forza la sola lettura. Un file troppo grande apre in
+ * VIEW con il charset originale. Il charset deve essere single-byte.
+ *
+ * <p>{@code --model} forza il formato dello schermo: un numero di modello 3270
+ * (2 = 80x24, 3 = 80x32, 4 = 80x43, 5 = 132x27) oppure una dimensione
+ * {@code CxR} (40..255 colonne, 12..64 righe). Vale per questa finestra: la
+ * geometria salvata non viene riscritta (si salva scegliendo una voce del menu
+ * Screen), ma la spunta del menu mostra subito quella forzata.
+ */
+public class App {
+  /**
+   * Command line, parsed once and testable without a display: the file, the
+   * read charset, the fixed record length (0 = text lines), the window spot,
+   * the forced screen model and the usage error (if any).
+   */
+  static final class Cli {
+    static final String USAGE =
+        "usage: mvsedit-clone [file] [--view] [--at x y] [--charset NAME] [--lrecl N]\n"
+        + "                     [--model N|CxR]\n"
+        + "  --charset  any single-byte charset (the Charset Hex rule): ISO-8859-1 (latin1),\n"
+        + "             IBM037, IBM280, IBM1047, IBM037-B, IBM273-B, IBM850, windows-1252, ...\n"
+        + "             -B variants also accept ibm037b / ibm037_b / IBM037-B-one-to-one\n"
+        + "  --lrecl    fixed-length records of N bytes: EDIT with a one-to-one charset\n"
+        + "             (or its -B variant), otherwise VIEW; --view forces read-only\n"
+        + "  --model    screen model: 2 = 80x24, 3 = 80x32, 4 = 80x43, 5 = 132x27,\n"
+        + "             or CxR with 40 <= C <= 255 and 12 <= R <= 64 (e.g. 100x40)";
+
+    Path file;
+    boolean view;
+    boolean atSet;
+    int atX, atY;
+    /** Read charset from --charset; null = the Charset File setting. */
+    Charset charset;
+    /** Fixed record length in bytes from --lrecl; 0 = text lines. */
+    int lrecl;
+    /** Charset policy for --lrecl (null without --lrecl). */
+    FixedPolicy.Plan fixedPlan;
+    /** Screen geometry forced by --model; null = the stored one. */
+    ScreenGeometry model;
+    /** Non-null when the command line is wrong (the program exits with it). */
+    String error;
+
+    static Cli parse(String[] args) {
+      Cli c = new Cli();
+      for (int i = 0; i < (args == null ? 0 : args.length); i++) {
+        String a = args[i];
+        if ("--view".equals(a)) {
+          c.view = true;
+        } else if ("--at".equals(a)) {
+          if (i + 2 >= args.length) return c.fail("--at needs two numbers");
+          try {
+            c.atX = Integer.parseInt(args[i + 1]);
+            c.atY = Integer.parseInt(args[i + 2]);
+            c.atSet = true;
+          } catch (NumberFormatException e) {
+            return c.fail("--at needs two numbers");
+          }
+          i += 2;
+        } else if ("--charset".equals(a)) {
+          if (i + 1 >= args.length) return c.fail("--charset needs a name");
+          Charset fixed = FixedCharsets.fromName(args[++i]);
+          if (fixed == null) return c.fail("unsupported charset: " + args[i]
+              + " (a single-byte charset is required, e.g. ISO-8859-1/latin1,"
+              + " IBM037, IBM280, IBM1047, IBM037-B)");
+          c.charset = fixed;
+        } else if ("--lrecl".equals(a)) {
+          if (i + 1 >= args.length) return c.fail("--lrecl needs a number");
+          String v = args[++i].trim();
+          int n;
+          try {
+            n = Integer.parseInt(v);
+          } catch (NumberFormatException e) {
+            return c.fail("--lrecl must be an integer > 0: " + v);
+          }
+          if (n < 1) return c.fail("--lrecl must be an integer > 0: " + v);
+          c.lrecl = n;
+        } else if ("--model".equals(a)) {
+          if (i + 1 >= args.length) return c.fail("--model needs a value");
+          ScreenGeometry g = ScreenGeometry.parse(args[++i]);
+          if (g == null) return c.fail("invalid --model '" + args[i] + "': use a 3270 model"
+              + " 2-5 (2=80x24, 3=80x32, 4=80x43, 5=132x27) or CxR with "
+              + ScreenGeometry.MIN_COLS + "<=C<=" + ScreenGeometry.MAX_COLS + " and "
+              + ScreenGeometry.MIN_ROWS + "<=R<=" + ScreenGeometry.MAX_ROWS);
+          c.model = g;
+        } else if (a.startsWith("--")) {
+          return c.fail("unknown option: " + a);
+        } else if (c.file == null) {
+          c.file = Paths.get(a);
+        } else {
+          return c.fail("only one file can be opened: " + a);
+        }
+      }
+      if (c.lrecl > 0 && c.file == null) return c.fail("--lrecl needs a file to open");
+      if (c.lrecl > 0) c.fixedPlan = FixedPolicy.choose(c.charset, c.view);
+      return c;
+    }
+
+    private Cli fail(String message) {
+      error = message;
+      return this;
+    }
+  }
+
+  public static void main(String[] args) throws Exception {
+    Cli cli = Cli.parse(args);
+    if (cli.error != null) {
+      System.err.println(cli.error);
+      System.err.println(Cli.USAGE);
+      System.exit(2);
+      return;
+    }
+    Path file = cli.file;
+    Buffer buf;
+    if (file != null) {
+      try {
+        // GUI: la decisione EDIT/VIEW e' immediata; in VIEW l'indice si costruisce
+        // in background e la finestra si apre subito (barra di stato = avanzamento).
+        // Con --lrecl il modo dipende dal charset (biunivoco = EDIT) e dalla
+        // dimensione: la lettura EDIT e' sincrona, la VIEW fixed e' immediata.
+        if (cli.lrecl > 0) {
+          FixedPolicy.Plan plan = FixedPolicy.forFile(
+              file, cli.charset, cli.view, cli.lrecl, Runtime.getRuntime().maxMemory());
+          if (plan.edit) {
+            try {
+              buf = Adapters.loadFixedEdit(file, plan.readCharset, cli.lrecl);
+            } catch (OutOfMemoryError oom) {
+              buf = Adapters.loadFixed(file, plan.originalCharset, cli.lrecl);
+              buf.setOpenNote("Opened in VIEW: out of memory");
+            }
+          } else {
+            buf = Adapters.loadFixed(file, plan.readCharset, cli.lrecl);
+            buf.setOpenNote(plan.notice);
+          }
+          if (plan.edit && !plan.notice.isEmpty()) buf.setOpenNote(plan.notice);
+        } else {
+          buf = Adapters.loadAsync(file, cli.charset, cli.view);
+        }
+      } catch (Exception e) {
+        buf = emptyBuffer(file.getFileName() == null ? "UNNAMED" : file.getFileName().toString());
+        System.err.println("Cannot load " + file + ": " + e.getMessage() + " - empty buffer");
+      }
+    } else {
+      // No argument: a truly empty new file (no data lines, so the panel shows only
+      // Top and Bottom of Data). file=null, so SAVE behaves as Save As.
+      buf = newBuffer("noname.txt");
+    }
+    final Buffer fbuf = buf;
+    final Path ffile = file;
+    final int[] at = cli.atSet ? new int[] { cli.atX, cli.atY } : null;
+    // --model vince sulla geometria salvata, ma non la riscrive: la finestra usa
+    // quella forzata e il menu Screen mostra la spunta giusta (un CxR fuori dai
+    // quattro modelli compare come voce in piu').
+    final ScreenGeometry model = cli.model;
+    // --charset: la finestra lo usa anche come Charset Hex (menu, nibble,
+    // FIND X'..'), senza riscrivere la preferenza: senza --charset resta quella
+    final Charset openingCharset = cli.charset;
+    SwingUtilities.invokeLater(() -> {
+      EditController c = model != null
+          ? new EditController(fbuf, ffile, model)
+          : new EditController(fbuf, ffile);
+      c.setOpeningCharset(openingCharset);
+      if (at != null) c.showAt(at[0], at[1]);
+      else c.show();
+    });
+  }
+
+  /** Truly empty buffer (no data lines): the panel shows only the Top/Bottom of
+   *  Data markers. Used by the argument-less launch; file stays null, so SAVE
+   *  opens Save As. Insert the first line with I on the Top of Data marker. */
+  static Buffer newBuffer(String name) {
+    Buffer b = new Buffer();
+    b.setDatasetName(name);
+    return b;
+  }
+
+  /** Single blank line with a dataset name, for an unreadable/missing file. */
+  private static Buffer emptyBuffer(String name) {
+    Buffer b = new Buffer();
+    b.setDatasetName(name);
+    b.getLines().add(new mvsedit.model.Line(""));
+    return b;
+  }
+}

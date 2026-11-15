@@ -1,0 +1,551 @@
+package mvsedit.cobol;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** The PERFORM call tree of a COBOL program: parsing, loops, missing labels. */
+public class CobolTreeTest {
+  private static List<String> lines(String... rows) {
+    return new ArrayList<>(Arrays.asList(rows));
+  }
+
+  /** A fixed format program with the given paragraphs (name + body lines). */
+  private static List<String> program(String... body) {
+    List<String> out = new ArrayList<>();
+    out.add("       IDENTIFICATION DIVISION.");
+    out.add("       PROGRAM-ID. TESTPGM.");
+    out.add("       PROCEDURE DIVISION.");
+    out.addAll(Arrays.asList(body));
+    return out;
+  }
+
+  @Test public void readsTheProgramIdAndTheFirstLabel() {
+    CobolTree.Program p = CobolTree.parse(program(
+        "       A.", "           PERFORM B", "           EXIT.",
+        "       B.", "           EXIT."));
+    assertEquals("TESTPGM", p.programId);
+    assertTrue(p.hasDivision);
+    assertEquals("A", p.firstLabel);
+    assertEquals(2, p.paras.size());
+    assertTrue(p.has("a")); // the lookup is case insensitive
+  }
+
+  @Test public void aPerformBecomesAChild() {
+    CobolTree.Program p = CobolTree.parse(program(
+        "       A.", "           PERFORM B", "           EXIT.",
+        "       B.", "           EXIT."));
+    CobolTree.Node root = CobolTree.build(p, "A");
+    assertEquals("A", root.display());
+    assertEquals(1, root.children.size());
+    assertEquals("B", root.children.get(0).display());
+    assertTrue(root.children.get(0).children.isEmpty());
+  }
+
+  @Test public void aLoopIsMarkedWithAStarAndStops() {
+    // A -> B -> A: the second A closes the loop
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       A.",
+        "           PERFORM B",
+        "           EXIT.",
+        "       B.",
+        "           PERFORM A",
+        "           EXIT.");
+    CobolTree.Node root = CobolTree.build(CobolTree.parse(src), "A");
+    assertEquals("A", root.display());
+    assertEquals("B", root.children.get(0).display());
+    assertEquals("A*", root.children.get(0).children.get(0).display());
+    assertTrue(root.children.get(0).children.get(0).children.isEmpty(), "the loop is not followed");
+  }
+
+  @Test public void aLabelMissingFromTheFileIsShownInParentheses() {
+    // B lives in a COPY of the PROCEDURE DIVISION
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       A.",
+        "           PERFORM B",
+        "           EXIT.");
+    CobolTree.Node root = CobolTree.build(CobolTree.parse(src), "A");
+    assertEquals("(B)", root.children.get(0).display());
+    assertTrue(root.children.get(0).children.isEmpty());
+  }
+
+  @Test public void theCodeOfALabelEndsAtTheFirstExit() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       A.",
+        "           PERFORM B",
+        "           EXIT.",
+        "           PERFORM C", // after the EXIT: not part of A
+        "       B.",
+        "           EXIT.");
+    CobolTree.Node root = CobolTree.build(CobolTree.parse(src), "A");
+    assertEquals(1, root.children.size());
+    assertEquals("B", root.children.get(0).display());
+  }
+
+  @Test public void theCodeOfALabelEndsAtTheNextLabel() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       A.",
+        "           PERFORM B",
+        "       B.",
+        "           PERFORM C",
+        "           EXIT.",
+        "       C.",
+        "           EXIT.");
+    CobolTree.Program p = CobolTree.parse(src);
+    assertEquals(1, p.paras.get("A").performs.size());
+    assertEquals("B", p.paras.get("A").performs.get(0));
+  }
+
+  @Test public void anInlinePerformIsNotACall() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       A.",
+        "           PERFORM VARYING I FROM 1 BY 1",
+        "             UNTIL I > 10",
+        "             DISPLAY I",
+        "           END-PERFORM",
+        "           PERFORM UNTIL DONE",
+        "             DISPLAY 'X'",
+        "           END-PERFORM",
+        "           PERFORM 3 TIMES",
+        "             DISPLAY 'Y'",
+        "           END-PERFORM",
+        "           EXIT.");
+    CobolTree.Program p = CobolTree.parse(src);
+    assertTrue(p.paras.get("A").performs.isEmpty(), "inline PERFORMs are not calls");
+  }
+
+  @Test public void aPerformInACommentOrInALiteralIsNotACall() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       A.",
+        "      * PERFORM B",
+        "           DISPLAY 'PERFORM C'",
+        "           EXIT.");
+    CobolTree.Program p = CobolTree.parse(src);
+    assertTrue(p.paras.get("A").performs.isEmpty());
+  }
+
+  @Test public void aPerformThruKeepsOnlyTheFirstLabel() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       A.",
+        "           PERFORM B",
+        "              THRU B-EX.",
+        "           EXIT.",
+        "       B.",
+        "           EXIT.",
+        "       B-EX.",
+        "           EXIT.");
+    CobolTree.Node root = CobolTree.build(CobolTree.parse(src), "A");
+    assertEquals(1, root.children.size());
+    assertEquals("B", root.children.get(0).display());
+  }
+
+  @Test public void anUnknownRootHasNoTree() {
+    CobolTree.Program p = CobolTree.parse(program("       A.", "           EXIT."));
+    assertNull(CobolTree.build(p, "NOPE"));
+    assertNotNull(CobolTree.build(p, ""));
+  }
+
+  @Test public void aProgramWithoutProcedureDivisionHasNoLabels() {
+    CobolTree.Program p = CobolTree.parse(lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROGRAM-ID. X."));
+    assertFalse(p.hasDivision);
+    assertEquals("", p.firstLabel);
+    assertNull(CobolTree.build(p, ""));
+  }
+
+  @Test public void theTextLooksLikeTheTreeCommand() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       A.",
+        "           PERFORM B",
+        "           PERFORM D",
+        "           EXIT.",
+        "       B.",
+        "           PERFORM E",
+        "           EXIT.",
+        "       D.",
+        "           EXIT.");
+    String text = TreeText.render(CobolTree.build(CobolTree.parse(src), "A"));
+    assertEquals("A\n"
+        + "├── B\n"
+        + "│   └── (E)\n" // E is not in the file
+        + "└── D\n", text);
+  }
+
+  @Test public void theBranchCharactersFollowTheLastChild() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       A.",
+        "           PERFORM B",
+        "           PERFORM C",
+        "           EXIT.",
+        "       B.",
+        "           PERFORM D",
+        "           EXIT.",
+        "       C.",
+        "           EXIT.",
+        "       D.",
+        "           EXIT.");
+    String text = TreeText.render(CobolTree.build(CobolTree.parse(src), "A"));
+    assertEquals("A\n"
+        + "├── B\n"
+        + "│   └── D\n"
+        + "└── C\n", text);
+  }
+
+  @Test public void aSelfPerformIsALoop() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       A.",
+        "           PERFORM A",
+        "           EXIT.");
+    CobolTree.Node root = CobolTree.build(CobolTree.parse(src), "A");
+    assertEquals("A*", root.children.get(0).display());
+  }
+
+  @Test public void aFreeFormatProgramIsReadToo() {
+    List<String> src = lines(
+        "IDENTIFICATION DIVISION.",
+        "PROGRAM-ID. FREEFMT.",
+        "PROCEDURE DIVISION.",
+        "MAIN.",
+        "    PERFORM SUB.",
+        "    STOP RUN.",
+        "SUB.",
+        "    DISPLAY 'HI'.",
+        "    EXIT.");
+    CobolTree.Program p = CobolTree.parse(src);
+    assertEquals("FREEFMT", p.programId);
+    assertEquals("MAIN", p.firstLabel);
+    CobolTree.Node root = CobolTree.build(p, "");
+    assertEquals("MAIN", root.display());
+    assertEquals("SUB", root.children.get(0).display());
+  }
+
+  // ---- SECTIONs: the code of a section goes on until the next section ----
+
+  /** A program written with sections: the code of a section is the whole
+   *  section, the EXIT of a paragraph inside it does not end it. */
+  private static List<String> sectionProgram() {
+    return lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       MAIN-PARA.",
+        "           PERFORM ELAB-SEC.",
+        "           EXIT.",
+        "       ELAB-SEC SECTION.",
+        "           PERFORM STEP-A.",
+        "       STEP-A.",
+        "           PERFORM STEP-C.",
+        "           EXIT.",
+        "       STEP-B.",
+        "           PERFORM STEP-D.",
+        "           EXIT.",
+        "       LAST-SEC SECTION.",
+        "           PERFORM STEP-D.",
+        "       STEP-D.",
+        "           EXIT.");
+  }
+
+  @Test public void aSectionIsRecognizedAsSuch() {
+    CobolTree.Program p = CobolTree.parse(sectionProgram());
+    assertTrue(p.paras.get("ELAB-SEC").section);
+    assertFalse(p.paras.get("STEP-A").section);
+    assertTrue(p.paras.get("LAST-SEC").section);
+  }
+
+  @Test public void theCodeOfASectionGoesOnUntilTheNextSection() {
+    // the EXIT of STEP-A does not end ELAB-SEC: the section runs to LAST-SEC
+    CobolTree.Program p = CobolTree.parse(sectionProgram());
+    List<String> sec = p.paras.get("ELAB-SEC").performs;
+    assertTrue(sec.contains("STEP-A"), sec.toString());
+    assertTrue(sec.contains("STEP-D"), sec.toString()); // called by STEP-B
+  }
+
+  @Test public void aSectionAtTheEndOfTheFileRunsToTheEnd() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       SEC-A SECTION.",
+        "           PERFORM STEP-A.",
+        "       STEP-A.",
+        "           PERFORM STEP-B.",
+        "           EXIT.",
+        "       STEP-B.",
+        "           PERFORM STEP-C.",
+        "           EXIT.");
+    CobolTree.Program p = CobolTree.parse(src);
+    assertTrue(p.paras.get("SEC-A").performs.contains("STEP-B"), "the code of the section goes on");
+  }
+
+  @Test public void aParagraphInsideASectionStillEndsAtItsExit() {
+    // STEP-A is a paragraph: its code ends at the EXIT, the section does not
+    CobolTree.Program p = CobolTree.parse(sectionProgram());
+    assertEquals(1, p.paras.get("STEP-A").performs.size());
+    assertEquals("STEP-C", p.paras.get("STEP-A").performs.get(0));
+  }
+
+  @Test public void aSectionIsMarkedInTheTree() {
+    CobolTree.Node root = CobolTree.build(CobolTree.parse(sectionProgram()), "MAIN-PARA");
+    assertEquals("MAIN-PARA", root.display());
+    assertEquals("ELAB-SEC (section)", root.children.get(0).display());
+  }
+
+  @Test public void aSectionCanBeTheRootOfTheTree() {
+    CobolTree.Node root = CobolTree.build(CobolTree.parse(sectionProgram()), "ELAB-SEC");
+    assertEquals("ELAB-SEC (section)", root.display());
+    assertTrue(root.children.size() >= 2, "the calls of the whole section are children");
+  }
+
+  @Test public void aProgramWrittenOnlyWithSectionsWorks() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       SEC-A SECTION.",
+        "           PERFORM SEC-B.",
+        "       SEC-B SECTION.",
+        "           PERFORM SEC-C.",
+        "       SEC-C SECTION.",
+        "           DISPLAY 'DONE'.");
+    CobolTree.Program p = CobolTree.parse(src);
+    assertEquals("SEC-A", p.firstLabel);
+    CobolTree.Node root = CobolTree.build(p, "");
+    assertEquals("SEC-A (section)", root.display());
+    assertEquals("SEC-B (section)", root.children.get(0).display());
+    assertEquals("SEC-C (section)", root.children.get(0).children.get(0).display());
+  }
+
+  // ---- the sequence area (the first six columns) can hold a user comment ----
+
+  @Test public void aLabelIsFoundWhenTheSequenceAreaHasAUserComment() {
+    // the first six columns are the sequence area: the compiler ignores them,
+    // so a user comment there must not hide the label
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "DOCU   MAIN-PARA.",
+        "           PERFORM ELAB-SEC.",
+        "           EXIT.",
+        "DOCU   ELAB-SEC SECTION.",
+        "           PERFORM STEP-A.",
+        "DOCU   STEP-A.",
+        "           PERFORM STEP-C.",
+        "           EXIT.");
+    CobolTree.Program p = CobolTree.parse(src);
+    assertTrue(p.has("MAIN-PARA"), p.order.toString());
+    assertTrue(p.has("ELAB-SEC"), p.order.toString());
+    assertTrue(p.has("STEP-A"), p.order.toString());
+    assertEquals("MAIN-PARA", p.firstLabel);
+    assertTrue(p.paras.get("ELAB-SEC").section);
+    assertFalse(p.paras.get("STEP-A").section);
+    assertEquals("ELAB-SEC", p.paras.get("MAIN-PARA").performs.get(0));
+  }
+
+  @Test public void theSequenceAreaOfALabelIsNotScannedForPerforms() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "DOCU   MAIN-PARA.",
+        "           PERFORM STEP-A.",
+        "           EXIT.",
+        "DOCU   STEP-A.",
+        "           EXIT.");
+    CobolTree.Program p = CobolTree.parse(src);
+    assertEquals(1, p.paras.get("MAIN-PARA").performs.size());
+    assertEquals("STEP-A", p.paras.get("MAIN-PARA").performs.get(0));
+  }
+
+  @Test public void aSequenceNumberIsStillSkipped() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "000100 MAIN-PARA.",
+        "           PERFORM STEP-A.",
+        "           EXIT.",
+        "000200 STEP-A.",
+        "           EXIT.");
+    CobolTree.Program p = CobolTree.parse(src);
+    assertTrue(p.has("MAIN-PARA"), p.order.toString());
+    assertTrue(p.has("STEP-A"), p.order.toString());
+  }
+
+  // ---- CALL and CICS LINK: the external programs ----
+
+  @Test public void aCallWithALiteralNamesTheProgram() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       A.",
+        "           CALL 'BTIO0032' USING CMIO0032.",
+        "           EXIT.");
+    CobolTree.Node root = CobolTree.build(CobolTree.parse(src), "A");
+    assertEquals(1, root.children.size());
+    assertEquals(">> BTIO0032 (call)", root.children.get(0).display());
+    assertTrue(root.children.get(0).children.isEmpty(), "an external program is a leaf");
+  }
+
+  @Test public void aCallWithAVariableUsesTheNameOfTheVariable() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       A.",
+        "           CALL BTIO0032 USING CMIO0032.",
+        "           EXIT.");
+    CobolTree.Node root = CobolTree.build(CobolTree.parse(src), "A");
+    assertEquals(">> BTIO0032 (call)", root.children.get(0).display());
+  }
+
+  @Test public void aCicsLinkNamesTheProgramOfTheProgramOperand() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       A.",
+        "           LINK PROGRAM (TPSMIN0L) COMMAREA (CMSMIN00)",
+        "           EXIT.");
+    CobolTree.Node root = CobolTree.build(CobolTree.parse(src), "A");
+    assertEquals(1, root.children.size());
+    assertEquals(">> TPSMIN0L (link)", root.children.get(0).display());
+  }
+
+  @Test public void aCicsLinkSpreadOverSeveralLinesIsFound() {
+    // the EXEC CICS form: the LINK and its operands are on separate lines
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       A.",
+        "           EXEC CICS",
+        "              LINK",
+        "              PROGRAM  (TPSMIN0L)",
+        "              COMMAREA (CMSMIN00)",
+        "              LENGTH   (LENGTH OF CMSMIN00)",
+        "           END-EXEC.",
+        "           EXIT.");
+    CobolTree.Node root = CobolTree.build(CobolTree.parse(src), "A");
+    assertEquals(1, root.children.size());
+    assertEquals(">> TPSMIN0L (link)", root.children.get(0).display());
+  }
+
+  @Test public void aCallKeepsTheOrderOfTheSource() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       A.",
+        "           PERFORM B",
+        "           CALL 'XPROG'",
+        "           PERFORM C",
+        "           EXIT.",
+        "       B.",
+        "           EXIT.",
+        "       C.",
+        "           EXIT.");
+    CobolTree.Node root = CobolTree.build(CobolTree.parse(src), "A");
+    assertEquals(3, root.children.size());
+    assertEquals("B", root.children.get(0).display());
+    assertEquals(">> XPROG (call)", root.children.get(1).display());
+    assertEquals("C", root.children.get(2).display());
+  }
+
+  @Test public void aCallInACommentOrInALiteralIsNotACall() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       A.",
+        "      * CALL 'XPROG'",
+        "           DISPLAY 'CALL ''YPROG'''",
+        "           EXIT.");
+    CobolTree.Node root = CobolTree.build(CobolTree.parse(src), "A");
+    assertTrue(root.children.isEmpty(), "a CALL in a comment or in a literal is not a call");
+  }
+
+  @Test public void aCallOfAProgramThatIsAlsoALabelStaysALeaf() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       A.",
+        "           CALL 'BTIO0032'",
+        "           EXIT.",
+        "       BTIO0032.",
+        "           EXIT.");
+    CobolTree.Node root = CobolTree.build(CobolTree.parse(src), "A");
+    assertEquals(">> BTIO0032 (call)", root.children.get(0).display());
+    assertTrue(root.children.get(0).children.isEmpty(), "the tree does not go inside the called program");
+  }
+
+  // ---- the line of every label: JTREE's GOTO locates it ----
+
+  @Test public void everyNodeKnowsTheLineOfItsLabel() {
+    List<String> src = program(
+        "       A.", "           PERFORM B", "           EXIT.",
+        "       B.", "           EXIT.");
+    CobolTree.Node root = CobolTree.build(CobolTree.parse(src), "A");
+    assertEquals(3, root.line, "A is on the 4th line of the file (0-based)");
+    assertEquals(6, root.children.get(0).line, "B is on the 7th line");
+  }
+
+  @Test public void aSectionCarriesTheLineOfItsDefinition() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       MAIN.",
+        "           PERFORM SEC-A.",
+        "           EXIT.",
+        "       SEC-A SECTION.",
+        "           PERFORM STEP-A.",
+        "       STEP-A.",
+        "           EXIT.");
+    CobolTree.Node root = CobolTree.build(CobolTree.parse(src), "MAIN");
+    assertEquals(5, root.children.get(0).line, "SEC-A SECTION is on the 6th line");
+    assertEquals("SEC-A (section)", root.children.get(0).display());
+  }
+
+  @Test public void aNodeWithNoLineInTheFileHasMinusOne() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       A.",
+        "           PERFORM GHOST",   // in a COPY: not in this file
+        "           CALL 'XPROG'",     // external program
+        "           EXIT.");
+    CobolTree.Node root = CobolTree.build(CobolTree.parse(src), "A");
+    assertEquals("(GHOST)", root.children.get(0).display());
+    assertEquals(-1, root.children.get(0).line, "a missing label has no line");
+    assertEquals(">> XPROG (call)", root.children.get(1).display());
+    assertEquals(-1, root.children.get(1).line, "an external program has no line");
+  }
+
+  @Test public void aLoopNodePointsToTheLineOfTheLabelItCloses() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       A.",
+        "           PERFORM B",
+        "           EXIT.",
+        "       B.",
+        "           PERFORM A",
+        "           EXIT.");
+    CobolTree.Node root = CobolTree.build(CobolTree.parse(src), "A");
+    CobolTree.Node loop = root.children.get(0).children.get(0);
+    assertEquals("A*", loop.display());
+    assertEquals(2, loop.line, "A is on the 3rd line of the file");
+  }
+}

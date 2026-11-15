@@ -1,0 +1,50 @@
+package mvsedit.install;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class InstallIntegrationIT {
+  @Test
+  void installAndUninstall(@TempDir Path tmp) throws Exception {
+    Path home = tmp.resolve("home");
+    Files.createDirectories(home);
+    String oldHome = System.getProperty("user.home");
+    System.setProperty("user.home", home.toString());
+    try {
+      Path installDir = tmp.resolve("install");
+      Installer.run(new String[]{"--dir", installDir.toString(), "--yes", "--console"});
+      assertTrue(Files.exists(installDir.resolve("mvsedit-clone-1.0.0-B1-SNAPSHOT.jar")));
+      assertTrue(Files.exists(installDir.resolve("ispf-e-128.png")));
+      Path script = home.resolve(".local/bin/mvsedit");
+      assertTrue(Files.exists(script));
+      assertTrue(script.toFile().canExecute());
+      assertTrue(Files.exists(home.resolve(".local/share/applications/mvsedit.desktop")));
+      String desktop = Files.readString(home.resolve(".local/share/applications/mvsedit.desktop"));
+      assertTrue(desktop.contains("Name=ISPF Edit\n"), desktop);
+      assertTrue(desktop.contains("Comment=ISPF/PDF Editor\n"), desktop);
+      assertTrue(desktop.contains("Exec=" + script + " %F\n"), desktop);
+      assertTrue(Files.exists(home.resolve(".local/share/icons/hicolor/128x128/apps/ispf-e-128.png")));
+      Path mimeXml = home.resolve(".local/share/mime/packages/mvsedit.xml");
+      assertTrue(Files.exists(mimeXml));
+      String mime = Files.readString(mimeXml);
+      for (String ext : new String[] {"cbl", "cob", "rexx", "jcl", "bms"})
+        assertTrue(mime.contains("<glob pattern=\"*." + ext + "\"/>"), mime);
+      String mimeapps = Files.readString(home.resolve(".local/share/applications/mimeapps.list"));
+      for (String type : new String[] {"text/x-cobol", "text/x-rexx", "text/x-jcl", "text/x-bms"})
+        assertTrue(mimeapps.contains(type + "=mvsedit.desktop"), mimeapps);
+      assertTrue(Files.exists(installDir.resolve("install.properties")));
+
+      // uninstall
+      Installer.run(new String[]{"--dir", installDir.toString(), "--yes", "--console", "--uninstall"});
+      assertFalse(Files.exists(installDir));
+      assertFalse(Files.exists(home.resolve(".local/share/applications/mvsedit.desktop")));
+    } finally {
+      System.setProperty("user.home", oldHome);
+    }
+  }
+}

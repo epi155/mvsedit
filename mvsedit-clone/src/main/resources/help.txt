@@ -1,0 +1,381 @@
+ISPF/PDF Editor clone - quick help
+=============================================
+
+This is a condensed summary of the user manual. The complete manual is in the
+README of the editor module.
+
+START
+  java -jar mvsedit-clone-1.0.0-B1-SNAPSHOT.jar [file] [options]
+  Options: --view (read-only), --charset NAME (single-byte charset for the
+  file), --lrecl N (fixed-length records of N bytes; EDIT when the charset is
+  one-to-one, otherwise VIEW), --model N|CxR
+  (3270 screen), --at X Y (window position).
+  With no file an empty buffer (noname.txt) opens with only the Top of Data and
+  Bottom of Data markers. Type I in the Top marker prefix and press Enter to
+  create the first line. SAVE asks for a path (Save As) and remembers it.
+  A window always opens with the cursor on the command line: type a command or
+  press Enter on the empty line to move into the text.
+
+SCREEN
+  Fixed 3270 geometry: 80x24 (default), 80x32, 80x43, 132x27 (models 2-5), or a
+  forced CxR (40..255 columns, 12..64 rows). The menu bar, status bar and
+  message row are outside the counted screen; 80x24 gives 20 data rows.
+  Title row    EDIT/VIEW tag, dataset, red * when modified, Columns
+  Command      prefix area + Command ===> ... + Scroll ===> ...
+  Marker       ****** Top of Data ******
+  Data rows    cols 2-7 prefix (6 cells) | separator | text (72 cols on 80)
+  Marker       ****** Bottom of Data ******
+  Status bar   charset | message | R/C, I/R, LRECL
+  The 72-column text area is a window, not a limit: F10/F11 scroll up to the
+  record length. The Columns indicator always shows the current file column.
+
+KEYBOARD (3270 rules)
+  Arrows move the cursor ONLY. Text moves with F7/F8 (up/down) and F10/F11
+  (left/right), or the mouse wheel.
+  Writing on a protected cell locks the keyboard: only Esc (Reset) works until
+  the lock is released - arrows, Enter, PF keys and menus are dead.
+  HOME goes to the command line. TAB cycles command, scroll, first marker,
+  data (prefix then text, row by row), bottom marker, command; Shift+Tab goes
+  back. End erases to the end of the field. Insert toggles Insert/Replace
+  (status I/R, default Replace).
+  Enter executes the pending line commands, then the primary command.
+  NEWLINE moves to the first prefix cell of the next row; from the last row it
+  goes to the command line, from the command line to the first prefix. In the
+  HOST keymap plain Enter is NEWLINE, in the PC keymap it is Shift+Enter.
+  HOST keymap: RightCtrl = Enter, LeftCtrl = Reset when locked.
+
+PF KEYS
+  F1  Help                 F3  End (asks to save when modified)
+  F5  RFIND / next         F6  RCHANGE (replace located target)
+  F7/F8  Up / Down         F10/F11  Left / Right
+  F12 Retrieve the previous command (not executed)
+
+SCROLL FIELD
+  Scroll ===> accepts CSR (CURSOR/CRS), PAGE, HALF, DATA, MAX or a number of
+  lines. The field takes at most 4 characters; a valid partial (P, H, C, D, M)
+  is completed on Enter, on a PF key or when the command row loses focus.
+  It is saved and restored at start-up (default PAGE). A PAGE/HALF counts
+  SCREEN rows: service rows (=COLS>/=BNDS>/=TABS>/=MASK>), hex rows and the
+  "N Line(s) not Displayed" placeholder count too, so a page never overshoots.
+  A bare number on the command line (for example 10) wins over the field.
+  M (MAX) on the command line makes F7/F8 go to the ends of the data and
+  F10/F11 to the first/last column.
+  Vertical scrolling works in whole pages.
+
+SHORTCUTS
+  Ctrl+W  Cancel (exit discarding, asks when modified)
+  Ctrl+S  Save          Ctrl+N  New window      Ctrl+O  Open in a new window
+  Ctrl+Q  Quit (save, discard or stay)          Ctrl+Z / Ctrl+Shift+Z  Undo/Redo
+  Ctrl+C / Ctrl+X / Ctrl+V  Copy / Cut / Paste (system clipboard)
+  Alt+F, Alt+E, Alt+S, Alt+L, Alt+H open the File/Edit/Settings/Language/Help
+  menus; the next letter picks the entry (Alt+S then K/S/O/A/H/F =
+  Keyboard/Screen/Fonts/Antialias/Charset Hex/Charset File).
+
+MENUS
+  File: New Window, Replace..., Open..., Save, Save As..., End, Cancel, Quit
+  Edit: Undo, Redo, Cut, Copy, Paste
+  Settings: Keyboard (PC/HOST), Screen (3270 models and forced CxR sizes),
+            Fonts (font chooser), Antialias (Off/HRGB/GASP), Charset Hex,
+            Charset File
+  Language: Auto, Off and the supported languages
+  Help: Keys (F1), Line commands, Primary commands
+  File > New Window and Open... start independent processes. Replace... loads a
+  file in this window (refused when the buffer has unsaved changes).
+
+EDITING
+  Typing modifies the file. Backspace/Delete erase, Insert toggles
+  insert/overwrite, Ctrl+Z/Ctrl+Shift+Z undo/redo. A keystroke that would grow
+  a row past LRECL does not truncate it: the keyboard locks (Esc resets).
+  SAVE writes the rows,
+  END/F3 closes: a modified file first asks whether to save (Yes is the
+  default; No exits discarding the changes, Esc stays). CANCEL/Ctrl+W closes
+  discarding (with confirmation).
+
+LINE COMMANDS (six-cell prefix, then Enter)
+  A typed command stays where it was written while the cursor moves (arrows,
+  TAB, mouse); Enter or a PF key closes the typing phase and right-aligns it.
+  The same holds for Top of Data, Bottom of Data, the excluded-lines message
+  field and the =COLS>/=BNDS>/=TABS>/=MASK> rows.
+  A blank prefix cell is not a command: it is dropped automatically.
+  I[n] insert                 D[n] / DD..DD delete
+  C[n] / CC..CC copy          M[n] / MM..MM move
+  A[n] / B[n] after / before  O[n] / OO..OO overlay
+  R[n] / RR[n] repeat         X / XX..XX exclude   S / SS..SS show
+  F / L[n] show first/last n of an excluded group
+  UC / LC upper/lower case    < > << >> data shift (body only)
+  ( ) (( )) column shift
+  TE[n] text entry  TF[n] text flow  TS[n] text split
+  COLS virtual ruler  BNDS/BOUNDS virtual boundary row
+  TABS/TAB virtual tab-definition row
+  MASK virtual mask-definition row
+  HX / HXX hexadecimal  .label set a label
+  On the Top of Data marker I[n] inserts before row 1 and TE[n] opens a text
+  entry area at the top (bare TE = the visible rows); A there is a copy/move
+  target. Bottom of Data only accepts B as a target.
+  On the =TABS> row type - or _ for a software tab and * for a hardware tab;
+  Enter goes to the next software field, and with TABS ON Tab/Shift+Tab go one
+  column right of the next/previous *. On the pending row of an I, Enter visits
+  its software tabs left to right and commits only after the last one.
+  D removes the row (the marks stay in the
+  session profile); .label sets a label on the line below.
+  TE brings the paragraphs back inside BOUNDS: a word split by the wrap is
+  reconnected and the left indentation is kept. Pending TE/I rows are yellow
+  until Enter makes them normal lines.
+  On the =MASK> row type the mask; Enter confirms it and it becomes the
+  template of the new lines (I/In, TE, TS and the first line of an empty data
+  set). With I every continuation row is pre-filled with the mask too; Enter
+  on a row left exactly as the mask (or blank) removes it and ends the insert.
+  D removes the row (the mask stays in the session profile); without
+  Enter the pending text is discarded. Only one =MASK> row is shown.
+  D typed in the line-command field of the =COLS> and =BNDS> rows removes them
+  too (on Enter, never the data line; the ruler/bounds definition stays).
+  R/RR only repeat: they are not a source for A/B/O (CC/MM copy and move).
+  Overlay fills only the empty cells inside BOUNDS; existing text is never
+  overwritten. Excluded rows collapse into a dashed "N Line(s) not Displayed"
+  placeholder that accepts line commands for the whole hidden group.
+  A pending command (C/CC/M/MM without target, A/B/O without source, an
+  unclosed block) stays marked after Enter with a red warning; RESET or Esc Esc
+  clears it. While it is pending FIND/LOCATE work but CHANGE is refused.
+  A single I leaves a pending row (six red apostrophes); type on it and press
+  Enter to commit it and open a new pending row. With software tabs the caret
+  starts on the first tab and Enter moves it to the next tab of the same row;
+  only Enter on the last tab commits the row (or removes it when nothing was
+  typed). Without tabs, Enter on a never-typed pending row (empty, or still the
+  mask template) removes it and ends the sequence; a typed space counts as
+  content and keeps the row. Enter
+  handles the pending row even when the caret was moved to another line: the row
+  is committed or removed as from its last tab, and the caret stays on its line.
+  A new I/I[n]/TS/TE closes the block still open, whichever it is (a bare I,
+  an I[n]/TS batch or a TE area): a never-typed row is removed, a row with text
+  (a typed space included) becomes normal, and only then the new block starts.
+  Only one pending block exists at a time.
+  RESET closes the sequence.
+
+PRIMARY COMMANDS (Command ===>, then Enter)
+  FIND, CHANGE, EXCLUDE, FLIP, SHOW, HIDE, LOCATE, UP, DOWN, LEFT, RIGHT, TOP,
+  BOTTOM, RESET, DELETE/DEL, SORT, LABEL, CAPS, NUM, BOUNDS, LRECL, MODEL,
+  COLS, RENUM, HEX, NULLS, TABS, PROFILE, UNDO, REDO, SAVE, END, CANCEL,
+  CUT, PASTE, RETRIEVE, TREE, JTREE, HELP, HILITE.
+  Outside standard ISPF: TREE/JTREE (COBOL call tree), LRECL n (record width;
+  ISPF keeps it in the profile), MODEL n|CxR (screen size changed and stored),
+  HEX RW|RO (ISPF hex rows are always editable; here a new session starts RO)
+  and NULLS ON|OFF, which here shows the formal padding to LRECL as gray
+  bullets (display only, refused on fixed records); ISPF NULLS is about nulls
+  in the data.
+
+FIND
+  FIND string [.labela .labelb] [NEXT|ALL|FIRST|LAST|PREV]
+              [CHARS|PREFIX|SUFFIX|WORD] [X|NX]
+              [start_col | left_col right_col]
+  Operands may appear in any position. String forms: text / 'text'
+  (case-insensitive), C'..' (exact), X'..' (bytes in Charset Hex), P'..'
+  (picture), R'..' / RC'..' (regular expression). Quote a keyword to search
+  it as text. * repeats the last search string.
+  F5 / RFIND / = repeat the search in its original direction; at the end the
+  first press reports the end, the next restarts from the opposite side.
+  The highlight follows its text: inserting or deleting rows above the found
+  line moves the mark (it disappears when that line is deleted).
+  EXCLUDE and SHOW use the same syntax; EXCLUDE ALL hides every row.
+  HIDE (HIDE EXCLUDE / EXCLUDED / EXC / EX / X) removes the "N Line(s) not
+  Displayed" message rows; the line-number field of the line above each hidden
+  run is underlined (the Top of Data marker when the run starts at the top).
+  RESET HIDE redisplays the messages; HIDE never changes the excluded rows.
+  X/NX restrict to excluded/non-excluded rows. .ZFIRST/.ZLAST are the virtual
+  first/last data rows. Labels may be written with or without the dot.
+  A long FIND/FIND ALL/CHANGE ALL/EXCLUDE ALL shows its progress in the status
+  bar and can be stopped with Esc at the next 1000-row check: the rows already
+  read stay (a partial CHANGE ALL keeps the replacements already made) and the
+  message says it was interrupted. Keys typed during the scan are ignored.
+
+CHANGE
+  CHANGE string1 string2 [same operands as FIND]
+  Enter replaces the first occurrence at once and arms the chain. F5 locates
+  the next occurrence (change pending), F6 replaces it. CHANGE a b ALL
+  replaces every occurrence in one pass and flags each row with ==CHG>.
+  LOCATE CHG / LOCATE ERR jumps to the first flagged row; RESET CHANGE /
+  RESET ERROR clears the flags (RESET ALL clears every line-field change).
+  A FIND, EXCLUDE or SHOW ends the chain; RESET FIND turns the highlight off
+  (the red pending-CHANGE mark included) and leaves the chain armed, so the
+  next F5/F6 lights the next occurrence.
+
+RESET
+  RESET | RES [CHANGE] [COMMAND] [ERROR] [EXCLUDED] [FIND] [HIDE]
+              [LABEL] [SOURCE] [SPECIAL] [ALL]
+              [.ZFIRST .ZLAST | labela labelb | linenum1 linenum2]
+  Operands may appear in any order. Without operands RESET does everything
+  except LABEL; ALL does everything, labels included. CHANGE/ERROR remove only
+  ==CHG>/==ERR>; COMMAND drops the pending line commands; EXCLUDED redisplays
+  the excluded rows; FIND turns off the FIND highlight, the pending CHANGE mark
+  included (the search and the chain stay usable); HIDE redisplays the "N
+  Line(s) not Displayed" messages; LABEL removes the labels; SPECIAL removes
+  the =COLS>, =BNDS>, =TABS> and =MASK> rows. The inclusive range takes two
+  labels or two line numbers.
+
+DELETE / SORT / FLIP
+  DELETE [ALL] [labela labelb] [X|NX] deletes the range (both labels
+  included); without a range ALL is required. Numbers are accepted instead of
+  labels. One undo step.
+  SORT [.ZFIRST|.ZLAST] [labela labelb] [X|NX] [[A|D] start [end]] sorts the
+  bounded part of the rows (up to five fields, stable, undoable). The collation
+  uses the Charset Hex (single-byte), even with HEX OFF: ISO-8859-1 gives 0 < A,
+  IBM037 gives A < 0; unmappable characters sort after every byte.
+  FLIP [.labela [.labelb]] toggles exclusion; one label flips only that row.
+
+MODEL
+  MODEL [n|CxR] changes the terminal size now, like --model: n is a 3270 model
+  (2 = 80x24, 3 = 80x32, 4 = 80x43, 5 = 132x27), CxR a custom size (40..255
+  x 12..64). Without an operand it reports the current size. The size is
+  remembered; Settings > Screen shows at most one custom CxR entry.
+
+OTHER COMMANDS
+  LOCATE .label / L .label goes to a label; LOCATE CHG / LOCATE ERR to flags.
+  TOP/BOTTOM, UP/DOWN/LEFT/RIGHT accept MAX. RESET without operands clears
+  the pending marks, the =COLS>/=BNDS>/=TABS>/=MASK> rows, the flags and shows
+  the excluded rows (RESET ALL also removes the labels); the range limits the
+  row operations. LABEL,
+  RENUM, CAPS, PROFILE are display/profile helpers; NUM ON|OFF is accepted for
+  compatibility but has no effect (line numbers are always shown); PROFILE
+  reports CAPS, BOUNDS, TABS, NULLS, HEX display/edit (e.g. HEX OFF/RO) and
+  LRECL. TABS ON|OFF|STD|ALL
+  sets the tabs mode (STD/ALL only change the PROFILE report).
+  NULLS ON|OFF (session, default OFF) shows the formal padding as gray bullets
+  • from the end of the text to LRECL; real trailing spaces stay spaces, HEX
+  shows blanks instead of nibbles for the formal cells. NULLS ON is refused
+  with --lrecl (fixed records pad with 0x00, not with formal spaces). The
+  rectangular selection
+  stops at the end of the text with NULLS ON; with NULLS OFF it stays
+  rectangular and copies the cells past the text as real spaces.
+  CUT [name] / PASTE [name] use internal named buffers shared across windows;
+  OO checks the row count, O/OO fill only empty cells inside BOUNDS.
+  RETRIEVE [n] / F12 puts a previous command on the command line.
+  HILITE AUTO|COBOL|...|LATEX|OFF sets the highlighting language.
+  TREE [label] / JTREE [label] open the PERFORM call tree of a COBOL program
+  (the program must be recognised or set as COBOL). CALL and CICS LINK appear
+  as external leaves.
+
+HEXADECIMAL
+  HX / HXX show the marked row/block in hex (toggle). HEX ON|VERT shows the
+  nibbles under every row, HEX DATA a continuous hex string, HEX OFF clears
+  everything. A hex block occupies three rows (text, high nibbles, low
+  nibbles).
+  The bytes come from Settings > Charset Hex. A character that is not one byte
+  shows -; every character (a UTF-8 4-byte one included) occupies one cell and
+  shows a single - per row. HEX RW / HEX RO make the nibbles
+  editable/read-only: a new session
+  starts read-only (deliberate difference from ISPF). HEX DATA is never
+  editable and is incompatible with HEX RW.
+  Control characters are drawn as a white square; the file keeps the original
+  byte. In fixed-record mode the hex rows show the raw file bytes while
+  Charset Hex equals the read charset; with another charset the nibbles are
+  mapped from the logical text (lossy), padding stays 0x00 in EDIT, and the
+  status message says so.
+
+HIGHLIGHTING
+  Detected from the extension and content, or forced from Language / HILITE.
+  Supported: COBOL, BMS, JCL, REXX, ISPF panels, C/C++, Java, XML, HTML, YAML,
+  JSON, SQL, Bash, Batch, Properties/INI, CSS, JavaScript, TypeScript, LaTeX.
+  All lexers are built in; no external library is needed.
+  COBOL uses fixed format: columns 1-6 yellow, column 7 indicator, columns
+  73-80 yellow, quoted strings white, keywords red, Area A blue.
+
+VIEW AND LARGE FILES
+  VIEW keeps the content on disk and reads it on demand; the buffer is
+  read-only. The title shows VIEW, the prefix numbers are blue. The index is
+  built in the background: the status bar shows "VIEW: indexing NN%" and the
+  keyboard stays locked until it is ready.
+  Allowed: navigation and search, EXCLUDE/FLIP/SHOW, X/XX/S/SS, HEX, COLS,
+  BOUNDS, PROFILE, TABS, LRECL, NULLS, NUM, LABEL, HX/HXX, C/CC, CUT (copy only), RESET,
+  RETRIEVE, HILITE, HELP, END, CANCEL.
+  Blocked: CHANGE/RCHANGE, DELETE, SORT, UNDO/REDO, CAPS, SAVE,
+  PASTE, rectangular CUT, typing in the data or on the =BNDS>/=TABS>/=MASK>
+  rows,
+  M/MM, A/B/O/OO, I/In, D, R/RR,
+  TE/TF/TS, UC/LC and the shifts. The attempt shows a red message and locks
+  the keyboard; the prefix marks stay for correction.
+  Memory use stays constant: only the shown rows are kept. A jump into an area
+  never read beyond 20,000 rows restarts from a neutral highlighter state.
+
+FIXED-LENGTH RECORDS (--lrecl)
+  A file can be read as records of exactly N bytes instead of text lines. The
+  split is a byte step, so line breaks in the data play no role.
+  --charset accepts any single-byte JVM charset (the same rule as Charset Hex:
+  ISO-8859-1, IBM037, IBM280, IBM1047, IBM037-B, IBM273-B, IBM500, IBM850,
+  windows-1252, KOI8-R, TIS-620, x-MacRoman, ...). Multibyte charsets and
+  charsets without an encoder are refused. Default ISO-8859-1. The charset
+  also becomes the Charset Hex of that window.
+  For the -B variants --charset also accepts <base>B, <base>_B and
+  <base>-B-one-to-one (ibm037b, ibm037_b), but only when the base has a
+  variant.
+  Without --view the charset decides: one-to-one opens in EDIT; an EBCDIC
+  group-A charset opens in EDIT with its -B variant (e.g. IBM037 uses
+  IBM037-B); any other single-byte charset opens in VIEW with the original
+  charset. --view forces VIEW with the original charset; a file too large for
+  EDIT opens in VIEW with the original charset too.
+  EDIT keeps the text logical (a short record stays short); on disk every
+  record is exactly LRECL bytes, encoded with the read charset and padded with
+  0x00, with no line terminator. SAVE/SAVE AS always write binary fixed
+  records. Typing, CHANGE, paste or any growth past LRECL is refused (nothing
+  is truncated); a character not encodable in the read charset fails the save.
+  An empty file has 0 records; the first I/Enter creates one empty line, saved
+  as one record of LRECL zero bytes. NULLS ON is refused.
+  VIEW is unchanged: rows = ceil(size / LRECL), the last short record is
+  displayed padded with the charset space byte, and LRECL is never recomputed
+  (status shows FIXED n). Replace, drag & drop, Open and New Window always
+  open standard text: fixed mode is command-line only.
+  Charset File stays active; for a fixed buffer it only updates the preference
+  for future text files, while the buffer keeps its read charset.
+  The EBCDIC -B variants (IBM037-B, IBM273-B, ... 28 in all) keep 0x25 as LF
+  and 0x15 as NEL, so every byte survives a read/write round trip. IBM1047
+  and x-IBM1097 are already one-to-one and keep their Java mapping.
+
+CHARACTER SETS
+  Charset Hex decodes FIND X'..' and the HX/HEX rows; only single-byte
+  charsets are offered. Charset File reads and writes the file; only charsets
+  with ASCII line terminators are offered (no EBCDIC, UTF-16/32 or
+  ISO-2022-*).
+  Both menus show only the selected charsets. Select... opens a picker with a
+  tree of every JVM charset grouped by family and the menu list on the right.
+  Add/Del change the list; Ok applies and saves at once. An empty list means
+  the defaults. Two checkboxes filter the tree only, are off at every opening
+  and are never saved: Show legacy variants adds the x-* names; EBCDIC
+  one-to-one replaces the 28 base EBCDIC with their -B variants and keeps only
+  IBM1047/x-IBM1097 among the already one-to-one ones. The menu can still
+  contain both a base and its -B variant.
+  Both charsets are saved on change and restored at start-up. Changing
+  Charset File does not re-read the open file: it applies from the next
+  OPEN/SAVE. Opening with --charset ticks it in Charset Hex, or adds a
+  temporary entry for that window (never saved).
+
+FILES
+  Every file is free text: one row = one record, kept whole. LRECL is the
+  longest row at open (80 for a new file) and the right limit of the
+  horizontal scroll; a double click on it opens a popup to change it.
+  Typing that would grow a row past LRECL locks the keyboard instead of
+  silently truncating the text.
+  SAVE is atomic (temporary file + rename) and checks the size: an
+  interruption leaves the previous file intact. New files are created 0644;
+  overwritten files keep their attributes (POSIX permissions, group and owner,
+  Windows attributes and ACLs).
+  A red * after the dataset name means unsaved changes.
+
+LOCALIZATION
+  Popup dialogs (confirmations, the LRECL field, the charset picker, the font
+  chooser and the native file dialogs) follow the JVM locale: the English text
+  is the base bundle, Italian the translation. Menus, command names and
+  status-bar messages stay English.
+
+TITLE AND STATUS
+  The title starts with the EDIT or VIEW tag, then two blanks and the
+  dataset. The status bar shows the
+  charset the file was read with, the message, I/R and the true file position
+  of the cursor (row/column, 1-based). Outside the file text it shows -/-;
+  in the prefix and on the separator only the row is known.
+
+KNOWN DIFFERENCES FROM ISPF
+  Hex rows start read-only (HEX RO) and are unlocked with HEX RW.
+  In VIEW, CUT only copies.
+  The editor works on free text; the six sequence columns and the column-7
+  indicator are ordinary file content.
+  A row is materialised up to 4 MB in VIEW; beyond that only the head is
+  shown, with a note.
+  F4 is not bound.
