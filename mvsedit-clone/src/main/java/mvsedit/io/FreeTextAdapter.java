@@ -41,14 +41,35 @@ public class FreeTextAdapter implements FileAdapter {
   }
 
   @Override public void save(Buffer b, Path p) throws IOException {
+    save(b, p, SaveListener.NONE);
+  }
+
+  /**
+   * Salvataggio con avanzamento ({@code done}/{@code total} righe) per la barra
+   * di stato: vale sia per l'EDIT in memoria sia per quello su disco.
+   */
+  public void save(Buffer b, Path p, final SaveListener listener) throws IOException {
+    final SaveListener cb = listener == null ? SaveListener.NONE : listener;
+    if (b.isDiskEdit()) { // EDIT su disco: streaming dalla piece table
+      b.getDisk().save(p, cs, cb);
+      b.setDirty(false);
+      b.setReadCharset(cs.name());
+      return;
+    }
     // streaming: niente copia integrale del file in memoria; atomico e
     // verificato come write(byte[]), quindi mai un file a metà
     AtomicFile.writeText(p, cs, new Iterable<String>() {
       @Override public java.util.Iterator<String> iterator() {
         final java.util.Iterator<Line> it = b.getLines().iterator();
+        final int total = b.getLines().size();
         return new java.util.Iterator<String>() {
+          private int done;
           @Override public boolean hasNext() { return it.hasNext(); }
-          @Override public String next() { return it.next().getText(); }
+          @Override public String next() {
+            String s = it.next().getText();
+            cb.progress(++done, total);
+            return s;
+          }
         };
       }
     });

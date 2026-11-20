@@ -3,8 +3,10 @@ package mvsedit;
 import java.nio.charset.Charset;
 import mvsedit.view.ScreenGeometry;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -210,5 +212,26 @@ public class AppCliTest {
       assertTrue(e.contains("--model"), e);
     }
     assertTrue(err("f", "--model").contains("--model")); // valore mancante
+  }
+
+  @Test public void swapDirAcceptsAnExistingWritableDirectory(@TempDir Path dir) {
+    App.Cli c = ok("--swap-dir", dir.toString(), "f.cbl");
+    assertEquals(dir, c.swapDir);
+    assertEquals(Paths.get("f.cbl"), c.file);
+    // vale in qualunque posizione, anche senza file
+    assertEquals(dir, ok("--swap-dir", dir.toString()).swapDir);
+    assertEquals(dir, ok("f.cbl", "--swap-dir", dir.toString()).swapDir);
+    assertNull(ok("f.cbl").swapDir);
+  }
+
+  @Test public void badSwapOnValuesAreUsageErrors(@TempDir Path dir) throws Exception {
+    Path missing = dir.resolve("not-there");
+    assertTrue(err("--swap-dir", missing.toString(), "f")
+        .contains("not an existing writable directory"));
+    Path file = dir.resolve("plain.txt");
+    java.nio.file.Files.write(file, new byte[0]);
+    assertTrue(err("--swap-dir", file.toString(), "f")
+        .contains("not an existing writable directory"));
+    assertTrue(err("--swap-dir").contains("--swap-dir needs a directory"));
   }
 }

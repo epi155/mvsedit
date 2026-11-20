@@ -103,12 +103,12 @@ public final class ClipPaste {
     for (Map.Entry<Integer, Integer> e : overlay.entrySet()) {
       int from = e.getKey();
       for (int i = 0; i < e.getValue() && from + i < b.size(); i++)
-        b.line(from + i).setText(OverlayMerge.merge(b.line(from + i).getText(),
+        b.setText(from + i, OverlayMerge.merge(b.text(from + i),
             clip.get(i % clip.size()), left, right));
     }
     for (int[] blk : blocks) {
       for (int i = 0; i < clip.size(); i++)
-        b.line(blk[0] + i).setText(OverlayMerge.merge(b.line(blk[0] + i).getText(),
+        b.setText(blk[0] + i, OverlayMerge.merge(b.text(blk[0] + i),
             clip.get(i), left, right));
     }
     TreeMap<Integer, List<Line>> inserts = new TreeMap<>();

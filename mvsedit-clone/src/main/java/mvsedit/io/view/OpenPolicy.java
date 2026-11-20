@@ -16,21 +16,26 @@ import java.nio.file.StandardOpenOption;
  *   EDIT se stimato &lt;= 55% dell'heap massimo  E  dimensione &lt;= 256 MiB
  * </pre>
  *
- * Il termine per riga copre l'undo (50 livelli × ~36 B) e la lista di
- * {@code Line}; quello per byte copre testo, terminatore e overhead. Le righe
+ * Il termine per riga copre la lista di {@code Line} (testo, terminatore,
+ * overhead per riga); quello per byte copre testo e overhead. L'undo non entra
+ * piu' nella formula: e' un log a delta (solo il testo modificato, budget
+ * 64 MiB), non piu' 50 copie dell'intero buffer. Le righe
  * stimate vengono da un campione dei primi 256 KB: file larghi (10.000-20.000
  * byte per record) restano in EDIT molto più a lungo di un file stretto della
  * stessa dimensione, che è esattamente il comportamento voluto.
  *
  * <p>Puro e headless-testabile: nessun accesso all'heap reale se non quello
- * passato dal chiamante.
+ * passato dal chiamante. Quando la decisione e' VIEW, l'apertura puo' ancora
+ * offrire l'<b>EDIT su disco</b> ({@code mvsedit.io.disk}), che non entra in
+ * questa formula: lo spazio richiesto e' valutato da {@code DiskSpace} e la
+ * scelta a tre esiti e' in {@code mvsedit.control.OpenPrompt}.
  */
 public final class OpenPolicy {
   /** Oltre questa dimensione si apre sempre in VIEW, qualunque sia l'heap. */
   public static final long MAX_EDIT_BYTES = 256L * 1024 * 1024;
   /** Frazione dell'heap massimo che l'EDIT può occupare. */
   public static final double EDIT_HEAP_FRACTION = 0.55;
-  /** Byte stimati per riga (undo compreso). */
+  /** Byte stimati per riga: testo, terminatore e overhead della {@code Line}. */
   public static final long BYTES_PER_LINE = 1800;
   /** Overhead fisso (indice, cache, JVM, altro). */
   public static final long OVERHEAD_BYTES = 64L * 1024 * 1024;

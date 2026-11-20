@@ -44,7 +44,8 @@ Run from the repository root unless stated otherwise.
   The JUnit suite is headless and does **not** cover the Swing wiring, so this
   is the only guard against a broken package. It needs a display.
 - `java -jar mvsedit-clone/target/mvsedit-clone-1.0.0-B1-SNAPSHOT.jar [file] [--view]
-  [--at x y] [--charset NAME] [--lrecl N] [--model N|CxR]` — runs the GUI.
+  [--edit-large] [--at x y] [--charset NAME] [--lrecl N] [--model N|CxR]` — runs
+  the GUI (`--edit-large`: EDIT on disk without the three-way prompt).
 - `java -jar mvsedit-installer/target/install-mvsedit-1.0.0-B1-SNAPSHOT.jar [options]` —
   installer (`--gui`, `--console`, `--uninstall`, `--yes`, `--dir PATH`,
   `--system`, `--assoc-txt`, `--no-associations`, `--no-path`).
@@ -156,6 +157,17 @@ publishes the artifacts.
   `FixedPolicy` (EDIT/VIEW charset policy), `AtomicFile`, `FileAttributes`.
 - `io.view` — `FileLineReader`, `LineIndexer`, `LineIndex`, `RowCache`,
   `ViewSession`, `OpenPolicy`, `FixedLineReader` (fixed records, O(1)), `RowText`.
+- `io.disk` — `DiskEditSession` (piece table: `SrcBlock` rows of the original +
+  `TxtBlock` cells; stable row ids; flags keyed by id; streaming save),
+  `RowJournal` (append-only UTF-16BE journal, AES-128-GCM, in the swap directory),
+  `DiskSpace` (swap/save free-space policy), `SwapLocation` (journal directory:
+  `--swap-dir`, `MVSEDIT_SWAP_DIR`, default = `java.io.tmpdir` unless it is
+  `tmpfs`/`ramfs`, then `~/.mvsedit/swap`). `control.OpenPrompt` is the
+  three-way open (`[View]`/`[Edit]`/`[Cancel]`); `Adapters.loadDiskEdit` and
+  `Adapters.loadDiskEditFixed` build the buffer (text or fixed records). The
+  prompt is a `JDialog` built from a `JOptionPane`: it centres on
+  the owner window when there is one, otherwise on the screen saved by
+  `WindowPlace.screenFor` (the primary one is only the last fallback).
 - `scroll`, `prefix` (`PrefixParser`/`PrefixEngine`/`ShiftOps`/`ClipPaste`),
   `primary` (`PrimaryParser`/`PrimaryEngine`/`ScanPump`), `edit` (`RectBlock`, `RectMark`,
   `WordSelect`, `WordNav`, `SysClip`, `ClipStore`).
@@ -227,6 +239,22 @@ Swing components — the test suite never constructs a `JFrame`.
   keep the highlighter state per line. A repaint on a 100k-line file cost 30 ms
   (4 snapshots of the flags + re-lexing from line 0 + counting the pending
   rows); it is now ~0.9 ms. Do not reintroduce a per-paint scan of the buffer.
+- **Undo is a delta log, not a buffer snapshot**: `Buffer.snapshot()` opens a
+  step; `undo()`/`redo()` apply the recorded inverse/forward operations.
+  Structural changes are recorded by the list returned by `Buffer.getLines()`
+  (a `RowList`), text changes **must** go through `Buffer.setText` /
+  `setTextSilent` (a `Line` taken from `line(i)` does not know its buffer).
+  What is loaded or built before the first `snapshot()` is the baseline and is
+  not undoable, as before. The history keeps `MAX_UNDO_FRAMES` = 50 steps and
+  `DEFAULT_UNDO_BUDGET` = 64 MiB of pre-images (the oldest steps fall out;
+  the newest always survives). Consecutive `SET`s on the same row in one step
+  coalesce, so typing a line stores one pre-image. Row flags (excluded, ruler,
+  bnds, tabs, mask, hex, label, `==CHG>`, pending) are session state, not part
+  of plain-text undo; removed/inserted/replaced rows are cloned, so they come
+  back with their flags. `undoBytes()` is the memory of the history only
+  (tests assert it stays small on a huge buffer). In-memory EDIT keeps the whole
+  file; EDIT on disk keeps the untouched rows in the original file and only the
+  changed ones in the piece table/journal.
 - The COBOL highlighter is fixed-format: cols 1-6 yellow, col 7 indicator
   (`*`/`/` ⇒ comment line), cols 73-80 yellow. The loader also tolerates the
   screenshot-style numbered records (cols 1-6 sequence + col 7 indicator).
@@ -234,21 +262,82 @@ Swing components — the test suite never constructs a `JFrame`.
   record cache and a window of highlighter states). A jump into a never-read
   area beyond 20000 rows restarts from a neutral state instead of reading the
   file from the top.
+- **EDIT on disk is not VIEW**: `Buffer.disk` keeps `isView() == false`, so
+  typing, line commands, `CHANGE`, `SORT`, `UNDO` and `SAVE` all work; only the
+  storage changes. The original file stays untouched and is read through the
+  same `ViewSession` as VIEW; modified/inserted rows live in a `TxtBlock` (in
+  memory, or spilled to `RowJournal` when `memoryBytes()` exceeds the budget
+  `min(64 MiB, heap/16)`). `Buffer.getLines()` returns the `DiskRowList`, whose
+  structural operations go to the session and are recorded by the delta undo;
+  every `Buffer.line(i)` is a **new** `DiskLine` whose identity is
+  `(session, id)`, never object identity — use `Buffer.indexOf(Line)` /
+  `pendingRows()` / `pendingMultiRows()`, never `getLines().indexOf` or a full
+  scan, in disk mode. Row flags are session state keyed by the stable id
+  (`< 0` = original row index, `> 0` = inserted row), so inserts and deletes do
+  not shift millions of bits. Fixed records (`--lrecl`) use it too when the
+  charset is one-to-one (or a group-A `-B` variant) and the file is too large
+  for the in-memory EDIT; a row over `DiskEditSession.MAX_EDIT_LINE_BYTES`
+  falls back to VIEW after indexing (`EditController.diskReady`). The swap
+  journal is deleted on close; `save`
+  streams every row into `AtomicFile.writeText` (atomic temp+rename) and, when
+  the rename fails because the file is still open (Windows), closes the reader,
+  rewrites the temp file, moves it and rebases the session on the saved file.
+  If the journal cap or the disk runs out, the text simply stays in memory: the
+  edit is never lost. The journal is **encrypted**: every record is
+  AES-128-GCM with a random 16-byte key generated per session, never persisted,
+  so the text never lies in clear on disk — not even after a crash (the stale
+  journal is removed at the next open, but until then it is unreadable). The
+  nonce (12 bytes) is the record offset: the file is append-only and truncated
+  at open with a new key, so a nonce is never reused and needs no bytes on
+  disk; the clear header (`id` + length) is the AAD, so a record moved to
+  another position or edited fails the tag and reads as a truncated record.
+  Cipher and its init cost ~1–2 µs per spilled row (AES-NI/PMULL on x86-64 and
+  aarch64); a cached read `FileChannel` keeps a journal read cheaper than the
+  old open-per-row. The file is `0600` and its directory `0700`
+  (best effort; Windows has no POSIX mode and `%USERPROFILE%` is already
+  private). In a shared directory (`/tmp`) the journal is created with
+  `Files.createTempFile` (`O_EXCL`, random `edit-<pid>-*.jrnl`), so another
+  user cannot pre-create a file or symlink with that name. No AES/GCM provider
+  means no journal (text stays in memory), never plaintext.
+- **The large-file prompt has three outcomes**: `OpenPrompt.Choice`
+  (`VIEW`, `EDIT`, `CANCEL`) with `open.disk.view`/`open.disk.edit`/
+  `open.disk.cancel`; `View` and `Edit` stay English in every locale, only
+  `Cancel` is translated. A window close or `Esc` counts as VIEW (as before);
+  an explicit Cancel makes `open`/`openFixed` return `null`, so `App.main`
+  opens no window and `EditController.openInThisWindow` returns its
+  `OPEN_CANCELLED` sentinel without touching the current buffer. In a headless
+  environment `askChoice` returns VIEW without building a dialog.
 - In a VIEW a row is materialized up to 4 MB; beyond that the head is shown and
   the open message says so.
 - Fixed records (`--lrecl`) are independent of VIEW: `Buffer.fixedLrecl > 0`
   is EDIT, a fixed `ViewSession` is VIEW. `--lrecl` without `--view` opens in
   EDIT when the charset is one-to-one (or an EBCDIC group-A `-B` variant),
-  otherwise in VIEW with the original charset; a too-large file or OOM falls
-  back to VIEW with the original charset. `--view` always forces VIEW. Rows are
+  otherwise in VIEW with the original charset; a file too large for the
+  in-memory EDIT goes to **EDIT on disk** with a one-to-one charset when the
+  swap has room, otherwise to VIEW with the original charset; an OOM while
+  loading falls back to VIEW. `--view` always forces VIEW. Rows are
   `ceil(size / LRECL)`; in VIEW the last short record is displayed padded with
   the charset space byte (0x40 EBCDIC, 0x20 Latin-1), while in EDIT the text is
   **logical** (a short record stays short). LRECL is never recomputed and cannot
   be changed.
+- **Fixed disk EDIT** reuses the piece table: `DiskEditSession.openFixed` opens
+  the reader with `ViewSession.startFixed` (no index, row `i` at `i * LRECL`),
+  `srcText` uses `ViewSession.logicalText` (real bytes, no synthetic padding,
+  trailing `0x00` stripped) and `Buffer.rowBytes` asks `DiskEditSession.rowBytes`
+  for an untouched record. `saveFixed`/`saveFixedClosed` stream the records
+  through `FixedRecordAdapter.record` + `AtomicFile.writeRecords`: an untouched
+  `SrcBlock` record is copied byte for byte (a short last record is
+  zero-padded), a `TxtBlock` row is encoded and padded to LRECL, and a row that
+  no longer fits or an unmappable character is an explicit error that leaves
+  the original file untouched. The rename-failure path (Windows) closes the
+  reader, rewrites the temp file and rebases on the saved file with
+  `ViewSession.startFixed` (`rebaseOnFixed`). The status message says
+  `N records`.
 - **Fixed EDIT is binary**: each on-disk record is exactly LRECL bytes, encoded
   with the read charset and padded with `0x00`, with no line terminator;
   `FixedRecordAdapter` + `AtomicFile.writeRecords` do it (never
-  `FreeTextAdapter`). A too-long row or an unmappable character is an explicit
+  `FreeTextAdapter`), also from `DiskEditSession.saveFixed` for fixed disk
+  EDIT. A too-long row or an unmappable character is an explicit
   save error. An empty file has 0 records; the first `I` creates one empty
   logical line, saved as one zero record. Growth past LRECL is refused
   (`Buffer.fitsRecord`): typing, `CHANGE`/F6, paste (`RectBlock`, `ClipPaste`).
@@ -480,6 +569,16 @@ Swing components — the test suite never constructs a `JFrame`.
   some of them, so the `| / - \` spinner of `ScanProgress` looks frozen on two
   alternating glyphs. `flushStatus` returns early when the label is not
   showing, so it is headless-safe.
+- **SAVE has the same status feedback**: `FreeTextAdapter.save(Buffer, Path,
+  SaveListener)` (and `DiskEditSession.save(..., SaveListener)` /
+  `saveFixed(..., SaveListener)`) report the rows written; `EditController.doSave`
+  turns them into `| Saving name NN%`
+  with `SaveProgress` (the `| / - \` animation every
+  `SaveProgress.INTERVAL_MS` = 250 ms, percentage capped at 99 until the final
+  "Saved" message), and flushes the status bar the same way as a scan — the
+  save also runs on the EDT, so a Swing `Timer` would never fire. The listener
+  is throttled by time, not by row count; the old two-argument `save` overloads
+  use `SaveListener.NONE`.
 
 ## Persisted state
 
@@ -489,6 +588,23 @@ default `PAGE`), highlight language, keymap (`PC`/`HOST`, default PC),
 antialias (default `HRGB`), window place, `charset.find` (Charset Hex, default
 `ISO-8859-1`), `charset.save` (Charset File, default `UTF-8`) and the two menu
 lists (`charset.hex.list`, `charset.file.list`).
+
+- Not preferences, but user state written outside the preferences: the
+  internal CUT/PASTE buffers in `~/.mvsedit/clip/`, and the EDIT-on-disk journal
+  in the swap directory (one `edit-*.jrnl` per open buffer, deleted on close;
+  stale journals of dead processes are removed when a new one is opened, both
+  in the current directory and in `~/.mvsedit/swap` when that is not the one in
+  use). The journal text is encrypted (AES-128-GCM, random session key) and the
+  file is `0600` inside a `0700` directory. The directory is **not** fixed:
+  `--swap-dir DIR` (validated at parse time: must exist and be writable, invalid
+  = usage error) wins over the `MVSEDIT_SWAP_DIR` environment variable (invalid
+  value ignored with a stderr warning), which wins over the default. The
+  default is `System.getProperty("java.io.tmpdir")` when it is usable and its
+  `FileStore.type()` is not `tmpfs`/`ramfs`; otherwise `~/.mvsedit/swap`. The
+  RAM-disk guard applies to the default only: an explicit option or variable
+  pointing at a tmpfs is obeyed. `OpenPrompt.swapDir()` delegates to
+  `SwapLocation.resolve()`, the only place that applies this priority;
+  `chooseDefault`/`ramBacked`/`storeType` are the pure, tested helpers.
 
 - The `screen` key stores one geometry label. A custom `CxR` is therefore the
   only custom `Settings > Screen` entry and survives a restart only while it is

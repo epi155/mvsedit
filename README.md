@@ -33,6 +33,7 @@ Optional command-line switches:
 | Option | Meaning |
 |---|---|
 | `--view` | open the file read-only |
+| `--edit-large` | edit a file too large for memory directly on disk (no prompt) |
 | `--charset NAME` | single-byte charset used to read the file (and fixed-length records) |
 | `--lrecl N` | read the file as fixed-length records of `N` bytes (EDIT when the charset is one-to-one, otherwise VIEW) |
 | `--model N\|CxR` | force the 3270 screen model for this window |

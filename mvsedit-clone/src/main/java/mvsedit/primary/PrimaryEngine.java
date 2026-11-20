@@ -42,7 +42,7 @@ public class PrimaryEngine {
    */
   public int hitRow(Buffer b) {
     if (findLine == null || b == null || !b.isEdit()) return lastHit;
-    int i = b.getLines().indexOf(findLine);
+    int i = b.indexOf(findLine);
     if (i >= 0) lastHit = i;
     return i;
   }
@@ -760,7 +760,7 @@ public class PrimaryEngine {
       return "Change would exceed FIXED record of " + b.getLrecl() + " bytes";
     }
     b.snapshot(); // one undo step per replaced occurrence
-    l.setText(changed);
+    b.setText(row, changed);
     l.setExcluded(false); // a changed line is redisplayed (even if hidden after the locate)
     l.setChangeFlag("==CHG>");
     b.touch();
@@ -881,7 +881,7 @@ public class PrimaryEngine {
         l.setChangeFlag("==ERR>"); // nessun troncamento silenzioso
         return 0;
       }
-      l.setText(changed);
+      b.setText(i, changed);
       l.setExcluded(false); // a changed line is redisplayed (standard edit behaviour)
       l.setChangeFlag("==CHG>");
     }
@@ -1367,7 +1367,7 @@ public class PrimaryEngine {
       String t = l.getText();
       int len = t.length();
       String seg = t.substring(Math.min(left - 1, len), Math.min(right, len));
-      l.setText(head.get(k) + seg + tail.get(k));
+      b.setText(idx.get(k), head.get(k) + seg + tail.get(k));
     }
     b.touch();
     return "Sorted";

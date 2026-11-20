@@ -13,6 +13,7 @@ import mvsedit.edit.WordNav;
 import mvsedit.io.Adapters;
 import mvsedit.io.FreeTextAdapter;
 import mvsedit.io.FixedRecordAdapter;
+import mvsedit.io.SaveListener;
 import mvsedit.io.view.ViewSession;
 import mvsedit.model.Buffer;
 import mvsedit.charset.CharsetContext;
@@ -38,6 +39,7 @@ import mvsedit.view.AppIcon;
 import mvsedit.view.EditFrame;
 import mvsedit.view.EditPanel;
 import mvsedit.view.HelpText;
+import mvsedit.view.SaveProgress;
 import mvsedit.view.HexView;
 import mvsedit.view.KbdMode;
 import mvsedit.view.MarkerRules;
@@ -67,6 +69,8 @@ import javax.swing.*;
 
 /** Keyboard-centric dispatcher: grid editing, Enter execution, PF-keys. */
 public class EditController {
+  /** Valore di ritorno interno: l'utente ha annullato il popup di apertura. */
+  private static final String OPEN_CANCELLED = "\u0000cancelled";
   private final Buffer buf;
   private final EditFrame frame;
   private final EditPanel panel;
@@ -95,6 +99,8 @@ public class EditController {
   private boolean busy;
   /** VIEW: la finestra ha gia' annunciato "pronta" (i listener possono arrivare due volte). */
   private boolean viewAnnounced;
+  /** True quando l'indice dell'EDIT su disco e' gia' stato annunciato. */
+  private boolean diskAnnounced;
   /** La finestra e' stata chiusa: i callback del worker VIEW non devono toccarla. */
   private boolean disposed;
 
@@ -133,6 +139,7 @@ public class EditController {
       say("Read as " + buf.getReadCharset() + " (not valid " + charsetSave + ")", false);
     }
     if (buf.isView()) attachView();
+    else if (buf.isDiskEdit()) attachDisk();
   }
 
   /**
@@ -186,6 +193,84 @@ public class EditController {
         });
       }
     });
+  }
+
+  /**
+   * EDIT su disco: come {@link #attachView()}, con l'indice in background.
+   * Finche' non e' pronto il terminale resta bloccato.
+   */
+  private void attachDisk() {
+    mvsedit.io.disk.DiskEditSession session = buf.getDisk();
+    if (session == null) return;
+    diskAnnounced = false;
+    if (session.isReady()) { diskReady(); return; }
+    busy = true;
+    frame.setStatus("EDIT: indexing 0%", false);
+    session.addListener(new ViewSession.Listener() {
+      @Override public void progress(long read, long total) {
+        SwingUtilities.invokeLater(() -> {
+          if (disposed || !buf.isDiskEdit()) return;
+          int pct = total <= 0 ? 99 : (int) Math.min(99, read * 100 / total);
+          frame.setStatus("EDIT: indexing " + pct + "%", false);
+        });
+      }
+      @Override public void ready() {
+        SwingUtilities.invokeLater(() -> { if (!disposed) diskReady(); });
+      }
+      @Override public void failed(Throwable error) {
+        SwingUtilities.invokeLater(() -> {
+          if (disposed) return;
+          busy = false;
+          String msg = "EDIT open failed: " + describeError(error);
+          say(msg, true);
+          frame.setStatus(msg, true);
+          panel.requestFocusInWindow();
+        });
+      }
+    });
+  }
+
+  /** Indice dell'EDIT su disco pronto: LRECL, lingua, header, messaggio. */
+  private void diskReady() {
+    if (diskAnnounced || disposed) return;
+    diskAnnounced = true;
+    busy = false;
+    mvsedit.io.disk.DiskEditSession s = buf.getDisk();
+    if (s != null && s.tooWide()) { // una riga oltre il tetto: niente EDIT sicuro
+      String note = "Opened in VIEW: rows over " + (s.MAX_EDIT_LINE_BYTES / (1024 * 1024))
+          + " MB are not editable on disk";
+      try {
+        Buffer vb = buf.isFixedLrecl()
+            ? Adapters.loadFixed(file, s.charset(), buf.getLrecl())
+            : Adapters.loadAsync(file, true);
+        buf.adopt(vb);
+        attachView();
+        attachViewNote(note);
+      } catch (IOException | RuntimeException ex) {
+        say("Open failed: " + describeError(ex), true);
+      }
+      return;
+    }
+    buf.refreshDiskMeta();
+    applyLanguage(buf.getLanguageOverride());
+    panel.setGridRow(0);
+    panel.setGridCol(0);
+    frame.refreshHeader(buf);
+    panel.repaint();
+    String msg = "EDIT (disk): " + buf.size()
+        + (buf.isFixedLrecl() ? " records" : " lines") + " - FIND, CHANGE and SAVE are slower";
+    String note = buf.getOpenNote();
+    if (note != null && !note.isEmpty()) msg = note + " - " + msg;
+    say(msg, false);
+    frame.setStatus(msg, false);
+    caretToCommand();
+  }
+
+  /** Nota in piu' dopo un ripiego da EDIT su disco a VIEW. */
+  private void attachViewNote(String note) {
+    viewAnnounced = false;
+    buf.setOpenNote(note);
+    attachView();
   }
 
   /** Indice VIEW pronto: LRECL/charset, lingua, header, messaggio di apertura. */
@@ -1948,6 +2033,29 @@ public class EditController {
     if (denyIfView("SAVE")) return new SaveResult(false, ViewPolicy.denied("SAVE"));
     if (file == null) return doSaveAs();
     try {
+      if (buf.isDiskEdit() && buf.isFixedLrecl()) {
+        // record fissi su disco: streaming binario con lo stesso feedback
+        java.nio.charset.Charset cs;
+        try {
+          cs = java.nio.charset.Charset.forName(buf.getReadCharset());
+        } catch (Exception e) {
+          cs = java.nio.charset.StandardCharsets.ISO_8859_1;
+        }
+        final String fileName = file.getFileName() == null ? file.toString()
+            : file.getFileName().toString();
+        final SaveProgress sp = new SaveProgress(fileName, buf.size());
+        frame.setStatus(sp.message(0), false);
+        frame.flushStatus();
+        SaveListener progress = (done, total) -> {
+          if (!sp.due(System.nanoTime())) return;
+          frame.setStatus(sp.message(done), false);
+          frame.flushStatus();
+        };
+        buf.getDisk().saveFixed(file, progress);
+        frame.refreshHeader(buf);
+        return new SaveResult(true, "Saved " + file.getFileName()
+            + " (FIXED " + buf.getLrecl() + " bytes, disk)");
+      }
       if (buf.isFixedEdit()) {
         java.nio.charset.Charset cs;
         try {
@@ -1960,7 +2068,20 @@ public class EditController {
         return new SaveResult(true, "Saved " + file.getFileName()
             + " (FIXED " + buf.getLrecl() + " bytes)");
       }
-      new FreeTextAdapter().save(buf, file);
+      // Un file grande impiega: animazione + percentuale nella barra di stato.
+      // Il salvataggio gira sull'EDT, quindi si ridisegna subito (flushStatus)
+      // e si limita l'aggiornamento a ogni 250 ms, come per FIND/CHANGE.
+      final String fileName = file.getFileName() == null ? file.toString()
+          : file.getFileName().toString();
+      final SaveProgress sp = new SaveProgress(fileName, buf.size());
+      frame.setStatus(sp.message(0), false);
+      frame.flushStatus();
+      SaveListener progress = (done, total) -> {
+        if (!sp.due(System.nanoTime())) return;
+        frame.setStatus(sp.message(done), false);
+        frame.flushStatus();
+      };
+      new FreeTextAdapter().save(buf, file, progress);
       frame.refreshHeader(buf);
       return new SaveResult(true, "Saved " + file.getFileName());
     } catch (IOException ex) {
@@ -1997,6 +2118,7 @@ public class EditController {
     if (d.getFile() == null) return;
     Path p = Path.of(d.getDirectory(), d.getFile());
     String err = openInThisWindow(p);
+    if (OPEN_CANCELLED.equals(err)) return;
     say(err, err != null);
   }
 
@@ -2007,7 +2129,8 @@ public class EditController {
    */
   private String openInThisWindow(Path p) {
     try {
-      Buffer nb = Adapters.loadAsync(p, false);
+      Buffer nb = OpenPrompt.open(p, null, false, false, frame);
+      if (nb == null) return OPEN_CANCELLED; // Cancel nel popup: buffer invariato
       buf.adopt(nb); // righe in EDIT, sessione VIEW adottata (stessa istanza di buffer)
       // Replace/Open aprono sempre in modo testo: niente stato fixed ereditato,
       // e i due charset tornano alle preferenze (l'eventuale --charset era
@@ -2031,6 +2154,7 @@ public class EditController {
       panel.setGridCol(0);
       applyLanguage(buf.getLanguageOverride());
       if (buf.isView()) { busy = false; attachView(); } // nuova VIEW: indice in background
+      else if (buf.isDiskEdit()) { busy = false; attachDisk(); } // EDIT su disco: indice in background
       frame.refreshHeader(buf);
       panel.repaint();
       panel.requestFocusInWindow();
@@ -2103,6 +2227,7 @@ public class EditController {
   private void openPath(Path p) {
     if (openInCurrentWindow(file != null, buf.size(), buf.isDirty())) {
       String err = openInThisWindow(p);
+      if (OPEN_CANCELLED.equals(err)) return;
       say(err, err != null);
       return;
     }
@@ -2628,7 +2753,7 @@ public class EditController {
       return;
     }
     buf.snapshotOncePerStroke();
-    buf.line(row).setText(nt);
+    buf.setText(row, nt);
     buf.setDirty(true);
     panel.setGridCol(col + 1); // the caret goes on, like a 3270 field
     // LF/CR are record separators for the reader: the byte is accepted (a hex
@@ -2719,7 +2844,7 @@ public class EditController {
       return;
     }
     buf.snapshotOncePerStroke();
-    l.setText(nt);
+    buf.setText(row, nt);
     buf.setDirty(true);
     panel.setGridCol(col + 1);
     frame.refreshHeader(buf);
@@ -3469,7 +3594,8 @@ public class EditController {
     int from = TextColumns.prev(t, col);
     int to = Math.min(col, sb.length());
     if (from < to) sb.delete(from, to); // a surrogate pair is deleted whole
-    l.setText(sb.toString());
+    buf.snapshotOncePerStroke();
+    buf.setText(row, sb.toString());
     buf.setDirty(true);
     panel.setGridCol(from);
     frame.refreshHeader(buf);
@@ -3583,7 +3709,8 @@ public class EditController {
         String t = l.getText();
         int cut = Math.max(0, Math.min(col, t.length()));
         if (cut >= t.length()) return; // cursor past EOL: nothing to erase
-        l.setText(t.substring(0, cut));
+        buf.snapshotOncePerStroke();
+        buf.setText(row, t.substring(0, cut));
         buf.setDirty(true);
         frame.refreshHeader(buf);
         panel.repaint(); return;
@@ -3628,7 +3755,8 @@ public class EditController {
       int to = col + Character.charCount(sb.codePointAt(col));
       sb.delete(col, to); // a surrogate pair is deleted whole
     }
-    l.setText(sb.toString());
+    buf.snapshotOncePerStroke();
+    buf.setText(row, sb.toString());
     buf.setDirty(true);
     panel.repaint();
   }

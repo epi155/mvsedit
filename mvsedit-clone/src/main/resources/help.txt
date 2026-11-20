@@ -6,10 +6,14 @@ README of the editor module.
 
 START
   java -jar mvsedit-clone-1.0.0-B1-SNAPSHOT.jar [file] [options]
-  Options: --view (read-only), --charset NAME (single-byte charset for the
+  Options: --view (read-only), --edit-large (edit a file too large for
+  memory from disk, no prompt), --charset NAME (single-byte charset for the
   file), --lrecl N (fixed-length records of N bytes; EDIT when the charset is
   one-to-one, otherwise VIEW), --model N|CxR
-  (3270 screen), --at X Y (window position).
+  (3270 screen), --at X Y (window position), --swap-dir DIR (journal directory
+  of the EDIT on disk: must exist and be writable; default $MVSEDIT_SWAP_DIR,
+  else the system temporary directory, or ~/.mvsedit/swap when that is a
+  ramdisk).
   With no file an empty buffer (noname.txt) opens with only the Top of Data and
   Bottom of Data markers. Type I in the Top marker prefix and press Enter to
   create the first line. SAVE asks for a path (Save As) and remembers it.
@@ -86,8 +90,8 @@ EDITING
   Typing modifies the file. Backspace/Delete erase, Insert toggles
   insert/overwrite, Ctrl+Z/Ctrl+Shift+Z undo/redo. A keystroke that would grow
   a row past LRECL does not truncate it: the keyboard locks (Esc resets).
-  SAVE writes the rows,
-  END/F3 closes: a modified file first asks whether to save (Yes is the
+  SAVE writes the rows (the status bar shows | Saving name NN%, refreshed every
+  250 ms), END/F3 closes: a modified file first asks whether to save (Yes is the
   default; No exits discarding the changes, Esc stays). CANCEL/Ctrl+W closes
   discarding (with confirmation).
 
@@ -283,6 +287,17 @@ VIEW AND LARGE FILES
   read-only. The title shows VIEW, the prefix numbers are blue. The index is
   built in the background: the status bar shows "VIEW: indexing NN%" and the
   keyboard stays locked until it is ready.
+  A file too large for memory but not for the disk offers View (selected by
+  default), Edit and Cancel: EDIT on disk keeps the original file untouched,
+  stores only the changed rows in a journal and can be edited
+  and saved normally; FIND, CHANGE and SAVE are slower. Cancel (or Esc/close)
+  opens nothing. View and Edit stay English in every language, Cancel is
+  localized. --edit-large chooses EDIT without asking, --view still forces
+  VIEW. The journal is encrypted
+  (AES-128-GCM, random session key) and readable only by you (0600). Its
+  directory is --swap-dir DIR or $MVSEDIT_SWAP_DIR (a real disk, not a ramdisk),
+  default the system temporary directory, or ~/.mvsedit/swap when that is a
+  ramdisk.
   Allowed: navigation and search, EXCLUDE/FLIP/SHOW, X/XX/S/SS, HEX, COLS,
   BOUNDS, PROFILE, TABS, LRECL, NULLS, NUM, LABEL, HX/HXX, C/CC, CUT (copy only), RESET,
   RETRIEVE, HILITE, HELP, END, CANCEL.
@@ -310,7 +325,11 @@ FIXED-LENGTH RECORDS (--lrecl)
   group-A charset opens in EDIT with its -B variant (e.g. IBM037 uses
   IBM037-B); any other single-byte charset opens in VIEW with the original
   charset. --view forces VIEW with the original charset; a file too large for
-  EDIT opens in VIEW with the original charset too.
+  EDIT opens in EDIT on disk when the charset is one-to-one (or its -B variant)
+  and the swap has room, otherwise in VIEW with the original charset. On disk
+  an unmodified record is copied byte for byte, a changed or inserted one is
+  encoded and padded to LRECL with 0x00; a row that no longer fits fails the
+  save and leaves the original untouched. The status bar says N records.
   EDIT keeps the text logical (a short record stays short); on disk every
   record is exactly LRECL bytes, encoded with the read charset and padded with
   0x00, with no line terminator. SAVE/SAVE AS always write binary fixed

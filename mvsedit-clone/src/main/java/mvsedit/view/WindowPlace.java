@@ -82,4 +82,25 @@ public final class WindowPlace {
         b.x + Math.max(0, (b.width - w) / 2),
         b.y + Math.max(0, (b.height - h) / 2));
   }
+
+  /**
+   * Screen on which a popup must be centred: the saved one when that screen
+   * still exists, else the screen holding the saved point, else the first one.
+   * Used when the popup has no owner window to centre on (open from the
+   * command line: the frame does not exist yet).
+   */
+  public static Rectangle screenFor(String[] ids, Rectangle[] bounds, Saved saved) {
+    final Rectangle none = new Rectangle(0, 0, 800, 600);
+    if (bounds == null || bounds.length == 0) return none;
+    Saved s = saved != null ? saved : new Saved(Integer.MIN_VALUE, Integer.MIN_VALUE, "");
+    int n = Math.min(ids == null ? 0 : ids.length, bounds.length);
+    for (int i = 0; i < n; i++) {
+      if (!s.screenId.isEmpty() && s.screenId.equals(ids[i]) && bounds[i] != null)
+        return bounds[i];
+    }
+    for (Rectangle b : bounds) {
+      if (b != null && b.contains(s.x, s.y)) return b;
+    }
+    return bounds[0] != null ? bounds[0] : none;
+  }
 }

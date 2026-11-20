@@ -87,6 +87,8 @@ public class Line implements Cloneable {
       new java.util.concurrent.atomic.AtomicLong();
   /** The current pending-insert epoch (the view compares it with its cache). */
   public static long pendingEpoch() { return PENDING_EPOCH.get(); }
+  /** Bump the pending-insert epoch (a store that keeps the flags off the Line). */
+  public static void bumpPendingEpoch() { PENDING_EPOCH.incrementAndGet(); }
 
   @Override public Line clone() {
     Line c = new Line(text);

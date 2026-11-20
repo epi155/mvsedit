@@ -318,6 +318,42 @@ public final class ViewSession implements Closeable {
     return b;
   }
 
+  /**
+   * I byte realmente presenti nel record {@code row} (solo sessioni a record
+   * fissi), senza il padding sintetico di spazio aggiunto dalla VIEW: l'ultimo
+   * record corto restituisce la sua lunghezza vera. Serve al salvataggio
+   * dell'EDIT su disco, che copia intatti i record non modificati.
+   */
+  public byte[] rowRaw(int row) {
+    if (fixedLrecl <= 0) return null;
+    LineReader r = reader;
+    if (r == null || row < 0 || row >= r.lineCount()) return null;
+    long start = (long) row * fixedLrecl;
+    long len = Math.min(fixedLrecl, Math.max(0, r.size() - start));
+    if (len <= 0) return new byte[0];
+    try {
+      return r.readLinePrefix(row, (int) len);
+    } catch (IOException e) {
+      return null;
+    }
+  }
+
+  /**
+   * Testo <b>logico</b> di un record fisso: i byte veri decodificati, senza il
+   * padding sintetico dell'ultimo record corto e senza i {@code 0x00} finali
+   * (uno zero in mezzo resta dato), come {@code Adapters.loadFixedEdit}. Fuori
+   * dai record fissi equivale a {@link #text(int)}.
+   */
+  public String logicalText(int row) {
+    if (fixedLrecl <= 0) return text(row);
+    byte[] raw = rowRaw(row);
+    if (raw == null) return "";
+    String s = new String(raw, charset);
+    int end = s.length();
+    while (end > 0 && s.charAt(end - 1) == '\u0000') end--;
+    return s.substring(0, end);
+  }
+
   private byte[] readRaw(LineReader r, int row) {
     if (row < 0 || row >= r.lineCount()) return null;
     try {

@@ -41,6 +41,19 @@ public class FreeTextAdapterTest {
         new String(Files.readAllBytes(q), StandardCharsets.UTF_8));
   }
 
+  @Test public void saveReportsProgressPerRow() throws Exception {
+    Path p = tmp.resolve("prog.txt");
+    Files.write(p, "a\nb\nc\n".getBytes(StandardCharsets.UTF_8));
+    Buffer b = new FreeTextAdapter().load(p);
+    java.util.List<long[]> seen = new java.util.ArrayList<>();
+    new FreeTextAdapter().save(b, tmp.resolve("prog-out.txt"),
+        (done, total) -> seen.add(new long[] { done, total }));
+    assertEquals(3, seen.size());
+    assertEquals(1, seen.get(0)[0]);
+    assertEquals(3, seen.get(2)[0]);
+    assertEquals(3, seen.get(2)[1]);
+  }
+
   @Test public void anEmptyFileGetsOneBlankLine() throws Exception {
     Path p = tmp.resolve("empty.txt");
     Files.write(p, new byte[0]);

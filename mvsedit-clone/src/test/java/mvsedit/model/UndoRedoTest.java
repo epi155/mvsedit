@@ -74,4 +74,89 @@ public class UndoRedoTest {
     assertFalse(b.undo());
     assertFalse(b.redo());
   }
+
+  // ---- delta log: only the changed rows are kept ----
+
+  @Test public void textEditIsUndoneAndRedone() {
+    Buffer b = buf("a", "b");
+    b.snapshot();
+    b.setText(0, "a2");
+    b.setText(1, "b2");
+    assertTrue(b.undo());
+    assertEquals(List.of("a", "b"), texts(b));
+    assertTrue(b.redo());
+    assertEquals(List.of("a2", "b2"), texts(b));
+  }
+
+  @Test public void typingOnOneRowCoalescesIntoOneStep() {
+    Buffer b = buf("x");
+    b.snapshot();
+    b.setText(0, "xy");
+    b.setText(0, "xyz");
+    b.setText(0, "xyzw");
+    assertTrue(b.undo());
+    assertEquals(List.of("x"), texts(b)); // one step, one pre-image
+    assertFalse(b.undo());
+  }
+
+  @Test public void undoKeepsOnlyTheEditedRowsNotTheWholeBuffer() {
+    Buffer b = new Buffer();
+    for (int i = 0; i < 20000; i++) b.getLines().add(new Line("row " + i));
+    assertEquals(0, b.undoBytes()); // what is loaded is the baseline
+    b.snapshot();
+    b.setText(19999, "changed");
+    b.snapshot();
+    assertTrue(b.undoBytes() < 1000, "undo bytes: " + b.undoBytes());
+    assertTrue(b.undo());
+    assertEquals("row 19999", b.text(19999));
+  }
+
+  @Test public void removedRowsComeBackWithTheirFlags() {
+    Buffer b = buf("a", "b", "c");
+    b.line(1).setLabel("HERE");
+    b.line(1).setExcluded(true);
+    b.snapshot();
+    b.getLines().remove(1);
+    b.snapshot();
+    assertTrue(b.undo());
+    assertEquals(3, b.size());
+    assertEquals("b", b.text(1));
+    assertEquals("HERE", b.line(1).getLabel());
+    assertTrue(b.isExcluded(1));
+  }
+
+  @Test public void budgetDropsTheOldestSteps() {
+    Buffer b = buf("0");
+    b.setUndoBudget(400);
+    for (int i = 1; i <= 20; i++) {
+      b.snapshot();
+      b.setText(0, "value " + i);
+    }
+    b.snapshot();
+    int steps = 0;
+    while (b.undo()) steps++;
+    assertTrue(steps >= 1, "at least the most recent step survives");
+    assertTrue(steps < 20, "the budget must drop the oldest steps, kept " + steps);
+  }
+
+  @Test public void aSnapshotWithoutChangesIsNotAnUndoStep() {
+    Buffer b = buf("a");
+    b.snapshot();
+    b.setText(0, "b");
+    b.snapshot(); // a command that changed nothing
+    assertTrue(b.undo());
+    assertEquals(List.of("a"), texts(b));
+    assertFalse(b.undo(), "the no-op step is not in the history");
+  }
+
+  @Test public void firstEditAfterUndoIsRecorded() {
+    Buffer b = buf("a");
+    b.snapshot();
+    b.setText(0, "b");
+    assertTrue(b.undo());
+    b.snapshotOncePerStroke(); // as the keyboard path does (frame is closed)
+    b.setText(0, "c");
+    assertTrue(b.undo());
+    assertEquals(List.of("a"), texts(b));
+  }
 }

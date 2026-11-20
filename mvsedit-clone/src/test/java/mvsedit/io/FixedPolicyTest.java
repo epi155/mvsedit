@@ -52,7 +52,14 @@ public class FixedPolicyTest {
     FixedPolicy.Plan p = FixedPolicy.forFile(
         f, Charset.forName("IBM037"), false, 20, 1L); // heap minimo: sempre VIEW
     assertFalse(p.edit);
+    assertTrue(p.disk, "charset ok, only the size forces VIEW: disk EDIT is a candidate");
     assertEquals(Charset.forName("IBM037"), p.readCharset);
     assertTrue(p.notice.contains("file too large"), p.notice);
+  }
+
+  @Test public void viewDoesNotOfferDiskEdit() {
+    FixedPolicy.Plan p = FixedPolicy.choose(Charset.forName("IBM037"), true);
+    assertFalse(p.edit);
+    assertFalse(p.disk, "forced VIEW: the charset is not one-to-one, never offer disk EDIT");
   }
 }

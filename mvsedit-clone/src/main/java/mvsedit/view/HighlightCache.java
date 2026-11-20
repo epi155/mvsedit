@@ -78,6 +78,8 @@ public final class HighlightCache {
   private int checkpointStep;
   private int viewRows = -1;   // righe del buffer dell'ultimo paint in VIEW
   private boolean viewMode;    // l'ultima chiamata era su una VIEW
+  /** Testo dell'EDIT su disco a cui appartiene la finestra (0 = non disco). */
+  private long diskGen = -1;
   private int lastLexed;       // righe lessate nell'ultima chiamata (test/diagnosi)
   private final int window;          // righe di finestra
   private final int baseStep;        // passo iniziale dei checkpoint
@@ -108,6 +110,7 @@ public final class HighlightCache {
     size = 0;
     forgetView();
     viewMode = false;
+    diskGen = -1;
     lastLexed = 0;
   }
 
@@ -151,7 +154,15 @@ public final class HighlightCache {
     if (first > last || first >= bufSize) return out;
     int to = Math.min(last, bufSize - 1);
     lastLexed = 0;
-    viewMode = !buf.isEdit();
+    if (buf.isDiskEdit()) {
+      // EDIT su disco: il testo cambia ma non e' tutto in memoria: stessa
+      // finestra limitata della VIEW, invalidata a ogni modifica
+      long gen = buf.textGeneration();
+      if (gen != diskGen) { forgetView(); diskGen = gen; }
+      viewMode = true;
+    } else {
+      viewMode = !buf.isEdit();
+    }
     if (viewMode) {
       // in VIEW il testo non cambia (sola lettura): non c'e' niente da
       // invalidare. Se cambia il numero di righe la sessione e' un'altra.

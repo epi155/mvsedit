@@ -2,6 +2,7 @@ package mvsedit.io;
 
 import mvsedit.io.view.OpenPolicy;
 import mvsedit.io.view.ViewSession;
+import mvsedit.io.disk.DiskEditSession;
 import mvsedit.model.Buffer;
 import mvsedit.charset.CharsetSelection;
 import java.io.BufferedReader;
@@ -118,6 +119,44 @@ public class Adapters {
   public static Buffer loadAsync(Path p, Charset preferred, boolean forceView) throws IOException {
     Charset use = preferred == null ? CharsetSelection.fileCharset() : preferred;
     return open(p, use, forceView, true);
+  }
+
+  /**
+   * Apre un file <b>in EDIT su disco</b> (piece table + journal nella cartella
+   * di swap): il file originale resta intatto e in memoria sta solo il testo
+   * modificato. L'indice si costruisce in background come per la VIEW; il
+   * buffer e' modificabile ({@link Buffer#isDiskEdit()}).
+   *
+   * @param swapDir    cartella del journal
+   * @param journalCap byte massimi del journal (oltre, il testo resta in memoria)
+   */
+  public static Buffer loadDiskEdit(Path p, Charset preferred, Path swapDir, long journalCap)
+      throws IOException {
+    Charset use = preferred == null ? CharsetSelection.fileCharset() : preferred;
+    String name = p.getFileName() == null ? p.toString() : p.getFileName().toString();
+    DiskEditSession session = DiskEditSession.open(p, use, swapDir, journalCap);
+    Buffer b = Buffer.disk(session, name);
+    b.setOpenNote("EDIT on disk: FIND, CHANGE and SAVE are slower");
+    b.setDirty(false);
+    return b;
+  }
+
+  /**
+   * Apre in <b>EDIT su disco</b> un file a record fissi ({@code --lrecl} con un
+   * charset biunivoco): la lettura e' a record ({@link DiskEditSession#openFixed}),
+   * il testo delle righe e' logico e il salvataggio riscrive record di LRECL
+   * byte. Il file originale resta intatto.
+   */
+  public static Buffer loadDiskEditFixed(Path p, Charset preferred, int lrecl, Path swapDir,
+                                         long journalCap) throws IOException {
+    Charset use = preferred == null ? CharsetSelection.fileCharset() : preferred;
+    String name = p.getFileName() == null ? p.toString() : p.getFileName().toString();
+    DiskEditSession session = DiskEditSession.openFixed(p, use, lrecl, swapDir, journalCap);
+    Buffer b = Buffer.disk(session, name);
+    b.setOpenNote("EDIT on disk: FIXED " + lrecl
+        + " - FIND, CHANGE and SAVE are slower");
+    b.setDirty(false);
+    return b;
   }
 
   private static Buffer open(Path p, Charset preferred, boolean forceView, boolean async)

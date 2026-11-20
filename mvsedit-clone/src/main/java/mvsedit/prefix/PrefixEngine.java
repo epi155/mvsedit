@@ -107,7 +107,7 @@ public class PrefixEngine {
       Line splitLine = splitRow >= 0 && splitRow < b.size() ? b.line(splitRow) : null;
       closePendingBlocks(b);
       remapRows(b, ops, commands, anchors);
-      splitAt = splitLine == null ? -1 : b.getLines().indexOf(splitLine);
+      splitAt = splitLine == null ? -1 : b.indexOf(splitLine);
     }
 
     List<Integer> cc = keysOf(ops, "CC"), mm = keysOf(ops, "MM"), rr = keysOf(ops, "RR"),
@@ -178,7 +178,7 @@ public class PrefixEngine {
       applyCopyMove(b, ops, cc, mm, rr, targets, sC, sM);
       // the pending line may have shifted: resolve its row after every operation
       if (pendingInsert != null) {
-        int pi = b.getLines().indexOf(pendingInsert);
+        int pi = b.indexOf(pendingInsert);
         if (pi >= 0) {
           // software tabs first, then the mask (the caret goes to its first
           // non-blank character: the mask is the template, typing overwrites it)
@@ -188,7 +188,7 @@ public class PrefixEngine {
         }
       } else if (split.head != null) {
         // the split head may have moved too: the caret stays on it, at the cut
-        int si = b.getLines().indexOf(split.head);
+        int si = b.indexOf(split.head);
         if (si >= 0) { r.cursorRow = si; r.cursorCol = split.col; }
       } else if (textOps.cursorRow >= 0) {
         r.cursorRow = textOps.cursorRow;
@@ -715,12 +715,12 @@ public class PrefixEngine {
       boolean rightward = op.equals(">");
       ShiftOps.DataResult r = ShiftOps.dataShift(text, left, right, n, rightward, width);
       String out = r.text;
-      l.setText(out);
+      b.setText(idx, out);
       if (r.incomplete) l.setChangeFlag("==ERR>");
       return r.incomplete;
     }
     boolean rightward = op.equals(")");
-    l.setText(ShiftOps.columnShift(text, left, right, n, rightward, width));
+    b.setText(idx, ShiftOps.columnShift(text, left, right, n, rightward, width));
     return false;
   }
 
@@ -728,8 +728,8 @@ public class PrefixEngine {
     for (Map.Entry<Integer, PrefixParser.Parsed> e : ops.entrySet()) {
       int idx = e.getKey();
       if (idx < 0 || idx >= b.size()) continue;
-      if (e.getValue().op.equals("UC")) b.line(idx).setText(b.line(idx).getText().toUpperCase());
-      if (e.getValue().op.equals("LC")) b.line(idx).setText(b.line(idx).getText().toLowerCase());
+      if (e.getValue().op.equals("UC")) b.setText(idx, b.text(idx).toUpperCase());
+      if (e.getValue().op.equals("LC")) b.setText(idx, b.text(idx).toLowerCase());
       if (e.getValue().op.equals("C") && false) { /* C handled as copy below */ }
     }
     ops.entrySet().removeIf(e -> e.getValue().op.equals("UC") || e.getValue().op.equals("LC"));
@@ -775,7 +775,7 @@ public class PrefixEngine {
       if (p.op.equals("TS")) { // text split: head stays, n blank rows, tail below
         TextSplit.Split s = TextSplit.split(b.line(idx).getText(), idx == splitRow ? splitCol : 0);
         Line head = b.line(idx);
-        head.setText(s.head);
+        b.setText(idx, s.head);
         int n = Math.max(1, cnt(p, 1));
         for (int i = 0; i < n; i++) {
           Line nl = new Line("");
@@ -854,7 +854,7 @@ public class PrefixEngine {
     int i = 0;
     for (Map.Entry<Integer, PrefixParser.Parsed> e : ops.entrySet()) {
       Line anchor = anchors.get(i++);
-      int at = anchor == null ? -1 : b.getLines().indexOf(anchor);
+      int at = anchor == null ? -1 : b.indexOf(anchor);
       if (at < 0) continue;
       newOps.put(at, e.getValue());
       String raw = commands.get(e.getKey());
@@ -1024,8 +1024,7 @@ public class PrefixEngine {
     for (int i = 0; i < t.lines; i++) {
       int row = t.row + i;
       if (row < 0 || row >= b.size()) continue;
-      Line dst = b.line(row);
-      dst.setText(OverlayMerge.merge(dst.getText(),
+      b.setText(row, OverlayMerge.merge(b.text(row),
           t.source.lines.get(i % t.source.lines.size()).getText(), left, right));
       receiving.add(row);
     }

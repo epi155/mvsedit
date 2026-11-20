@@ -8,8 +8,72 @@ together under the same tag.
 
 ## [Unreleased]
 
+### Added
+
+- **Editing of very large files on disk.** When a file does not fit in memory
+  but the disk has room, the open prompt (`Warning - Very large file`) offers
+  `View` (selected by default) and `Edit`. `Edit` opens the file in EDIT on
+  disk: the original is never copied and stays untouched, unmodified rows are read on demand, and only the changed
+  or inserted rows are kept (in memory, then in a journal in the swap
+  directory, deleted on close). Typing, line commands, `CHANGE`,
+  `SORT`, `EXCLUDE`, `UNDO`/`REDO` and `SAVE` all work; `FIND`, `CHANGE` and
+  `SAVE` are slower because they read/write the whole file, and the status bar
+  says so (`EDIT (disk): N lines - FIND, CHANGE and SAVE are slower`). The save
+  is still atomic: rows are streamed to a temporary file in the target
+  directory that replaces the original only when complete. When neither memory
+  nor disk can hold the edit the file opens in VIEW as before. New option
+  `--edit-large` chooses EDIT on disk without the prompt; `--view` still
+  forces VIEW. Fixed-length records (`--lrecl`) with a one-to-one charset (or
+  its `-B` variant) are edited on disk too: see below.
+- **Fixed-length records (`--lrecl`) can be edited on disk.** When the file is
+  too large for the in-memory EDIT and the charset is one-to-one (or an EBCDIC
+  group-A `-B` variant), the same prompt opens it in EDIT on disk: rows are
+  read as records, an unmodified record is copied byte for byte on save, and a
+  modified or inserted one is encoded with the read charset and padded to
+  `LRECL` with `0x00`. The status bar says `EDIT (disk): N records ...`; a row
+  that no longer fits or an unmappable character is an explicit save error that
+  leaves the original file untouched. A charset that is not one-to-one still
+  opens in VIEW.
+- **The large-file prompt has a Cancel button.** `Warning - Very large file`
+  now offers `View` / `Edit` / `Cancel`: `Cancel` (like `Esc` or closing the
+  window) opens nothing, so from the command line no window appears and in a
+  running editor the current file stays as it is. The button is localized
+  (`Annulla` in Italian) while `View` and `Edit` stay English in every
+  language.
+- **The journal of the EDIT on disk can live on another disk, and its default
+  follows the system temporary directory.** `--swap-dir DIR` (or
+  `MVSEDIT_SWAP_DIR=DIR` when the option is absent) chooses the directory used
+  for the modified rows, for machines where the home directory or `/tmp` is a
+  RAM disk: the point of the journal is to exceed memory, so it must not consume
+  it. The directory must already exist and be writable: a bad `--swap-dir` is a
+  usage error (exit 2, no window), a bad `MVSEDIT_SWAP_DIR` is ignored with a
+  warning on standard error. Without either, the default is
+  `java.io.tmpdir` (`-Djava.io.tmpdir=DIR` overrides it), unless that filesystem
+  is `tmpfs`/`ramfs`: then the default is `~/.mvsedit/swap`, so a ramdisk is
+  never chosen automatically. The guard applies to the default only, an explicit
+  option or variable always wins. Journals are created with a random
+  `edit-<pid>-*.jrnl` name and `O_EXCL`, so a shared temporary directory cannot
+  be used to pre-create a file or symlink.
+- **SAVE shows its progress in the status bar**: an animated `| / - \` spinner
+  with the file name and the percentage of rows written, updated every 250 ms
+  (`| Saving data.txt 42%`). Works for both in-memory and on-disk editing; the
+  final `Saved ...` message is unchanged.
+
 ### Changed
 
+- The **`Warning - Very large file`** prompt is centred on the screen the
+  application saved, instead of always on the primary screen, when the file is
+  opened from the command line and no window exists yet. Opened from a running
+  window the prompt stays centred on that window.
+- **Undo no longer copies the whole file at every step.** It now records only
+  the operations that changed (the old text of the edited rows, the removed or
+  inserted rows), so memory no longer grows by up to 50 times the file and
+  large files can be edited in memory as long as the file itself fits. The
+  history keeps the same 50 levels and a 64 MiB budget on the saved pre-images
+  (the oldest levels are dropped first); typing on one line still forms one
+  level, and undoing a deleted line brings back its labels and row flags.
+  Behaviour and messages are unchanged; the same delta log backs the new
+  on-disk editing of very large files.
 - On Windows the launcher now starts the editor with **`javaw`**, detached
   (`start "" javaw -jar … %*`): a `.bat` is always run by `cmd.exe`, so the old
   `java -jar` kept a console window open for the whole session (closing it
@@ -322,6 +386,22 @@ together under the same tag.
 - The FIND highlight now follows its text: inserting or deleting rows above the
   found line moves the mark to the new position, and it disappears when the
   found line is deleted.
+
+### Security
+
+- **The swap journal of an EDIT on disk is encrypted.** The rows that do not
+  fit in memory are written to `~/.mvsedit/swap` with AES-128-GCM and a random
+  key generated for the session and never stored: the text never lies in clear
+  on disk, so a crash (the journal is deleted at the next open, but until then
+  it stays) cannot leave readable data behind. Every record is authenticated,
+  so a corrupt or altered journal is rejected instead of being shown as text.
+  The file is created `0600` inside a `0700` directory (the journal used to
+  follow the umask and the directory could be world-readable). The protection
+  covers local users, backups and freed disk blocks; it does not stop root or a
+  process of the same user reading the editor's memory. If the JVM has no
+  AES/GCM provider the journal is not used and the text stays in memory, never
+  in plaintext. Cost: about 1–2 µs per spilled row (hardware-accelerated AES),
+  below the cost of the file read it replaces.
 
 ## [1.0-M1] - 2026-11-06
 

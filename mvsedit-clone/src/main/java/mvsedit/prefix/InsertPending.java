@@ -196,10 +196,8 @@ public final class InsertPending {
    */
   public static int singlePendingRow(Buffer b) {
     if (b == null) return -1;
-    List<Line> lines = b.getLines();
-    for (int i = 0; i < lines.size(); i++) {
-      Line l = lines.get(i);
-      if (l.isPendingInsert() && !l.isPendingMulti()) return i;
+    for (int i : b.pendingRows()) {
+      if (!b.isPendingMulti(i)) return i;
     }
     return -1;
   }
@@ -218,8 +216,7 @@ public final class InsertPending {
    *  the blank rows of a TS text split). */
   public static boolean hasMulti(Buffer b) {
     if (b == null) return false;
-    for (Line l : b.getLines()) if (l.isPendingInsert() && l.isPendingMulti()) return true;
-    return false;
+    return b.pendingMultiRows().length > 0;
   }
 
   /**
@@ -237,8 +234,11 @@ public final class InsertPending {
     List<Line> lines = b.getLines();
     String tpl = b.getProfile().mask.template(b.getLrecl());
     int first = Integer.MAX_VALUE, kept = 0, removed = 0;
-    for (int i = lines.size() - 1; i >= 0; i--) {
-      Line l = lines.get(i);
+    int[] rows = b.pendingMultiRows(); // solo le righe del batch, non tutto il file
+    for (int k = rows.length - 1; k >= 0; k--) {
+      int i = rows[k];
+      if (i < 0 || i >= b.size()) continue;
+      Line l = b.line(i);
       if (!l.isPendingInsert() || !l.isPendingMulti()) continue;
       first = Math.min(first, i);
       String text = l.getText();
@@ -258,18 +258,18 @@ public final class InsertPending {
     if (kept == 0 && removed == 0) return null;
     int row, col = Math.max(0, cursorCol);
     if (cursorLine != null) {
-      int idx = lines.indexOf(cursorLine);
+      int idx = b.indexOf(cursorLine);
       if (idx >= 0) {
         row = idx; // the caret stays on its line (kept text or a real line below/above)
       } else {
-        row = Math.min(Math.max(0, cursorRow), Math.max(0, lines.size() - 1));
+        row = Math.min(Math.max(0, cursorRow), Math.max(0, b.size() - 1));
         col = 0; // its blank pending row was removed: nearest row at/after it
       }
     } else {
-      row = Math.min(Math.max(0, first), Math.max(0, lines.size() - 1));
+      row = Math.min(Math.max(0, first), Math.max(0, b.size() - 1));
       col = 0;
     }
-    if (lines.isEmpty()) row = 0;
+    if (b.size() == 0) row = 0;
     b.setCursorRow(row);
     b.setCursorCol(col);
     if (removed > 0) b.touch(); // deleting empty rows is a real change

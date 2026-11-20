@@ -1,8 +1,9 @@
 package mvsedit;
 
 import mvsedit.control.EditController;
-import mvsedit.io.Adapters;
+import mvsedit.control.OpenPrompt;
 import mvsedit.io.FixedPolicy;
+import mvsedit.io.disk.SwapLocation;
 import mvsedit.model.Buffer;
 import mvsedit.charset.FixedCharsets;
 import mvsedit.view.ScreenGeometry;
@@ -13,7 +14,7 @@ import javax.swing.*;
 
 /**
  * Entry point: {@code java -jar mvsedit-clone.jar [file] [--view]
- * [--at x y] [--charset NAME] [--lrecl N] [--model N|CxR]}.
+ * [--at x y] [--charset NAME] [--lrecl N] [--model N|CxR] [--swap-dir DIR]}.
  *
  * <p>{@code --lrecl N} apre il file come sequenza di record fissi di N byte.
  * Senza {@code --view} il charset decide: biunivoco &rarr; EDIT (con la variante
@@ -35,18 +36,26 @@ public class App {
    */
   static final class Cli {
     static final String USAGE =
-        "usage: mvsedit-clone [file] [--view] [--at x y] [--charset NAME] [--lrecl N]\n"
-        + "                     [--model N|CxR]\n"
+        "usage: mvsedit-clone [file] [--view] [--edit-large] [--at x y] [--charset NAME]\n"
+        + "                     [--lrecl N] [--model N|CxR] [--swap-dir DIR]\n"
         + "  --charset  any single-byte charset (the Charset Hex rule): ISO-8859-1 (latin1),\n"
         + "             IBM037, IBM280, IBM1047, IBM037-B, IBM273-B, IBM850, windows-1252, ...\n"
         + "             -B variants also accept ibm037b / ibm037_b / IBM037-B-one-to-one\n"
         + "  --lrecl    fixed-length records of N bytes: EDIT with a one-to-one charset\n"
         + "             (or its -B variant), otherwise VIEW; --view forces read-only\n"
         + "  --model    screen model: 2 = 80x24, 3 = 80x32, 4 = 80x43, 5 = 132x27,\n"
-        + "             or CxR with 40 <= C <= 255 and 12 <= R <= 64 (e.g. 100x40)";
+        + "             or CxR with 40 <= C <= 255 and 12 <= R <= 64 (e.g. 100x40)\n"
+        + "  --swap-dir  existing writable directory for the edit journal (default:\n"
+        + "             $MVSEDIT_SWAP_DIR, else the system temp dir, or ~/.mvsedit/swap\n"
+        + "             when that is a RAM disk); put it on a real disk\n"
+        + "  --view     force VIEW (read-only) even when EDIT on disk would be possible\n"
+        + "  --edit-large  edit a file too large for memory from disk (swap journal),\n"
+        + "             without asking; FIND, CHANGE and SAVE are slower";
 
     Path file;
     boolean view;
+    /** --edit-large: choose EDIT on disk without the prompt. */
+    boolean editLarge;
     boolean atSet;
     int atX, atY;
     /** Read charset from --charset; null = the Charset File setting. */
@@ -57,6 +66,8 @@ public class App {
     FixedPolicy.Plan fixedPlan;
     /** Screen geometry forced by --model; null = the stored one. */
     ScreenGeometry model;
+    /** Journal directory from --swap-dir; null = env var or the default. */
+    Path swapDir;
     /** Non-null when the command line is wrong (the program exits with it). */
     String error;
 
@@ -66,6 +77,8 @@ public class App {
         String a = args[i];
         if ("--view".equals(a)) {
           c.view = true;
+        } else if ("--edit-large".equals(a)) {
+          c.editLarge = true;
         } else if ("--at".equals(a)) {
           if (i + 2 >= args.length) return c.fail("--at needs two numbers");
           try {
@@ -102,6 +115,12 @@ public class App {
               + ScreenGeometry.MIN_COLS + "<=C<=" + ScreenGeometry.MAX_COLS + " and "
               + ScreenGeometry.MIN_ROWS + "<=R<=" + ScreenGeometry.MAX_ROWS);
           c.model = g;
+        } else if ("--swap-dir".equals(a)) {
+          if (i + 1 >= args.length) return c.fail("--swap-dir needs a directory");
+          c.swapDir = Paths.get(args[++i]);
+          if (!SwapLocation.usable(c.swapDir)) {
+            return c.fail("--swap-dir: not an existing writable directory: " + c.swapDir);
+          }
         } else if (a.startsWith("--")) {
           return c.fail("unknown option: " + a);
         } else if (c.file == null) {
@@ -130,6 +149,9 @@ public class App {
       return;
     }
     Path file = cli.file;
+    SwapLocation.setCli(cli.swapDir);
+    String swapWarning = SwapLocation.warning();
+    if (swapWarning != null) System.err.println(swapWarning);
     Buffer buf;
     if (file != null) {
       try {
@@ -138,23 +160,12 @@ public class App {
         // Con --lrecl il modo dipende dal charset (biunivoco = EDIT) e dalla
         // dimensione: la lettura EDIT e' sincrona, la VIEW fixed e' immediata.
         if (cli.lrecl > 0) {
-          FixedPolicy.Plan plan = FixedPolicy.forFile(
-              file, cli.charset, cli.view, cli.lrecl, Runtime.getRuntime().maxMemory());
-          if (plan.edit) {
-            try {
-              buf = Adapters.loadFixedEdit(file, plan.readCharset, cli.lrecl);
-            } catch (OutOfMemoryError oom) {
-              buf = Adapters.loadFixed(file, plan.originalCharset, cli.lrecl);
-              buf.setOpenNote("Opened in VIEW: out of memory");
-            }
-          } else {
-            buf = Adapters.loadFixed(file, plan.readCharset, cli.lrecl);
-            buf.setOpenNote(plan.notice);
-          }
-          if (plan.edit && !plan.notice.isEmpty()) buf.setOpenNote(plan.notice);
+          buf = OpenPrompt.openFixed(file, cli.charset, cli.lrecl, cli.view,
+              cli.editLarge, null);
         } else {
-          buf = Adapters.loadAsync(file, cli.charset, cli.view);
+          buf = OpenPrompt.open(file, cli.charset, cli.view, cli.editLarge, null);
         }
+        if (buf == null) return; // Cancel nel popup: nessuna finestra
       } catch (Exception e) {
         buf = emptyBuffer(file.getFileName() == null ? "UNNAMED" : file.getFileName().toString());
         System.err.println("Cannot load " + file + ": " + e.getMessage() + " - empty buffer");

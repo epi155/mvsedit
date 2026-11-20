@@ -93,7 +93,7 @@ public final class RectBlock {
       if (end <= from) continue;
       StringBuilder s = new StringBuilder(pad(row, end));
       for (int c = from; c < end; c++) s.setCharAt(c, ' ');
-      b.line(r).setText(cap(b, s.toString()));
+      b.setText(r, cap(b, s.toString()));
     }
     b.touch();
   }
@@ -133,7 +133,7 @@ public final class RectBlock {
     for (int i = 0; i < results.size(); i++) {
       int r = row + i;
       while (r >= b.size()) b.getLines().add(new Line(""));
-      b.line(r).setText(results.get(i));
+      b.setText(r, results.get(i));
     }
     b.touch();
     return true;

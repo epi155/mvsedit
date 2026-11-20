@@ -36,10 +36,12 @@ java -jar mvsedit-clone-1.0.0-B1-SNAPSHOT.jar miofile.cbl --model 5  # schermo 1
 | Opzione | Significato |
 |---|---|
 | `--view` | apre il file in sola lettura (VIEW) |
+| `--edit-large` | modifica direttamente su disco un file troppo grande per la memoria (senza domanda); `FIND`, `CHANGE` e `SAVE` sono più lenti |
 | `--charset NOME` | qualunque charset JVM single-byte usato per leggere il file (e i record a lunghezza fissa) (`IBM037`, `IBM280`, `IBM1047`, `ISO-8859-1`/`latin1`, `IBM500`, `windows-1252`, ...) |
 | `--lrecl N` | legge il file come record a lunghezza fissa di `N` byte; EDIT con un charset biunivoco (o la sua variante `-B`), altrimenti VIEW |
 | `--model N\|CxR` | forza il modello di schermo 3270 per questa finestra (`2`=80x24, `3`=80x32, `4`=80x43, `5`=132x27, oppure `CxR` con 40..255 colonne e 12..64 righe) |
 | `--at X Y` | posiziona la finestra a queste coordinate dello schermo |
+| `--swap-dir DIR` | cartella esistente e scrivibile per il journal dell'EDIT su disco (default: `$MVSEDIT_SWAP_DIR`, altrimenti la cartella temporanea di sistema, oppure `~/.mvsedit/swap` quando questa è un ramdisk); va su un disco vero quando `/tmp` è un ramdisk |
 
 Le opzioni possono comparire prima o dopo il nome del file. `--model` cambia
 solo questa finestra: la geometria salvata non viene sovrascritta (per
@@ -289,9 +291,10 @@ Digitare nell'area dati modifica il file. `Backspace`/`Delete` cancellano,
 `Insert` commuta insert/overwrite, `Ctrl+Z`/`Ctrl+Shift+Z` annullano/ripetono
 (digitazione e taglia/incolla; il menu `Edit` ha le stesse voci).
 
-`SAVE` scrive le righe, `END`/`F3` chiude (con un file modificato chiede prima
-se salvarlo, `Sì` è il default; `No` esce scartando le modifiche),
-`CANCEL`/`Ctrl+W` chiude scartando le modifiche (con conferma).
+`SAVE` scrive le righe (la status bar mostra `| Saving name NN%`, aggiornata
+ogni 250 ms sia in memoria sia in EDIT su disco), `END`/`F3` chiude (con un file
+modificato chiede prima se salvarlo, `Sì` è il default; `No` esce scartando le
+modifiche), `CANCEL`/`Ctrl+W` chiude scartando le modifiche (con conferma).
 
 ### Comandi di riga (prefisso)
 
@@ -923,8 +926,22 @@ resta su disco e viene letto su richiesta; il buffer è in sola lettura.
   (un campione dei primi 256 KB); se anche un'apertura in EDIT esaurisce la
   memoria, il file viene riaperto in VIEW con la nota `Opened in VIEW: out of
   memory`. Si forza con `--view` (nessun effetto senza file). Un file a record
-  fissi (`--lrecl`) apre in VIEW quando il charset non è biunivoco o quando è
-  troppo grande per l'EDIT; `--view` lo forza sempre.
+  fissi (`--lrecl`) apre in VIEW quando il charset non è biunivoco; quando è
+  troppo grande per l'EDIT in memoria passa all'EDIT su disco o, se anche il
+  disco è insufficiente, alla VIEW; `--view` lo forza sempre.
+- Quando il file non sta in memoria ma il disco ha spazio per il journal di
+  modifica e per la copia temporanea di salvataggio, una domanda offre
+  **`View` / `Edit` / `Annulla`** (con `View` preselezionato) e avvisa che
+  `FIND`, `CHANGE` e `SAVE` sono più lenti; i tre tasti sono localizzati tranne
+  `View` ed `Edit`, che restano in inglese in ogni lingua. `Annulla` (come
+  chiudere la finestra o `Esc`) non apre nulla: da riga di comando nessuna
+  finestra compare, in un editor già aperto il file corrente resta com'è.
+  `--edit-large` sceglie l'EDIT su disco senza chiedere;
+  `--view` forza comunque la VIEW. Se anche il disco è insufficiente il file
+  apre in VIEW con la nota consueta. La modifica su disco è descritta sotto.
+  La domanda è centrata: sulla finestra quando c'è, altrimenti sullo schermo
+  salvato dall'applicazione (aperta da riga di comando finiva sullo schermo
+  principale).
 - La riga del titolo inizia con il tag `EDIT` o `VIEW`, poi due spazi e il nome
   del dataset; i numeri di riga del prefisso sono blu in VIEW (verdi in EDIT).
 - L'indice è costruito in background: la finestra compare subito, il terminale
@@ -957,6 +974,64 @@ resta su disco e viene letto su richiesta; il buffer è in sola lettura.
   riparte da uno stato neutro, quindi un costrutto multi-riga che attraversa il
   salto può essere colorato in modo approssimativo; scorrendo o tornando
   indietro lo stato esatto viene ripristinato.
+
+### Modifica su disco di un file molto grande
+
+Quando il file non sta in memoria ma il disco sì, `[Edit]` (o `--edit-large`)
+lo apre in **EDIT su disco**: il titolo mostra ancora `EDIT` e il file è
+modificabile, ma il contenuto resta su disco.
+
+- Il file originale non viene mai copiato: le righe non modificate si leggono su
+  richiesta da esso e solo le righe modificate o inserite stanno in un journal
+  (cancellato alla chiusura del buffer). La memoria cresce
+  con il testo modificato, non con la dimensione del file. La barra di stato
+  mostra `EDIT (disk): N lines - FIND, CHANGE and SAVE are slower`
+  (`N records` per un file `--lrecl`).
+- L'indice è costruito in background come in VIEW (`EDIT: indexing NN%`);
+  durante l'indicizzazione la tastiera è bloccata.
+- Tutto è modificabile: digitazione, comandi di riga (`I`, `D`, `R`, `C`, `M`,
+  `A`, `B`, `O`, `TE`/`TF`/`TS`, ...), `CHANGE`, `EXCLUDE`/`HIDE`, `SORT`,
+  etichette, `HEX`, `COLS`, `BOUNDS`, `TABS`, `MASK`, `UNDO`/`REDO`,
+  `SAVE`/`SAVE AS`. Cambiano la velocità e le scorciatoie: una scansione
+  completa (`FIND ALL`, `CHANGE ALL`, `EXCLUDE ALL`) legge il file, e il
+  salvataggio scrive tutte le righe in un file temporaneo che sostituisce
+  l'originale solo a scrittura completa (lo stesso salvataggio atomico
+  dell'EDIT normale). Per un file a record fissi il salvataggio scrive record
+  binari: un record non modificato viene copiato byte per byte, uno modificato
+  o inserito viene codificato e completato a `LRECL` con `0x00`, e una riga che
+  non ci sta più è un errore esplicito che lascia intatto l'originale.
+- `SAVE`/`SAVE AS` richiedono spazio nella cartella di destinazione per una
+  copia temporanea del file. Se il journal riempie lo spazio disponibile, il
+  resto del testo modificato resta in memoria (la modifica non si perde);
+  quando anche la memoria è esaurita vale il normale comportamento di
+  out-of-memory.
+- `UNDO`/`REDO` mantengono i soliti 50 livelli e il budget di 64 MiB: si
+  salvano solo le righe cambiate, mai l'intero file.
+- Il journal è **cifrato** (AES-128-GCM con chiave casuale tenuta solo in
+  memoria) e il file è `0600` dentro una cartella `0700`: il
+  testo modificato non resta mai in chiaro su disco, nemmeno dopo un crash, e un
+  journal corrotto viene rifiutato invece di essere mostrato come testo. La
+  protezione copre altri utenti, backup e blocchi liberati, non root o un
+  processo dello stesso utente che legge la memoria dell'editor.
+- La cartella del journal si sceglie in quest'ordine: `--swap-dir DIR` da riga di
+  comando, `MVSEDIT_SWAP_DIR=DIR` nell'ambiente quando l'opzione manca, poi la
+  cartella temporanea di sistema (`java.io.tmpdir`, che si cambia con
+  `-Djava.io.tmpdir=DIR`; alcuni JVM rispettano anche `$TMPDIR`). Una cartella temporanea su **ramdisk** (`tmpfs`/`ramfs`)
+  farebbe consumare RAM al journal invece di liberarla, quindi in quel caso il
+  default diventa `~/.mvsedit/swap`; la guardia vale solo per il default, un
+  `--swap-dir` o una variabile espliciti vengono sempre rispettati. La cartella
+  deve già esistere ed essere scrivibile: un `--swap-dir` errato è un errore
+  d'uso, un `MVSEDIT_SWAP_DIR` errato viene ignorato con un avviso e si usa il
+  default. Lanciato da un'icona del desktop, preferire `--swap-dir`: il launcher
+  può non vedere l'ambiente della shell.
+- I record a lunghezza fissa (`--lrecl`) si modificano su disco quando il
+  charset è biunivoco (o la sua variante `-B`): le righe si leggono come
+  record, il testo modificato viene codificato con il charset di lettura e ogni
+  record scritto è esattamente `LRECL` byte, completato con `0x00`. La barra di
+  stato dice `EDIT (disk): N records ...`; `SAVE`/`SAVE AS` scrivono i record in
+  streaming e sostituiscono il file in modo atomico. Un file con una riga oltre
+  4 MB, o con un charset non biunivoco, non apre in EDIT su disco e ripiega in
+  VIEW con una nota.
 
 ### Record a lunghezza fissa (`--lrecl`)
 
@@ -998,8 +1073,10 @@ java -jar mvsedit-clone-1.0.0-B1-SNAPSHOT.jar --charset IBM037 --lrecl 250 data.
   IBM037` usa `IBM037-B`, con un messaggio in barra di stato); ogni altro
   charset single-byte apre in **VIEW** con il charset originale, perché un byte
   non tornerebbe esattamente. `--view` forza sempre la VIEW con il charset
-  originale (nessuna conversione a `-B`), e un file troppo grande per l'EDIT
-  apre in VIEW con il charset originale. La larghezza non ha un limite superiore
+  originale (nessuna conversione a `-B`); un file troppo grande per l'EDIT apre
+  in EDIT su disco quando il charset è biunivoco (o la sua variante `-B`) e lo
+  swap ha spazio, altrimenti in VIEW con il charset originale. La larghezza non
+  ha un limite superiore
   artificiale (è un `int`); non viene mai ricalcolata dal contenuto e non si
   cambia. La barra di stato mostra `FIXED n` e un doppio clic spiega che la
   lunghezza viene dal file.
@@ -1106,7 +1183,9 @@ tooltip se differisce dall'impostazione).
   purché la riga non cresca ulteriormente.
 - `SAVE` scrive le righe 1:1, senza padding, in modo atomico (file temporaneo
   nella stessa cartella + rename) e controlla la dimensione: un'interruzione
-  lascia intatto il file precedente, mai un file scritto a metà. Il buffer è
+  lascia intatto il file precedente, mai un file scritto a metà. Durante la
+  scrittura la status bar mostra `| Saving name NN%` (aggiornata ogni 250 ms),
+  sia per la modifica in memoria sia per l'EDIT su disco. Il buffer è
   marcato salvato solo dopo una scrittura riuscita; un fallimento mostra
   `Save failed: ...` in rosso e `END` continua ad avvertire. `SAVE` senza file
   (o con un `Save As` annullato) non scrive nulla e non cancella il flag di

@@ -82,7 +82,7 @@ public final class TextFlow {
     for (int k = 0; k < out.size(); k++) {
       String srcText = k < src.size() ? b.line(src.get(k)).getText() : "";
       String text = rebuild(out.get(k), srcText, left, right);
-      if (k < src.size()) b.line(src.get(k)).setText(text);
+      if (k < src.size()) b.setText(src.get(k), text);
       else b.getLines().add(src.get(0) + k, new Line(text));
     }
     for (int k = src.size() - 1; k >= out.size(); k--) b.getLines().remove((int) src.get(k));

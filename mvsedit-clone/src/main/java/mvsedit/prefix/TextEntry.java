@@ -166,7 +166,7 @@ public final class TextEntry {
       String text = content.isEmpty() ? "" : TextFlow.rebuild(content, src, leftBound, rightBound);
       if (i < oldCount) {
         Line l = b.line(from + i);
-        l.setText(text);
+        b.setText(from + i, text);
         l.setPendingInsert(false);
         l.setPendingMulti(false);
         l.setTextEntry(false);
@@ -205,7 +205,7 @@ public final class TextEntry {
         l = new Line("");
         b.getLines().add(from + i, l);
       }
-      l.setText(kept.get(i));
+      b.setText(from + i, kept.get(i));
       l.setPendingInsert(false);
       l.setPendingMulti(false);
       l.setTextEntry(false);

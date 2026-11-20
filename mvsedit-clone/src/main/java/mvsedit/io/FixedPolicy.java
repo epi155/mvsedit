@@ -32,6 +32,8 @@ public final class FixedPolicy {
   public static final class Plan {
     /** True = EDIT in memoria, false = VIEW a record fissi. */
     public final boolean edit;
+    /** True = charset modificabile ma file troppo grande: candidato all'EDIT su disco. */
+    public final boolean disk;
     /** Charset effettivo (puo' essere la variante {@code -B}). */
     public final Charset readCharset;
     /** Charset passato sulla riga di comando, risolto a ISO-8859-1 se assente. */
@@ -40,7 +42,13 @@ public final class FixedPolicy {
     public final String notice;
 
     Plan(boolean edit, Charset readCharset, Charset originalCharset, String notice) {
+      this(edit, false, readCharset, originalCharset, notice);
+    }
+
+    Plan(boolean edit, boolean disk, Charset readCharset, Charset originalCharset,
+         String notice) {
       this.edit = edit;
+      this.disk = disk;
       this.readCharset = readCharset;
       this.originalCharset = originalCharset;
       this.notice = notice == null ? "" : notice;
@@ -76,7 +84,9 @@ public final class FixedPolicy {
     if (!p.edit) return p;
     OpenPolicy.Decision d = OpenPolicy.decideFixedFor(file, lrecl, maxHeap);
     if (d.mode == OpenPolicy.Mode.EDIT) return p;
-    return new Plan(false, p.originalCharset, p.originalCharset,
+    // charset modificabile ma file troppo grande: EDIT su disco se lo swap basta,
+    // altrimenti VIEW (decide il chiamante, che conosce la cartella di swap)
+    return new Plan(false, true, p.originalCharset, p.originalCharset,
         "Opened in VIEW: file too large for EDIT");
   }
 }

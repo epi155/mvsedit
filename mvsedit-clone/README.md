@@ -34,10 +34,12 @@ java -jar mvsedit-clone-1.0.0-B1-SNAPSHOT.jar myfile.cbl --model 5   # 132x27 sc
 | Option | Meaning |
 |---|---|
 | `--view` | open the file read-only (VIEW) |
+| `--edit-large` | edit a file too large for memory directly on disk (no prompt); `FIND`, `CHANGE` and `SAVE` are slower |
 | `--charset NAME` | any single-byte JVM charset used to read the file (and fixed-length records) (`IBM037`, `IBM280`, `IBM1047`, `ISO-8859-1`/`latin1`, `IBM500`, `windows-1252`, ...) |
 | `--lrecl N` | read the file as fixed-length records of `N` bytes; EDIT with a one-to-one charset (or its `-B` variant), otherwise VIEW |
 | `--model N\|CxR` | force the 3270 screen model for this window (`2`=80x24, `3`=80x32, `4`=80x43, `5`=132x27, or `CxR` with 40..255 columns and 12..64 rows) |
 | `--at X Y` | place the window at these screen coordinates |
+| `--swap-dir DIR` | existing writable directory for the edit journal of EDIT on disk (default: `$MVSEDIT_SWAP_DIR`, else the system temporary directory, or `~/.mvsedit/swap` when that is a RAM disk); put it on a real disk when `/tmp` is a ramdisk |
 
 Switches may appear before or after the file name. `--model` changes only this
 window: the stored screen geometry is not overwritten (choose a
@@ -282,9 +284,10 @@ Typing in the data area modifies the file. `Backspace`/`Delete` erase,
 `Insert` toggles insert/overwrite, `Ctrl+Z`/`Ctrl+Shift+Z` undo/redo (typing and
 cut/paste; the `Edit` menu has the same entries).
 
-`SAVE` writes the rows, `END`/`F3` closes (a modified file asks whether to save
-first, `Yes` being the default; `No` exits discarding the changes),
-`CANCEL`/`Ctrl+W` closes discarding changes (with confirmation).
+`SAVE` writes the rows (the status bar shows `| Saving name NN%`, refreshed
+every 250 ms for both memory and disk edits), `END`/`F3` closes (a modified file
+asks whether to save first, `Yes` being the default; `No` exits discarding the
+changes), `CANCEL`/`Ctrl+W` closes discarding changes (with confirmation).
 
 ### Line commands (prefix)
 
@@ -887,8 +890,22 @@ disk and is read on demand; the buffer is read-only.
   the first 256 KB); if even an EDIT open runs out of memory, the file is
   reopened in VIEW with the note `Opened in VIEW: out of memory`. Force it with
   `--view` (no effect without a file). A fixed-record file (`--lrecl`) opens
-  in VIEW when its charset is not one-to-one or when it is too large for EDIT;
+  in VIEW when its charset is not one-to-one; when it is too large for the
+  in-memory EDIT it goes to EDIT on disk or, if the disk is short, to VIEW;
   `--view` always forces it.
+- When the file does not fit in memory but the disk has room for the edit
+  journal and for the temporary save copy, a prompt offers
+  **`View` / `Edit` / `Cancel`** (with `View` selected by default) and warns
+  that `FIND`, `CHANGE` and `SAVE` are slower; the three buttons are localized
+  except `View` and `Edit`, which stay English in every language. `Cancel`
+  (like closing the window or `Esc`) opens nothing: from the command line no
+  window appears, in an open editor the current file stays as it is.
+  `--edit-large` picks the on-disk edit without asking; `--view`
+  still forces VIEW. When even the disk is short of space the file opens in
+  VIEW with the usual note. On-disk editing is described below. The prompt is
+  centred: on the window when there is one, otherwise on the screen the
+  application saved (opening from the command line used to put it on the
+  primary screen).
 - The title row starts with the `EDIT` or `VIEW` tag, then two blanks and the
   dataset name; the prefix row numbers are blue in VIEW (green in EDIT).
 - The index is built in the background: the window appears immediately, the
@@ -917,6 +934,63 @@ disk and is read on demand; the buffer is read-only.
   never-read area beyond 20,000 rows restarts from a neutral state, so a
   multi-line construct spanning the jump may be coloured approximately;
   scrolling or coming back restores the exact state.
+
+### Editing a very large file on disk
+
+When the file does not fit in memory but the disk does, `[Edit]` (or
+`--edit-large`) opens it in **EDIT on disk**: the title still shows `EDIT` and
+the file can be changed, but its contents stay on disk.
+
+- The original file is never copied: rows that are not modified are read on
+  demand from it, and only the modified or inserted rows are kept in a journal
+  (deleted when the buffer closes). Memory grows with the
+  edited text, not with the file. The status bar reports
+  `EDIT (disk): N lines - FIND, CHANGE and SAVE are slower` (`N records` for a
+  `--lrecl` file).
+- The index is built in the background like in VIEW (`EDIT: indexing NN%`);
+  while it runs the keyboard is locked.
+- Everything is editable: typing, line commands (`I`, `D`, `R`, `C`, `M`, `A`,
+  `B`, `O`, `TE`/`TF`/`TS`, ...), `CHANGE`, `EXCLUDE`/`HIDE`, `SORT`, labels,
+  `HEX`, `COLS`, `BOUNDS`, `TABS`, `MASK`, `UNDO`/`REDO`, `SAVE`/`SAVE AS`.
+  The differences are speed and the absence of the in-memory shortcuts: a
+  full scan (`FIND ALL`, `CHANGE ALL`, `EXCLUDE ALL`) reads the file, and a
+  save streams every row to a temporary file that replaces the original only
+  when complete (the same atomic save as a normal EDIT). For a fixed-record
+  file the save streams binary records: an unmodified record is copied byte for
+  byte, a modified or inserted one is encoded and padded to `LRECL` with
+  `0x00`, and a row that no longer fits is an explicit save error that leaves
+  the original untouched.
+- `SAVE`/`SAVE AS` need room in the target directory for a temporary copy of
+  the file. If the journal fills the available space, the remaining modified
+  text stays in memory (the edit is never lost); when memory and journal are
+  both exhausted the ordinary out-of-memory behaviour applies.
+- `UNDO`/`REDO` keep the usual 50 levels and 64 MiB budget: only the changed
+  rows are stored, never the whole file.
+- The journal is **encrypted** (AES-128-GCM with a random key kept only in
+  memory) and the file is `0600` inside a `0700` directory: the modified
+  text never lies in clear on disk, not even after a crash, and a corrupt
+  journal is rejected instead of being shown as text. This covers other users,
+  backups and freed disk blocks, not root or a process of your own user reading
+  the editor's memory.
+- The journal directory is chosen in this order: `--swap-dir DIR` on the command
+  line, `MVSEDIT_SWAP_DIR=DIR` in the environment when the option is absent, then
+  the system temporary directory (`java.io.tmpdir`, which `-Djava.io.tmpdir=DIR`
+  overrides; some JVMs also honour `$TMPDIR`).
+  A default temporary directory on a **RAM disk** (`tmpfs`/`ramfs`) would make
+  the journal consume memory instead of freeing it, so in that case the default
+  becomes `~/.mvsedit/swap`; the guard applies to the default only, an explicit
+  option or variable is always obeyed. The directory must already exist and be
+  writable: a bad `--swap-dir` is a usage error, a bad `MVSEDIT_SWAP_DIR` is
+  ignored with a warning and the default is used. Started from a desktop
+  launcher, prefer `--swap-dir`: the launcher may not see the environment of your
+  shell.
+- Fixed-length records (`--lrecl`) can be edited on disk too when the charset
+  is one-to-one (or its `-B` variant): the rows are read as records, the
+  modified text is encoded with the read charset and every written record is
+  exactly `LRECL` bytes, padded with `0x00`. The status bar says
+  `EDIT (disk): N records ...`; `SAVE`/`SAVE AS` stream the records and replace
+  the file atomically. A file with a row over 4 MB, or a charset that is not
+  one-to-one, does not open in EDIT on disk and falls back to VIEW with a note.
 
 ### Fixed-length records (`--lrecl`)
 
@@ -957,8 +1031,10 @@ java -jar mvsedit-clone-1.0.0-B1-SNAPSHOT.jar --charset IBM037 --lrecl 250 data.
   `--charset IBM037` uses `IBM037-B`, with a status message); any other
   single-byte charset opens in **VIEW** with the original charset, because a
   byte cannot be mapped back exactly. `--view` always forces VIEW with the
-  original charset (no `-B` conversion), and a file too large for EDIT opens in
-  VIEW with the original charset too. The width has no artificial upper limit
+  original charset (no `-B` conversion); a file too large for EDIT opens in
+  EDIT on disk when the charset is one-to-one (or its `-B` variant) and the
+  swap has room, otherwise in VIEW with the original charset. The width has no
+  artificial upper limit
   (it is an `int`); it is never recomputed from the content and cannot be
   changed. The status bar shows `FIXED n`, and a double click explains that the
   length comes from the file.
@@ -1063,7 +1139,9 @@ setting).
   still works, as long as the row does not grow further.
 - `SAVE` writes the rows 1:1, without padding, atomically (temporary file in the
   same folder + rename) and checks the size: an interruption leaves the previous
-  file intact, never a half-written file. The buffer is marked saved only after
+  file intact, never a half-written file. While it runs the status bar shows
+  `| Saving name NN%` (updated every 250 ms) for both a memory edit and an EDIT
+  on disk. The buffer is marked saved only after
   a successful write; a failure shows `Save failed: ...` in red and `END` keeps
   warning. `SAVE` with no file (or a cancelled Save As) writes nothing and does
   not clear the modified flag.
