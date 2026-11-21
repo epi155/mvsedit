@@ -5,7 +5,7 @@ Editor clone on **Linux**, **macOS** and **Windows**, either for the current
 user or for all users.
 
 The application jar and its icon are embedded in the installer, so a single
-`install-mvsedit-1.0.0-B1-SNAPSHOT.jar` is enough.
+`install-mvsedit-1.0.0-B1.jar` is enough.
 
 ## Build
 
@@ -15,15 +15,15 @@ From the repository root:
 mvn -pl mvsedit-installer -am package
 ```
 
-Output: `mvsedit-installer/target/install-mvsedit-1.0.0-B1-SNAPSHOT.jar`.
+Output: `mvsedit-installer/target/install-mvsedit-1.0.0-B1.jar`.
 
 ## Run
 
 ```bash
-java -jar install-mvsedit-1.0.0-B1-SNAPSHOT.jar          # GUI when a display is available
-java -jar install-mvsedit-1.0.0-B1-SNAPSHOT.jar --yes    # unattended, default answers
-java -jar install-mvsedit-1.0.0-B1-SNAPSHOT.jar --console  # force the console wizard
-java -jar install-mvsedit-1.0.0-B1-SNAPSHOT.jar --gui      # force the graphical wizard
+java -jar install-mvsedit-1.0.0-B1.jar          # GUI when a display is available
+java -jar install-mvsedit-1.0.0-B1.jar --yes    # unattended, default answers
+java -jar install-mvsedit-1.0.0-B1.jar --console  # force the console wizard
+java -jar install-mvsedit-1.0.0-B1.jar --gui      # force the graphical wizard
 ```
 
 Options:
@@ -86,7 +86,7 @@ application, its startup errors appear in a Windows dialog).
 ## Uninstall
 
 ```bash
-java -jar install-mvsedit-1.0.0-B1-SNAPSHOT.jar --uninstall
+java -jar install-mvsedit-1.0.0-B1.jar --uninstall
 ```
 
 The uninstaller reads `install.properties` from the install directory, removes

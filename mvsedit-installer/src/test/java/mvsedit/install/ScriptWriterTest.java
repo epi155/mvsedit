@@ -11,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class ScriptWriterTest {
   @Test
   void bashRenderContainsShebangAndJar() {
-    Path jar = Path.of("/opt/mvsedit/mvsedit-clone-1.0.0-B1-SNAPSHOT.jar");
+    Path jar = Path.of("/opt/mvsedit/mvsedit-clone-1.0.0-B1.jar");
     String s = ScriptWriter.renderBash(jar);
     assertTrue(s.startsWith("#!/bin/sh"));
     assertTrue(s.contains(jar.toString()));
@@ -20,7 +20,7 @@ class ScriptWriterTest {
 
   @Test
   void batRenderContainsJar() {
-    Path jar = Path.of("C:\\mvsedit\\mvsedit-clone-1.0.0-B1-SNAPSHOT.jar");
+    Path jar = Path.of("C:\\mvsedit\\mvsedit-clone-1.0.0-B1.jar");
     String s = ScriptWriter.renderBat(jar);
     // javaw (no console) detached with start: cmd must not stay open while the
     // editor runs.

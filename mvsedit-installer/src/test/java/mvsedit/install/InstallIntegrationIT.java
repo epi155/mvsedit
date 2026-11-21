@@ -18,7 +18,7 @@ class InstallIntegrationIT {
     try {
       Path installDir = tmp.resolve("install");
       Installer.run(new String[]{"--dir", installDir.toString(), "--yes", "--console"});
-      assertTrue(Files.exists(installDir.resolve("mvsedit-clone-1.0.0-B1-SNAPSHOT.jar")));
+      assertTrue(Files.exists(installDir.resolve("mvsedit-clone-1.0.0-B1.jar")));
       assertTrue(Files.exists(installDir.resolve("ispf-e-128.png")));
       Path script = home.resolve(".local/bin/mvsedit");
       assertTrue(Files.exists(script));

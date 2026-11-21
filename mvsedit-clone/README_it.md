@@ -17,7 +17,7 @@ blocco `HX`. La riga di stato mostra i charset, la modalità insert/overwrite e
 la posizione corrente.*
 
 - Java 11 o successivo, qualunque sistema desktop con display grafico.
-- Avvio con `java -jar mvsedit-clone-1.0.0-B1-SNAPSHOT.jar [file]`, oppure installazione
+- Avvio con `java -jar mvsedit-clone-1.0.0-B1.jar [file]`, oppure installazione
   con l'installer fornito (launcher `mvsedit`, associazioni
   `.cbl`/`.cob`/`.rexx`/`.jcl`/`.bms`/`.txt`
   opzionali).
@@ -26,11 +26,11 @@ la posizione corrente.*
 ## Avvio
 
 ```bash
-java -jar mvsedit-clone-1.0.0-B1-SNAPSHOT.jar                        # buffer nuovo vuoto
-java -jar mvsedit-clone-1.0.0-B1-SNAPSHOT.jar miofile.cbl            # modifica un file
-java -jar mvsedit-clone-1.0.0-B1-SNAPSHOT.jar --view miofile.txt     # forza sola lettura
-java -jar mvsedit-clone-1.0.0-B1-SNAPSHOT.jar dati.dat --charset IBM037 --lrecl 250
-java -jar mvsedit-clone-1.0.0-B1-SNAPSHOT.jar miofile.cbl --model 5  # schermo 132x27
+java -jar mvsedit-clone-1.0.0-B1.jar                        # buffer nuovo vuoto
+java -jar mvsedit-clone-1.0.0-B1.jar miofile.cbl            # modifica un file
+java -jar mvsedit-clone-1.0.0-B1.jar --view miofile.txt     # forza sola lettura
+java -jar mvsedit-clone-1.0.0-B1.jar dati.dat --charset IBM037 --lrecl 250
+java -jar mvsedit-clone-1.0.0-B1.jar miofile.cbl --model 5  # schermo 132x27
 ```
 
 | Opzione | Significato |
@@ -1041,7 +1041,7 @@ file EBCDIC senza interruzioni di riga (o con byte 0x0A/0x0D che non sono fini
 riga) appare comunque come una griglia di record.
 
 ```bash
-java -jar mvsedit-clone-1.0.0-B1-SNAPSHOT.jar --charset IBM037 --lrecl 250 data.dat
+java -jar mvsedit-clone-1.0.0-B1.jar --charset IBM037 --lrecl 250 data.dat
 ```
 
 - `--charset` accetta **qualunque charset JVM single-byte** (la stessa regola del

@@ -4,4 +4,4 @@ set -e
 cd "$(dirname "$0")/.."
 mvn -q -pl mvsedit-clone -am package
 mvn -q -pl mvsedit-installer -am package
-echo "Built: mvsedit-installer/target/install-mvsedit-1.0.0-B1-SNAPSHOT.jar"
+echo "Built: mvsedit-installer/target/install-mvsedit-1.0.0-B1.jar"

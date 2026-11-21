@@ -109,9 +109,9 @@ together under the same tag.
   The primary-command help now also marks the commands that are clone
   extensions or differ from ISPF: `TREE`/`JTREE`, `LRECL`, `MODEL`,
   `HEX RW|RO` and the clone meaning of `NULLS ON|OFF`.
-- Project version raised to `1.0.0-B1-SNAPSHOT`: the editor jar is now
-  `mvsedit-clone-1.0.0-B1-SNAPSHOT.jar` and the installer
-  `install-mvsedit-1.0.0-B1-SNAPSHOT.jar`, with the embedded payload and the
+- Project version raised to `1.0.0-B1`: the editor jar is now
+  `mvsedit-clone-1.0.0-B1.jar` and the installer
+  `install-mvsedit-1.0.0-B1.jar`, with the embedded payload and the
   installed launcher paths updated accordingly.
 - The `PROFILE` status-bar report no longer shows `NUM ON|OFF` (the `NUM`
   commands are accepted for compatibility but have no effect) and now reports

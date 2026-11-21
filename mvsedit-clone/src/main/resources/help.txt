@@ -5,7 +5,7 @@ This is a condensed summary of the user manual. The complete manual is in the
 README of the editor module.
 
 START
-  java -jar mvsedit-clone-1.0.0-B1-SNAPSHOT.jar [file] [options]
+  java -jar mvsedit-clone-1.0.0-B1.jar [file] [options]
   Options: --view (read-only), --edit-large (edit a file too large for
   memory from disk, no prompt), --charset NAME (single-byte charset for the
   file), --lrecl N (fixed-length records of N bytes; EDIT when the charset is

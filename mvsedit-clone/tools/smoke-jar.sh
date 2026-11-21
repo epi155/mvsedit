@@ -11,7 +11,7 @@
 
 set -u
 
-JAR="${1:-target/mvsedit-clone-1.0.0-B1-SNAPSHOT.jar}"
+JAR="${1:-target/mvsedit-clone-1.0.0-B1.jar}"
 WAIT="${SMOKE_WAIT:-6}"
 MIN_THREADS="${SMOKE_MIN_THREADS:-8}"
 

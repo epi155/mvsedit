@@ -117,7 +117,7 @@ public class Installer {
 
   public static void performInstall(Os os, InstallLayout layout, Cli cli, java.util.function.Consumer<String> log) throws Exception {
     Files.createDirectories(layout.installDir);
-    PayloadExtractor.extract("/payload/mvsedit-clone-1.0.0-B1-SNAPSHOT.jar", layout.appJarPath);
+    PayloadExtractor.extract("/payload/mvsedit-clone-1.0.0-B1.jar", layout.appJarPath);
     PayloadExtractor.extract("/payload/ispf-e-128.png", layout.iconPngPath);
     if (os.isWindows()) {
       IcoWriter.write(layout.iconPngPath, layout.iconIcoPath);

@@ -33,7 +33,7 @@ public final class InstallLayout {
     this.system = system;
     this.installDir = installDir;
     this.binDir = binDir;
-    this.appJarPath = installDir.resolve("mvsedit-clone-1.0.0-B1-SNAPSHOT.jar");
+    this.appJarPath = installDir.resolve("mvsedit-clone-1.0.0-B1.jar");
     this.iconPngPath = installDir.resolve("ispf-e-128.png");
     this.iconIcoPath = installDir.resolve("ispf-e-128.ico");
     this.scriptPath = binDir.resolve(os.isWindows() ? "mvsedit.bat" : "mvsedit");
