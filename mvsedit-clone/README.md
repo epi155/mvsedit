@@ -16,7 +16,7 @@ block. The status line shows the charsets, the insert/overwrite mode and the
 current position.*
 
 - Java 11 or newer, any desktop OS with a graphical display.
-- Run `java -jar mvsedit-clone-1.0.0-B1.jar [file]`, or install it with the
+- Run `java -jar mvsedit-clone-1.0.0-B2-SNAPSHOT.jar [file]`, or install it with the
   supplied installer (`mvsedit` launcher, optional `.cbl`/`.cob`/`.rexx`/`.jcl`/`.bms`/`.txt`
   associations).
 - Build instructions are in the project root `README.md`.
@@ -24,11 +24,11 @@ current position.*
 ## Starting
 
 ```bash
-java -jar mvsedit-clone-1.0.0-B1.jar                        # empty new buffer
-java -jar mvsedit-clone-1.0.0-B1.jar myfile.cbl             # edit a file
-java -jar mvsedit-clone-1.0.0-B1.jar --view myfile.txt      # force read-only
-java -jar mvsedit-clone-1.0.0-B1.jar data.dat --charset IBM037 --lrecl 250
-java -jar mvsedit-clone-1.0.0-B1.jar myfile.cbl --model 5   # 132x27 screen
+java -jar mvsedit-clone-1.0.0-B2-SNAPSHOT.jar                        # empty new buffer
+java -jar mvsedit-clone-1.0.0-B2-SNAPSHOT.jar myfile.cbl             # edit a file
+java -jar mvsedit-clone-1.0.0-B2-SNAPSHOT.jar --view myfile.txt      # force read-only
+java -jar mvsedit-clone-1.0.0-B2-SNAPSHOT.jar data.dat --charset IBM037 --lrecl 250
+java -jar mvsedit-clone-1.0.0-B2-SNAPSHOT.jar myfile.cbl --model 5   # 132x27 screen
 ```
 
 | Option | Meaning |
@@ -999,7 +999,7 @@ text lines: the split is a byte step, so an EBCDIC file without line breaks (or
 with 0x0A/0x0D bytes that are not line ends) still shows as a grid of records.
 
 ```bash
-java -jar mvsedit-clone-1.0.0-B1.jar --charset IBM037 --lrecl 250 data.dat
+java -jar mvsedit-clone-1.0.0-B2-SNAPSHOT.jar --charset IBM037 --lrecl 250 data.dat
 ```
 
 - `--charset` accepts **any single-byte JVM charset** (the same rule as the

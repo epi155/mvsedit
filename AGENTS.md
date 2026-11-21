@@ -12,8 +12,8 @@ for tests.
 | Path | Module | Output |
 |---|---|---|
 | `pom.xml` | parent (`packaging: pom`) | — |
-| `mvsedit-clone/` | the editor application | `target/mvsedit-clone-1.0.0-B1.jar` |
-| `mvsedit-installer/` | Linux/Windows installer | `target/install-mvsedit-1.0.0-B1.jar` |
+| `mvsedit-clone/` | the editor application | `target/mvsedit-clone-1.0.0-B2-SNAPSHOT.jar` |
+| `mvsedit-installer/` | Linux/Windows installer | `target/install-mvsedit-1.0.0-B2-SNAPSHOT.jar` |
 
 Package root `mvsedit`; entry points `mvsedit.App` (editor) and
 `mvsedit.install.Installer` (installer).
@@ -43,10 +43,10 @@ Run from the repository root unless stated otherwise.
   really comes up (process alive + EDT started + manifest/resources in place).
   The JUnit suite is headless and does **not** cover the Swing wiring, so this
   is the only guard against a broken package. It needs a display.
-- `java -jar mvsedit-clone/target/mvsedit-clone-1.0.0-B1.jar [file] [--view]
+- `java -jar mvsedit-clone/target/mvsedit-clone-1.0.0-B2-SNAPSHOT.jar [file] [--view]
   [--edit-large] [--at x y] [--charset NAME] [--lrecl N] [--model N|CxR]` — runs
   the GUI (`--edit-large`: EDIT on disk without the three-way prompt).
-- `java -jar mvsedit-installer/target/install-mvsedit-1.0.0-B1.jar [options]` —
+- `java -jar mvsedit-installer/target/install-mvsedit-1.0.0-B2-SNAPSHOT.jar [options]` —
   installer (`--gui`, `--console`, `--uninstall`, `--yes`, `--dir PATH`,
   `--system`, `--assoc-txt`, `--no-associations`, `--no-path`).
 

@@ -10,8 +10,8 @@ The project is a Maven multi-module build:
 
 | Module | What it is |
 |---|---|
-| [`mvsedit-clone/`](mvsedit-clone/) | the editor application (`mvsedit-clone-1.0.0-B1.jar`, Java 11+, no runtime dependencies) |
-| [`mvsedit-installer/`](mvsedit-installer/) | a generalised installer for Linux, macOS and Windows (`install-mvsedit-1.0.0-B1.jar`) |
+| [`mvsedit-clone/`](mvsedit-clone/) | the editor application (`mvsedit-clone-1.0.0-B2-SNAPSHOT.jar`, Java 11+, no runtime dependencies) |
+| [`mvsedit-installer/`](mvsedit-installer/) | a generalised installer for Linux, macOS and Windows (`install-mvsedit-1.0.0-B2-SNAPSHOT.jar`) |
 
 ## Requirements
 
@@ -22,7 +22,7 @@ The project is a Maven multi-module build:
 
 ```bash
 mvn package
-java -jar mvsedit-clone/target/mvsedit-clone-1.0.0-B1.jar some-file.cbl
+java -jar mvsedit-clone/target/mvsedit-clone-1.0.0-B2-SNAPSHOT.jar some-file.cbl
 ```
 
 With no file argument the editor opens an empty new buffer (`noname.txt`);
@@ -43,7 +43,7 @@ Optional command-line switches:
 
 ```bash
 mvn -pl mvsedit-installer -am package
-java -jar mvsedit-installer/target/install-mvsedit-1.0.0-B1.jar
+java -jar mvsedit-installer/target/install-mvsedit-1.0.0-B2-SNAPSHOT.jar
 ```
 
 The installer works for the current user on Linux, macOS and Windows, creates an
@@ -63,7 +63,7 @@ the editor. See [`mvsedit-installer/README.md`](mvsedit-installer/README.md).
 
 ## Status
 
-Version `1.0.0-B1`. The editor implements the ISPF/PDF Editor panel as
+Version `1.0.0-B2-SNAPSHOT`. The editor implements the ISPF/PDF Editor panel as
 described by IBM documentation, with the deliberate differences listed in the
 user manual (for example the hexadecimal rows start read-only and are unlocked
 with `HEX RW`).

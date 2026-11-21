@@ -4,7 +4,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>mvsedit</groupId>
   <artifactId>mvsedit-parent</artifactId>
-  <version>1.0.0-B1</version>
+  <version>1.0.0-B2-SNAPSHOT</version>
   <packaging>pom</packaging>
   <name>MVSEDIT parent</name>
   <description>ISPF/PDF Editor - clone</description>
