@@ -3,12 +3,8 @@ package mvsedit.model;
 import mvsedit.highlight.Language;
 import mvsedit.io.disk.DiskEditSession;
 import mvsedit.io.view.ViewSession;
-import java.util.AbstractList;
-import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Deque;
-import java.util.List;
+
+import java.util.*;
 
 /** In-memory data buffer: owns lines, viewport, cursor, dirty flag, undo. */
 public class Buffer {
@@ -42,6 +38,21 @@ public class Buffer {
   private String datasetName = "UNNAMED";
   private boolean dirty = false;
   private Runnable onBecameDirty; // fired once on each clean -> dirty transition
+  /**
+   * Timeline dell'undo per il flag "modificato": ogni frame chiuso produce uno
+   * stato con un id monotono ({@link UndoFrame#state}); 0 e' la versione di
+   * partenza. {@link #cleanState} e' lo stato salvato su disco, {@code floorState}
+   * il piu' vecchio stato ancora raggiungibile quando i frame piu' vecchi sono
+   * stati scartati (limite di livelli o di memoria). Il file e' modificato solo
+   * se lo stato corrente non e' quello pulito <b>o</b> quello pulito non e' piu'
+   * raggiungibile.
+   */
+  private long stateSeq;
+  private long currentState;
+  private long cleanState;
+  private long floorState;
+  /** Modifica avvenuta fuori da uno step: nessun undo puo' annullarla. */
+  private boolean stateLost;
   private Language languageOverride = Language.AUTO; // menu forcing; AUTO = detect
   /** Charset actually used to read this file (shown in the status bar; may differ
    *  from Settings > Charset File when the file was not valid in that charset). */
@@ -314,14 +325,49 @@ public class Buffer {
   public String getReadCharset() { return readCharset; }
   public void setReadCharset(String c) { this.readCharset = c == null ? "UTF-8" : c; }
   public boolean isDirty() { return dirty; }
-  public void setDirty(boolean d) { if (d) markDirty(); else dirty = false; }
+  /**
+   * Save path: {@code setDirty(false)} chiude lo step aperto e registra lo
+   * stato corrente come versione pulita, cosi' un undo fino a quel punto
+   * riporta il tab a "non modificato" e un redo lo rimarca.
+   */
+  public void setDirty(boolean d) {
+    if (d) { markDirty(); return; }
+    closeFrame();
+    cleanState = currentState;
+    stateLost = false; // il contenuto scritto e' ora lo stato pulito
+    dirty = false;
+  }
   /** Notify on the first edit only (clean -> dirty); a save re-arms it. */
   public void setOnBecameDirty(Runnable r) { this.onBecameDirty = r; }
+
+  /** Una modifica fuori da uno step (nessuno snapshot aperto) non e'
+   *  annullabile: lo stato pulito non e' piu' raggiungibile, cosi' il file
+   *  resta modificato anche dopo un undo completo. */
   private void markDirty() {
     if (view != null) return; // sola lettura
-    if (dirty) return;
-    dirty = true;
-    if (onBecameDirty != null) onBecameDirty.run();
+    if (frame == null) stateLost = true;
+    refreshDirty();
+  }
+
+  /** Ricalcola "modificato" dalla timeline dell'undo, notificando solo al
+   *  passaggio pulito -> modificato. */
+  private void refreshDirty() {
+    boolean d = stateLost
+        || currentState != cleanState
+        || (frame != null && !frame.isEmpty())
+        || !stateReachable(cleanState);
+    if (d == dirty) return;
+    dirty = d;
+    if (d && onBecameDirty != null) onBecameDirty.run();
+  }
+
+  /** True quando lo stato pulito e' ancora nell'undo/redo o e' il piu' vecchio
+   *  stato raggiungibile (i frame piu' vecchi sono stati scartati). */
+  private boolean stateReachable(long id) {
+    if (id == floorState) return true;
+    for (UndoFrame f : undo) if (f.state == id) return true;
+    for (UndoFrame f : redo) if (f.state == id) return true;
+    return false;
   }
   public Language getLanguageOverride() { return languageOverride; }
   public void setLanguageOverride(Language l) { this.languageOverride = l == null ? Language.AUTO : l; }
@@ -347,6 +393,22 @@ public class Buffer {
     if (view != null) return view.size();
     if (disk != null) return disk.size();
     return lines.size();
+  }
+
+  /**
+   * Stima della memoria heap occupata da questo buffer, usata dal controller
+   * per togliere dai budget dei tab successivi (vedi
+   * {@link mvsedit.io.view.OpenPolicy}). Non e' un conteggio esatto: testo
+   * UTF-16 (2 byte per char), un overhead per riga, la cronologia undo e, per
+   * VIEW / EDIT su disco, i budget delle sessioni. Headless e O(righe) solo
+   * per i buffer in memoria; VIEW e disco rispondono con i loro contatori.
+   */
+  public long memoryBytes() {
+    if (view != null) return view.memoryBytes();
+    if (disk != null) return disk.memoryBytes();
+    long n = 64L * lines.size() + undoBytes();
+    for (Line l : lines) n += 2L * l.getText().length();
+    return n;
   }
 
   /** La {@code Line} in memoria; in VIEW non esiste e il chiamante sbaglia. */
@@ -657,6 +719,8 @@ public class Buffer {
   private static final class UndoFrame {
     final List<Op> ops = new ArrayList<>();
     long bytes;
+    /** Id dello stato che il contenuto raggiunge applicando questo frame. */
+    long state;
     boolean isEmpty() { return ops.isEmpty(); }
   }
 
@@ -708,16 +772,26 @@ public class Buffer {
     UndoFrame f = frame;
     frame = null;
     if (f == null || f.isEmpty()) return;
+    f.state = ++stateSeq;
     undo.push(f);
+    currentState = f.state;
     trimUndo();
   }
 
   private void trimUndo() {
-    while (undo.size() > MAX_UNDO_FRAMES) undo.removeLast();
+    while (undo.size() > MAX_UNDO_FRAMES) dropOldest();
     long bytes = 0;
     for (UndoFrame f : undo) bytes += f.bytes;
     // Keep at least the most recent step even when it alone is over budget.
-    while (bytes > undoBudget && undo.size() > 1) bytes -= undo.removeLast().bytes;
+    while (bytes > undoBudget && undo.size() > 1) bytes -= dropOldest().bytes;
+  }
+
+  /** Scarta lo step piu' vecchio: il suo stato diventa il piu' vecchio
+   *  raggiungibile, cosi' un undo completo non torna piu' all'originale. */
+  private UndoFrame dropOldest() {
+    UndoFrame f = undo.removeLast();
+    floorState = f.state;
+    return f;
   }
 
   private void applyFrame(UndoFrame f, boolean forward) {
@@ -787,8 +861,9 @@ public class Buffer {
     applyFrame(f, false);
     redo.push(f);
     if (redo.size() > MAX_UNDO_FRAMES) redo.removeLast();
+    currentState = undo.isEmpty() ? floorState : undo.peek().state;
     invalidatePending(); // le righe pendenti sono tornate con la lista
-    markDirty();
+    refreshDirty();
     clamp();
     return true;
   }
@@ -800,15 +875,26 @@ public class Buffer {
     UndoFrame f = redo.pop();
     applyFrame(f, true);
     undo.push(f);
+    currentState = f.state;
     trimUndo();
     invalidatePending();
-    markDirty();
+    refreshDirty();
     clamp();
     return true;
   }
 
   /** Drop undo/redo history (e.g. after opening another file in place). */
-  public void clearUndo() { undo.clear(); redo.clear(); frame = null; }
+  public void clearUndo() {
+    undo.clear();
+    redo.clear();
+    frame = null;
+    stateSeq = 0;
+    currentState = 0;
+    cleanState = 0;
+    // un buffer gia' modificato non ha piu' uno stato pulito raggiungibile
+    stateLost = dirty;
+    floorState = 0;
+  }
 
   /** Estimated bytes held by the undo history (tests and diagnostics). */
   public long undoBytes() {

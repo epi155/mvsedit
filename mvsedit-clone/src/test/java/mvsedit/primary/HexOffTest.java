@@ -4,9 +4,11 @@ import mvsedit.model.Buffer;
 import mvsedit.model.HexEdit;
 import mvsedit.model.HexMode;
 import mvsedit.model.Line;
+import org.junit.jupiter.api.Test;
+
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**

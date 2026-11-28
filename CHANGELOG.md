@@ -10,6 +10,202 @@ together under the same tag.
 
 ### Added
 
+- Windows: the installer now creates the **ISPF Edit** entry in the Start menu
+  (a `.lnk` with the application icon, targeting `javaw -jar`, in the per-user
+  or machine Programs folder) and registers the editor in *Open with* for text
+  files that are not associated by default (`.xml`, `.csv`, `.json`, `.yaml`,
+  `.properties`, `.log`, `.sql`, `.java`, `.c`, `.h`, `.cpp`, `.sh`, `.py`,
+  `.js`, `.css`, `.html`, ...) without changing the default handler. The
+  application is also registered in *Settings > Default apps*
+  (`RegisteredApplications` + `Capabilities`) with a friendly name and icon.
+  `--no-shortcuts` (and a GUI checkbox) skips the Start menu entry. The icon in
+  *Open with* is best effort: Windows 11 takes it from the executable's PE
+  resources, and the launcher is a `.bat`, which has none; the name and the
+  registered entry are reliable, the icon is not guaranteed.
+- `File > Open Special...` opens a file chooser with a full-width row carrying
+  `Fixed`, `LRECL`, `View` and `Charset`. `View` forces read-only. Without
+  `Fixed` the charset list is the `Charset File` list, the chosen charset is
+  used to read and write that tab, and a single-byte non-one-to-one choice gets
+  a status-bar warning (multibyte text charsets such as UTF-8 do not). With
+  `Fixed` the file is read as records of `LRECL` bytes (default 80) and the
+  list keeps only single-byte one-to-one charsets from `Charset File` +
+  `Charset Hex`, replacing an EBCDIC base with its `-B` variant; reading and
+  writing use the same charset. A chosen charset missing from the saved lists
+  becomes a selected temporary entry valid for that tab, never saved. The
+  standard large-file protections (swap/EDIT on disk/VIEW) still apply.
+- `Delete`/`Backspace` on an active selection remove the selected text for
+  real: in `Block` mode the rest of each row shifts left (rows may get
+  shorter; no row is deleted), in `Text` mode the last row's tail joins the
+  first row and the middle rows disappear, in either direction. A `Block`
+  selection never joins rows. On fixed records a `Text` merge that would
+  exceed LRECL is refused. `Ctrl+X` keeps the ISPF cut (copy and blank the
+  cells, never move text). With no selection both keys still erase one
+  character, and the operation is a single undo step.
+- `Settings > Selection` chooses the selection model: `Block` (default, the
+  same columns on every row, mainframe-style) or `Text` (the standard
+  text-editor stream, from the anchor to the caret with partial first and last
+  rows, in either direction). The choice is remembered across sessions and
+  applies to `Shift+arrows` and mouse dragging. Switching the mode converts an
+  active selection to the new kind, keeping the same anchor and endpoints (the
+  next `Shift+arrow` therefore continues in the new model). `Ctrl+C`/`Ctrl+X`
+  work the same in both models; cut still blanks the cells and never deletes
+  rows.
+- `Ctrl+A` / `Edit > Select All` selects the whole file, columns beyond the
+  terminal width included, and `Ctrl+C`/`Ctrl+X` use it as usual. Trailing
+  spaces are not selected (the copied rows stop at the last written character);
+  with fixed records (`--lrecl`) the rectangle covers the whole LRECL, padding
+  included. A selection over 8 MiB is refused with `Selection too large`.
+- The mouse wheel scrolls the text by three data rows per notch (vertical only,
+  three rows is fixed and independent of the `Scroll ===>` field, which keeps
+  driving `F7`/`F8`/`F10`/`F11`). The cursor stays on its screen cell, hidden
+  rows are skipped, and the wheel is ignored while the keyboard is locked, like
+  any other input.
+- `CUT` and `PASTE` now follow the z/OS ISPF operands. `CUT` accepts a range
+  (`.ZFIRST .ZLAST`, two labels or two line numbers), `X`/`NX` to keep only the
+  excluded or not-excluded rows, `APPEND`/`REPLACE` and, with no marks and no
+  range, the whole file (excluded rows included). `M`/`MM` remove only the rows
+  actually copied. `PASTE` accepts `AFTER`/`BEFORE label` (the token after the
+  keyword is always the label), pastes into an empty file without a label, and
+  `DELETE` removes the clipboard after a successful paste. `KEEP` is the
+  default. On fixed records (`--lrecl`) inserted rows are truncated to LRECL by
+  code point and the message reports `K truncated`; an overlay that would
+  exceed the record is still refused.
+- Named internal clipboards are now session data: up to 50 names plus
+  `DEFAULT`, 8 MiB each, shared across windows. A per-instance file lock
+  proves liveness; a clipboard is removed when no live window can read it
+  (checked at start-up and at exit) and `PASTE ... DELETE` removes one on
+  request. A window started after the clip was written is not a recipient and
+  `PASTE` refuses it until a window that can read it re-saves it with
+  `CUT name APPEND` (or `REPLACE`). `~/.mvsedit/clip` and `~/.mvsedit/inst`
+  are `0700`, the clip files `0600`.
+- COBOL highlighting now treats `END-CALL` as a reserved word, like the other
+  scope terminators.
+- The installer removes the jar of a previous version when installing into the
+  same directory: `~/.local/share/mvsedit` (and the per-OS equivalents) no
+  longer accumulates `mvsedit-clone-*.jar` files while the launcher points to
+  the newest one. Only the editor jars are deleted; other files in the
+  installation directory are left alone, and an old jar still in use on Windows
+  only produces a warning.
+
+### Fixed
+
+- Closing a background tab no longer changes the active tab: with `A`, `B`, `C`
+  open and `C` active, closing `A` keeps `C` active (the save dialog still
+  works on the tab being closed, then the previous tab is restored). The
+  `CardLayout` keys are now monotonic, so a tab opened after a closure no
+  longer overwrites the card of a tab still open (two tabs showed the same
+  content).
+- `PASTE` now honours `A` on `Top of Data` and `B` on `Bottom of Data` as paste
+  targets instead of complaining `PASTE: mark A/B/O/OO lines or specify
+  AFTER/BEFORE label`. The marker targets are folded after the pending block is
+  closed, so the boundary index is correct, and the marker edit is kept when
+  the paste fails.
+- A rectangular selection is no longer stretched to the cursor while scrolling:
+  the block is anchored to the file cells, so `F7`/`F8`, `PgUp`/`PgDn`, the
+  mouse wheel and `UP`/`DOWN` leave it exactly as it was (it moves with the
+  text and may leave the window; `Ctrl+C`/`Ctrl+X` still use it). After a
+  scroll the next `Shift+arrow` starts a new selection instead of extending the
+  old one from a far-away anchor.
+- **Undoing back to the original content clears the modified flag**: the tab
+  name goes black again (and `END`/`CANCEL` no longer ask to save) when the undo
+  history reaches the state that was loaded or last saved. Redoing past it
+  marks the file modified again. If the original state has already fallen out
+  of the undo history (a step limit or the memory budget), the file stays
+  modified even after undoing everything, because it really is not the
+  original any more. Saving closes the current undo step instead of discarding
+  the history, so undo/redo keep working across a save.
+- Saving an EDIT-on-disk file with fixed records (`--lrecl`) now clears the
+  modified flag like the other save paths.
+- Changing the terminal model (`Settings > Screen`, `MODEL`) now resizes **all**
+  the open tabs: before, only the active panel adopted the new geometry, so
+  switching back to a tab opened earlier showed the old number of rows.
+
+### Changed
+
+- COBOL highlighting now covers the missing figurative constants `ZERO`,
+  `HIGH-VALUE`, `HIGH-VALUES`, `QUOTE`, `QUOTES` and `NULLS`. The reserved-word
+  list has moved out of `CobolHighlighter` into the bundled resource
+  `cobol-keywords.txt` (one word per line, comments allowed), so it can be
+  maintained without touching Java; the end user always gets the list shipped
+  with the jar. The list was deduplicated (it had `DISPLAY` and
+  `WORKING-STORAGE` twice), and a missing/corrupt resource now only disables
+  keyword colouring with a warning instead of failing the editor.
+- `--charset` now follows the same text/fixed split as `File > Open Special...`.
+  Without `--lrecl` it takes any `Charset File` charset (UTF-8 and the multibyte
+  text charsets included, EBCDIC refused) and sets the tab's read **and** write
+  charset without touching `Charset Hex`, which stays on the stored preference.
+  With `--lrecl` it still takes a single-byte charset, and the effective one
+  (an EBCDIC group-A base normalized to its `-B` variant) is used for reading,
+  writing and `Charset Hex`. A charset missing from the saved lists becomes a
+  selected temporary entry, never persisted. A fixed single-byte charset that is
+  not one-to-one now opens in VIEW with a notice; `--view` keeps the
+  byte-faithful charset, so an EBCDIC group-A base still uses `-B` in VIEW, and a
+  file too large for EDIT falls back to VIEW with the same charset. This removes
+  the old divergence where `--charset` was single-byte even for text.
+- Switching `Settings > Selection` with a selection in progress now converts
+  that selection to the chosen model: `Block` → `Text` turns the rectangle into
+  a stream, `Text` → `Block` turns the stream into a rectangle, keeping the
+  same anchor, caret and direction, so the next `Shift+arrow` extends it in the
+  new model. Selecting the mode already in use leaves the selection alone.
+- Clipboard bodies are now encrypted at rest. Each window generates an
+  ephemeral EC P-256 key pair at start-up (the private key never touches the
+  disk) and publishes only its public key; a clipboard body is AES-128-GCM with
+  a random per-save key, wrapped for every live window with ECDH-ES. The header
+  (creator, host, recipients) is authenticated as additional data, so editing
+  it makes the clipboard unreadable instead of silently accepted. A window that
+  was not open at the time of the `CUT` cannot read the clipboard. Clips in the
+  old plain-text format (`ISRCLIP` v1/v2) are removed at the first start.
+- Clipboard names are now `[A-Z0-9_]{1,32}` and cannot be Windows device names
+  (`CON`, `NUL`, `COM1`, ...); a name with dots or dashes is invalid.
+  `CUT DISPLAY` answers that it is not supported; `ASCII`, `EBCDIC`, `UTF8`,
+  `EDITSET` and `ASIS` are accepted and ignored. A failed `CUT`/`PASTE` now
+  keeps the typed marks so they can be corrected instead of clearing them.
+- The `TREE`/`JTREE` window no longer uses a fixed 900x600 size and the
+  default font: it follows the editor font family at the menu size (never below
+  10 px) and is only as wide as the deepest line of the tree (a COBOL label
+  plus its nesting), clamped so a very deep tree still opens at a usable
+  width. `JTREE` keeps the 600 px height and scrolls.
+- The hexadecimal rows now stop at LRECL: when the record is narrower than the
+  window, the cells to the right of the record show no nibbles, like the formal
+  padding of `NULLS ON`. The bytes inside the record are unchanged (a short
+  fixed record still pads to LRECL with the space byte in VIEW and `0x00` in
+  EDIT), and `HEX DATA` leaves two blanks per cell past the record.
+- Project version raised to `1.0.0-B2-SNAPSHOT`: the editor jar is now
+  `mvsedit-clone-1.0.0-B2-SNAPSHOT.jar` and the installer
+  `install-mvsedit-1.0.0-B2-SNAPSHOT.jar`, with the embedded payload and the
+  installed launcher paths updated accordingly.
+- The in-memory EDIT threshold is now shared by the open tabs: a new file can
+  still use only the free part of the 55% heap budget, after the memory already
+  taken by the other tabs (in-memory text and undo, VIEW caches, EDIT-on-disk
+  text). Two large files no longer both pass the old per-file check, and the
+  VIEW row caches are divided among the tabs instead of being 64 MiB each. The
+  disk-edit prompt now says `Not enough memory` instead of `Very large file`,
+  because the file itself may be small.
+- The active tab is now clearly distinguished by its background: light blue
+  `#C8DDF2` for the active tab, light grey `#EEEEEE` for the inactive ones.
+- The old **title row is now a tab bar** outside the counted 3270 area: it
+  shows one tab per open file, with the name in black (red when the file has
+  unsaved changes) and keeps the `Columns` indicator on the right. The tab bar
+  does not belong to the terminal, so an `80x24` screen now has 21 data rows
+  instead of 20, and the `EDIT`/`VIEW` tag is gone (the prefix line-number
+  colour, green or blue, still tells the mode). `File > New Tab` (`Ctrl+T`) or
+  the `+` cell opens an empty tab; `F9`/`Shift+F9` cycle through the tabs,
+  `Open...` and a dropped file go to a new tab, and `F3`/`Ctrl+W` close the
+  active one (the last tab closes the application).
+- The window title now shows the active tab: `AWIXMP.cbl — ISPF/PDF Editor`
+  (Unicode em dash U+2014), or `noname — ISPF/PDF Editor` for an empty tab. It
+  follows tab switches and Save As; a long file name is not truncated in the
+  title, unlike the 20-character tab label.
+- The tab status icon on the left is gone: a modified file is shown by its
+  **name turning red** (`#C00000`, black when saved). The close button uses the
+  `em-close` icon on the right and the `+` cell uses `em-new`. The Help pages
+  (`F1` keys, `help.txt`, the module README) now describe the new tab keys, the
+  close icon and the red name instead of the old `*` marker.
+
+## [1.0.0-B1] - 2026-11-21
+
+### Added
+
 - **Editing of very large files on disk.** When a file does not fit in memory
   but the disk has room, the open prompt (`Warning - Very large file`) offers
   `View` (selected by default) and `Edit`. `Edit` opens the file in EDIT on
@@ -58,76 +254,6 @@ together under the same tag.
   with the file name and the percentage of rows written, updated every 250 ms
   (`| Saving data.txt 42%`). Works for both in-memory and on-disk editing; the
   final `Saved ...` message is unchanged.
-
-### Changed
-
-- The **`Warning - Very large file`** prompt is centred on the screen the
-  application saved, instead of always on the primary screen, when the file is
-  opened from the command line and no window exists yet. Opened from a running
-  window the prompt stays centred on that window.
-- **Undo no longer copies the whole file at every step.** It now records only
-  the operations that changed (the old text of the edited rows, the removed or
-  inserted rows), so memory no longer grows by up to 50 times the file and
-  large files can be edited in memory as long as the file itself fits. The
-  history keeps the same 50 levels and a 64 MiB budget on the saved pre-images
-  (the oldest levels are dropped first); typing on one line still forms one
-  level, and undoing a deleted line brings back its labels and row flags.
-  Behaviour and messages are unchanged; the same delta log backs the new
-  on-disk editing of very large files.
-- On Windows the launcher now starts the editor with **`javaw`**, detached
-  (`start "" javaw -jar … %*`): a `.bat` is always run by `cmd.exe`, so the old
-  `java -jar` kept a console window open for the whole session (closing it
-  closed the editor). cmd now exits immediately and no console stays behind.
-  `File > Open in New Window` uses `javaw.exe` on Windows too, so each spawned
-  window no longer opens a console either. Java startup errors that would have
-  gone to the console are shown by Windows in the usual dialog.
-- The terminal title row now starts with the **`EDIT`/`VIEW` tag** instead of
-  the hostname: `EDIT  filename` for a writable file, `VIEW  filename` for a
-  read-only one, two blanks between the tag and the name. The `VIEW` tag that
-  used to follow the dataset name is gone, so the mode is always in the same
-  place and the name keeps the whole width up to the `Columns` indicator.
-- Custom terminal sizes now go up to **255 columns x 64 rows** (before
-  160x48), so a `CxR` screen can hold up to 247 data columns and 60 data rows.
-  This is a frame size only: nothing is sized by the geometry and a VIEW still
-  reads just the visible rows, so memory and huge-file reading are unchanged.
-  The non-resizable window is packed to that size, so a very large geometry can
-  exceed the display; lower the terminal font in that case.
-- The three Help popups (`F1`/`HELP`, `Help > Line commands`, `Help > Primary
-  commands`) are now **localized** like the other dialogs: English base and
-  Italian translation from the `mvsedit` bundle (`help.*` keys), following the
-  JVM locale. The command names and mnemonics inside the text stay in English.
-- `F3`/`END` (and the window `X`) on a modified file now asks whether to save
-  before exiting, with **Yes** as the default button: *Yes* saves (`Save As` for
-  an unnamed buffer) and exits, *No* exits discarding the changes, `Esc` or a
-  closed popup stays in the editor. A clean file still closes silently. Before
-  this, `F3` on a modified file only put `Unsaved changes - SAVE or CANCEL` in
-  the status bar and did nothing.
-- The `F1` keyboard help now lists **keys only**: the line-command and
-  primary-command notes that were repeated there (prefix `HX`/`HXX`, `HEX
-  RW/RO`, `TREE`, the `CHANGE`/`F5`/`F6` chain) have moved to the `Help > Line
-  commands` and `Help > Primary commands` entries, which already document them.
-  The primary-command help now also marks the commands that are clone
-  extensions or differ from ISPF: `TREE`/`JTREE`, `LRECL`, `MODEL`,
-  `HEX RW|RO` and the clone meaning of `NULLS ON|OFF`.
-- Project version raised to `1.0.0-B2-SNAPSHOT`: the editor jar is now
-  `mvsedit-clone-1.0.0-B2-SNAPSHOT.jar` and the installer
-  `install-mvsedit-1.0.0-B2-SNAPSHOT.jar`, with the embedded payload and the
-  installed launcher paths updated accordingly.
-- The `PROFILE` status-bar report no longer shows `NUM ON|OFF` (the `NUM`
-  commands are accepted for compatibility but have no effect) and now reports
-  the hexadecimal mode as `HEX <display>/<edit>`, for example `HEX OFF/RO`,
-  `HEX ON/RW` or `HEX DATA/RO`.
-- `SORT` now compares with the **Charset Hex** instead of `String.compareTo`,
-  always and even with `HEX OFF`: `ISO-8859-1` orders `0` before `A`, while
-  `IBM037` orders `A` before `0`. The keys are precomputed once per row (no
-  encoding inside the comparator) and a character the charset cannot represent
-  sorts after every representable byte.
-- Only one pending block is kept at a time: a new `I`, `I[n]`, `TS` or `TE`
-  closes whatever block was still open (a bare `I`, an `I[n]`/`TS` batch or a
-  `TE` area). Never-typed rows disappear, rows with text (a typed space
-  included) become normal rows, and the new block then starts.
-
-### Added
 
 - A long `FIND`/`FIND ALL`/`CHANGE`/`CHANGE ALL`/`EXCLUDE ALL` can now be
   stopped with `Esc` at the next 1000-row check, without killing the window:
@@ -248,6 +374,72 @@ together under the same tag.
 
 ### Changed
 
+- The **`Warning - Very large file`** prompt is centred on the screen the
+  application saved, instead of always on the primary screen, when the file is
+  opened from the command line and no window exists yet. Opened from a running
+  window the prompt stays centred on that window.
+- **Undo no longer copies the whole file at every step.** It now records only
+  the operations that changed (the old text of the edited rows, the removed or
+  inserted rows), so memory no longer grows by up to 50 times the file and
+  large files can be edited in memory as long as the file itself fits. The
+  history keeps the same 50 levels and a 64 MiB budget on the saved pre-images
+  (the oldest levels are dropped first); typing on one line still forms one
+  level, and undoing a deleted line brings back its labels and row flags.
+  Behaviour and messages are unchanged; the same delta log backs the new
+  on-disk editing of very large files.
+- On Windows the launcher now starts the editor with **`javaw`**, detached
+  (`start "" javaw -jar … %*`): a `.bat` is always run by `cmd.exe`, so the old
+  `java -jar` kept a console window open for the whole session (closing it
+  closed the editor). cmd now exits immediately and no console stays behind.
+  `File > Open in New Window` uses `javaw.exe` on Windows too, so each spawned
+  window no longer opens a console either. Java startup errors that would have
+  gone to the console are shown by Windows in the usual dialog.
+- The terminal title row now starts with the **`EDIT`/`VIEW` tag** instead of
+  the hostname: `EDIT  filename` for a writable file, `VIEW  filename` for a
+  read-only one, two blanks between the tag and the name. The `VIEW` tag that
+  used to follow the dataset name is gone, so the mode is always in the same
+  place and the name keeps the whole width up to the `Columns` indicator.
+- Custom terminal sizes now go up to **255 columns x 64 rows** (before
+  160x48), so a `CxR` screen can hold up to 247 data columns and 60 data rows.
+  This is a frame size only: nothing is sized by the geometry and a VIEW still
+  reads just the visible rows, so memory and huge-file reading are unchanged.
+  The non-resizable window is packed to that size, so a very large geometry can
+  exceed the display; lower the terminal font in that case.
+- The three Help popups (`F1`/`HELP`, `Help > Line commands`, `Help > Primary
+  commands`) are now **localized** like the other dialogs: English base and
+  Italian translation from the `mvsedit` bundle (`help.*` keys), following the
+  JVM locale. The command names and mnemonics inside the text stay in English.
+- `F3`/`END` (and the window `X`) on a modified file now asks whether to save
+  before exiting, with **Yes** as the default button: *Yes* saves (`Save As` for
+  an unnamed buffer) and exits, *No* exits discarding the changes, `Esc` or a
+  closed popup stays in the editor. A clean file still closes silently. Before
+  this, `F3` on a modified file only put `Unsaved changes - SAVE or CANCEL` in
+  the status bar and did nothing.
+- The `F1` keyboard help now lists **keys only**: the line-command and
+  primary-command notes that were repeated there (prefix `HX`/`HXX`, `HEX
+  RW/RO`, `TREE`, the `CHANGE`/`F5`/`F6` chain) have moved to the `Help > Line
+  commands` and `Help > Primary commands` entries, which already document them.
+  The primary-command help now also marks the commands that are clone
+  extensions or differ from ISPF: `TREE`/`JTREE`, `LRECL`, `MODEL`,
+  `HEX RW|RO` and the clone meaning of `NULLS ON|OFF`.
+- Project version raised to `1.0.0-B1-SNAPSHOT`: the editor jar is now
+  `mvsedit-clone-1.0.0-B1-SNAPSHOT.jar` and the installer
+  `install-mvsedit-1.0.0-B1-SNAPSHOT.jar`, with the embedded payload and the
+  installed launcher paths updated accordingly.
+- The `PROFILE` status-bar report no longer shows `NUM ON|OFF` (the `NUM`
+  commands are accepted for compatibility but have no effect) and now reports
+  the hexadecimal mode as `HEX <display>/<edit>`, for example `HEX OFF/RO`,
+  `HEX ON/RW` or `HEX DATA/RO`.
+- `SORT` now compares with the **Charset Hex** instead of `String.compareTo`,
+  always and even with `HEX OFF`: `ISO-8859-1` orders `0` before `A`, while
+  `IBM037` orders `A` before `0`. The keys are precomputed once per row (no
+  encoding inside the comparator) and a character the charset cannot represent
+  sorts after every representable byte.
+- Only one pending block is kept at a time: a new `I`, `I[n]`, `TS` or `TE`
+  closes whatever block was still open (a bare `I`, an `I[n]`/`TS` batch or a
+  `TE` area). Never-typed rows disappear, rows with text (a typed space
+  included) become normal rows, and the new block then starts.
+
 - `--lrecl` no longer forces VIEW: fixed-record files open in EDIT when the
   charset can round-trip every byte (one-to-one, or an EBCDIC group-A `-B`
   variant), and only fall back to VIEW for the other charsets or a file too
@@ -260,7 +452,6 @@ together under the same tag.
 - The `Screen` and `Fonts` entries moved into `Settings`, between `Keyboard`
   and `Antialias`; the bar is now `File`, `Edit`, `Settings`, `Language`,
   `Help`.
-
 - Linux desktop entry renamed to **ISPF Edit** with comment **ISPF/PDF Editor**;
   its `Exec` now uses the absolute launcher path, so it also starts from
   desktop environments (e.g. Plasma 6) that do not inherit the shell `PATH`.

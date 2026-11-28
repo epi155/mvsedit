@@ -1,13 +1,14 @@
 package mvsedit.primary;
 
-import java.awt.AWTEvent;
-import java.awt.Canvas;
+import org.junit.jupiter.api.Test;
+
+import java.awt.*;
 import java.awt.event.KeyEvent;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
-import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**

@@ -1,23 +1,22 @@
 package mvsedit.view;
 
 import mvsedit.edit.RectMark;
+import mvsedit.edit.Selection;
 import mvsedit.edit.WordSelect;
-import mvsedit.highlight.BlockState;
-import mvsedit.highlight.Highlighter;
 import mvsedit.highlight.Highlighters;
 import mvsedit.highlight.Language;
 import mvsedit.highlight.Token;
 import mvsedit.highlight.TokenKind;
 import mvsedit.model.Buffer;
 import mvsedit.model.HexMode;
-import mvsedit.model.Line;
 import mvsedit.prefix.InsertPending;
+
+import javax.swing.*;
 import java.awt.*;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
-import javax.swing.*;
 
 /**
  * Fixed-grid 3270 data area. All keyboard state lives here and is driven by
@@ -64,6 +63,7 @@ public class EditPanel extends JComponent {
   private boolean keyboardLocked = false;
   /** Called when the caret moves (mouse): the frame refreshes the status line. */
   private Runnable onCursorMoved = null;
+  private java.util.function.IntConsumer onWheel = null;
   private final Map<Integer, String> prefixEdits = new HashMap<>();
   private final Map<Integer, String> placeEdits = new HashMap<>(); // placeholder field, keyed by run start
   private final Map<Integer, String> tabsEdits = new HashMap<>(); // =TABS> line-command field, keyed by row
@@ -73,9 +73,10 @@ public class EditPanel extends JComponent {
   private String topMarkEdit = ""; // Top of Data prefix cells (writable line command)
   private String botMarkEdit = ""; // Bottom of Data prefix cells (writable line command)
   private boolean markerTyping = false; // a char was just written in a Top/Bottom field
-  private RectMark selection = null; // active rectangular selection (data coords)
+  private Selection selection = null; // active selection (block or text) in file coords
   private RectMark findMark = null; // last FIND match: white bg + black ink (data coords)
   private boolean findMarkChange = false; // pending CHANGE target: red bg instead
+  private SelectionMode selectionMode = SelectionMode.BLOCK; // Settings > Selection
   private String message = "";
   private boolean messageError = false;
 
@@ -108,6 +109,10 @@ public class EditPanel extends JComponent {
     MouseHandler mouse = new MouseHandler();
     addMouseListener(mouse);
     addMouseMotionListener(mouse);
+    // rotellina: solo verticale, quantita' decisa dal controller (3 righe dati)
+    addMouseWheelListener(e -> {
+      if (onWheel != null) onWheel.accept(e.getWheelRotation());
+    });
   }
 
   /** Mouse hit area (screen columns: 0-5 prefix, 6 gap, 7+ data/marker cells). */
@@ -187,7 +192,7 @@ public class EditPanel extends JComponent {
 
   /** Mouse exception to the keyboard-centric rule: click moves, drag selects. */
   private final class MouseHandler extends java.awt.event.MouseAdapter {
-    private RectMark anchor = null;
+    private Selection anchor = null;
 
     private Click at(java.awt.event.MouseEvent e) {
       int cw = Math.max(1, cellWidth()), ch = Math.max(1, cellHeight());
@@ -226,7 +231,7 @@ public class EditPanel extends JComponent {
           belowBottom = 0; // clicking a data cell leaves every special row behind
           int clickCol = Math.max(0, charColAtCell(k.row, k.col - buf.getLeftCol()));
           setInPrefix(false); setGridRow(k.row); setGridCol(clickCol);
-          anchor = RectMark.start(k.row, clickCol);
+          anchor = selectionMode.start(k.row, clickCol);
           if (e.getClickCount() == 2) { // double click: the word under the cursor
             selectWord(k.row, clickCol);
             anchor = null;              // the release must not clear the word
@@ -268,8 +273,8 @@ public class EditPanel extends JComponent {
     @Override public void mouseReleased(java.awt.event.MouseEvent e) {
       if (anchor == null) return;
       anchor = null;
-      RectMark sel = getSelection();
-      if (sel != null && sel.height() == 1 && sel.width() == 1) clearSelection(); // plain click
+      Selection sel = getSelection();
+      if (sel != null && sel.isSingleCell()) clearSelection(); // plain click
       cursorMoved(); // the status line shows the new position
     }
   }
@@ -284,7 +289,7 @@ public class EditPanel extends JComponent {
     if (row < 0 || row >= buf.size()) return;
     int[] w = WordSelect.wordAt(buf.text(row), col, language);
     if (w == null) return; // a blank or a punctuation mark: nothing to select
-    setSelection(RectMark.of(row, w[0], row, w[1] - 1));
+    setSelection(selectionMode.row(row, w[0], w[1] - 1));
     setGridCol(Math.max(buf.getLeftCol(), w[0])); // the cursor goes to the start of the word
   }
 
@@ -488,6 +493,13 @@ public class EditPanel extends JComponent {
   /** Hook: the caret moved with the mouse (the status line must follow). */
   public void setOnCursorMoved(Runnable r) { this.onCursorMoved = r; }
   private void cursorMoved() { if (onCursorMoved != null) onCursorMoved.run(); }
+
+  /**
+   * Hook della rotellina: riceve il {@code wheelRotation} grezzo (positivo =
+   * giù). Il pannello non tocca il buffer: quantita' e semantica stanno nel
+   * controller ({@link mvsedit.scroll.WheelScroll}).
+   */
+  public void setOnWheel(java.util.function.IntConsumer c) { this.onWheel = c; }
   public boolean isKeyboardLocked() { return keyboardLocked; }
   public void setKeyboardLocked(boolean l) { this.keyboardLocked = l; repaint(); }
   public Map<Integer, String> getPrefixEdits() { return prefixEdits; }
@@ -510,8 +522,8 @@ public class EditPanel extends JComponent {
    *  {@link #setMarkerTyping(boolean)} false, which right-aligns it. */
   public boolean isMarkerTyping() { return markerTyping; }
   public void setMarkerTyping(boolean v) { this.markerTyping = v; }
-  public RectMark getSelection() { return selection; }
-  public void setSelection(RectMark m) { this.selection = m; repaint(); }
+  public Selection getSelection() { return selection; }
+  public void setSelection(Selection m) { this.selection = m; repaint(); }
   public void clearSelection() {
     boolean had = selection != null || findMark != null;
     selection = null;
@@ -523,6 +535,18 @@ public class EditPanel extends JComponent {
   public void setFindMark(RectMark m) { setFindMark(m, false); }
   /** @param change pending CHANGE target: drawn red instead of the FIND white/black */
   public void setFindMark(RectMark m, boolean change) { this.findMark = m; this.findMarkChange = change; repaint(); }
+  /**
+   * Settings &gt; Selection: modalità delle selezioni nuove. Un vero cambio di
+   * modalità converte la selezione attiva (Block &harr; Text) mantenendo ancora,
+   * caret e verso; richiamare la stessa modalità non la tocca.
+   */
+  public SelectionMode getSelectionMode() { return selectionMode; }
+  public void setSelectionMode(SelectionMode m) {
+    SelectionMode mode = m == null ? SelectionMode.BLOCK : m;
+    if (mode == selectionMode) return;
+    selectionMode = mode;
+    if (selection != null) setSelection(mode.convert(selection));
+  }
   /** True while the mark is a pending CHANGE (red), false for a plain FIND hit. */
   public boolean isFindMarkChange() { return findMarkChange; }
   public void clearFindMark() {
@@ -772,12 +796,13 @@ public class EditPanel extends JComponent {
     int lrecl = buf.getLrecl();
     if (raw != null) {
       // VIEW a record fissi: i byte del file, padding compreso (NULLS ON non
-      // si applica: quegli spazi sono dati reali)
+      // si applica: quegli spazi sono dati reali). Oltre LRECL non si mostrano
+      // nibble: le colonne eccedenti restano vuote (come NULLS ON)
       if (mode == HexMode.DATA) {
-        String[] rows = HexView.dataRows(raw, left, visibleCols(), buf.spaceByte());
+        String[] rows = HexView.dataRows(raw, left, visibleCols(), buf.spaceByte(), lrecl);
         g.drawString(rows[part - 1], ScreenGrid.DATA_X0 * cw, y);
       } else {
-        g.drawString(HexView.nibbles(raw, left, visibleCols(), part == 1, buf.spaceByte()),
+        g.drawString(HexView.nibbles(raw, left, visibleCols(), part == 1, buf.spaceByte(), lrecl),
             ScreenGrid.DATA_X0 * cw, y);
       }
     } else {
@@ -785,12 +810,12 @@ public class EditPanel extends JComponent {
       int formalFrom = isNullsOn() ? t.length() : Integer.MAX_VALUE;
       if (buf.isFixedEdit()) {
         // EDIT fixed: il padding oltre il testo e' sempre 0x00, anche quando il
-        // Charset Hex e' diverso dal charset di lettura
+        // Charset Hex e' diverso dal charset di lettura; oltre LRECL, vuoto
         if (mode == HexMode.DATA) {
-          String[] rows = HexView.fixedDataRows(t, left, visibleCols(), hexCharset);
+          String[] rows = HexView.fixedDataRows(t, left, visibleCols(), hexCharset, lrecl);
           g.drawString(rows[part - 1], ScreenGrid.DATA_X0 * cw, y);
         } else {
-          g.drawString(HexView.fixedNibbles(t, left, visibleCols(), part == 1, hexCharset),
+          g.drawString(HexView.fixedNibbles(t, left, visibleCols(), part == 1, hexCharset, lrecl),
               ScreenGrid.DATA_X0 * cw, y);
         }
       } else if (mode == HexMode.DATA) {
@@ -1019,16 +1044,18 @@ public class EditPanel extends JComponent {
     int w = visibleCols();
     String shown = displayText(idx, left, w);
     if (selection != null) {
-      int[] n = selection.normalized();
-      if (idx >= n[0] && idx <= n[2]) {
+      int[] sp = selection.span(idx, full);
+      if (sp != null) {
         // the selection holds FILE columns: the screen cells are relative to
-        // the visible window (the horizontal scroll counts). With NULLS ON the
-        // formal padding after the text is not selectable (CUT would copy
-        // nothing there); with NULLS OFF the rectangle stays rectangular and
-        // the copy materializes those cells as real spaces.
-        int selRight = selectionRight(n[3], full.length(), isNullsOn());
-        int[] cells = selRight < n[1] ? null
-            : selectionCells(full, new int[] { n[0], n[1], n[2], selRight }, left, w);
+        // the visible window (the horizontal scroll counts). The block is
+        // still a rectangle; the flow already stops at the end of the text.
+        // With NULLS ON the formal padding after the text is not selectable
+        // (CUT would copy nothing there); with NULLS OFF the rectangle stays
+        // rectangular and the copy materializes those cells as real spaces.
+        int selRight = sp[1];
+        if (selection.isBlock()) selRight = selectionRight(selRight, full.length(), isNullsOn());
+        int[] cells = selRight < sp[0] ? null
+            : selectionCells(full, new int[] { idx, sp[0], idx, selRight }, left, w);
         if (cells != null) {
           g.setColor(new Color(30, 90, 160));
           g.fillRect(cells[0] * cw, y - ch + 4, (cells[1] - cells[0] + 1) * cw, ch);
@@ -1189,9 +1216,14 @@ public class EditPanel extends JComponent {
       base = cursorRowToY(rel, ch, win.showTop);
       byte[] raw = hexBytes(gridRow);
       if (raw != null) {
-        glyph = String.valueOf(HexView.nibbleAt(raw, gridCol, hexPart == 1, buf.spaceByte()));
+        glyph = String.valueOf(HexView.nibbleAt(raw, gridCol, hexPart == 1, buf.spaceByte(),
+            buf.getLrecl()));
       } else if (buf.isFixedEdit() && gridCol >= ht.length()) {
-        glyph = String.valueOf(HexView.nibbleAt(0, hexPart == 1)); // padding fixed 0x00
+        if (HexView.isBeyondRecord(gridCol, buf.getLrecl())) {
+          glyph = " "; // oltre il record non c'e' padding da mostrare
+        } else {
+          glyph = String.valueOf(HexView.nibbleAt(0, hexPart == 1)); // padding fixed 0x00
+        }
       } else {
         glyph = String.valueOf(HexView.nibbleAt(ht, gridCol, hexPart == 1, hexCharset,
             isNullsOn() ? ht.length() : Integer.MAX_VALUE, buf.getLrecl()));

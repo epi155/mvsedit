@@ -1,7 +1,9 @@
 package mvsedit.prefix;
 
-import java.util.Map;
 import org.junit.jupiter.api.Test;
+
+import java.util.Map;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Line commands on the "n Line(s) not Displayed" message row run on the whole

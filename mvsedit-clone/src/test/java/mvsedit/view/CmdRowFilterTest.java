@@ -1,9 +1,12 @@
 package mvsedit.view;
 
+import org.junit.jupiter.api.Test;
+
 import javax.swing.text.BadLocationException;
 import javax.swing.text.PlainDocument;
-import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class CmdRowFilterTest {
   private static class Doc {

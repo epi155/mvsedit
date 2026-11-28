@@ -1,9 +1,12 @@
 package mvsedit.view;
 
-import java.awt.RenderingHints;
-import java.util.prefs.Preferences;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import java.awt.*;
+import java.util.prefs.Preferences;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 public class AntialiasTest {
   @Test public void labels() {

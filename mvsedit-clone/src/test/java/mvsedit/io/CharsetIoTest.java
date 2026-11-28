@@ -2,12 +2,15 @@ package mvsedit.io;
 
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
+import org.junit.jupiter.api.Test;
+
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Charset File: which encoding a file is read with, the UTF-8 fallback, and what is written. */
 public class CharsetIoTest {

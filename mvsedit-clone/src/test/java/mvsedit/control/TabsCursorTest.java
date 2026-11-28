@@ -4,8 +4,9 @@ import mvsedit.model.Buffer;
 import mvsedit.model.Line;
 import mvsedit.view.RowFlags;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
 import static mvsedit.control.ScreenCursor.Area.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Cursor navigation with the three virtual rows: =COLS> ruler, then =BNDS>,
@@ -18,7 +19,7 @@ public class TabsCursorTest {
     b.line(3).setRulerAbove(true);
     b.line(3).setBndsAbove(true);
     b.line(3).setTabsAbove(true);
-    return new ScreenCursor.View(0, 22, 72, 10, 0, 73, true, false, 80, 80, 0,
+    return new ScreenCursor.View(0, 22, 72, 10, 0, 73, true, false, 80, 0,
         RowFlags.of(b), 0, 9, null);
   }
 

@@ -1,8 +1,9 @@
 package mvsedit.view;
 
-import java.awt.*;
-import javax.swing.*;
 import mvsedit.i18n.Messages;
+
+import javax.swing.*;
+import java.awt.*;
 
 /**
  * Modal font chooser: full installed monospaced list, sizes and live preview.

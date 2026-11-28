@@ -13,6 +13,30 @@ final class Associations {
   /** Extensions associated by default. */
   static final String[] EXTENSIONS = {"cbl", "cob", "rexx", "jcl", "bms"};
 
+  /**
+   * Extensions the editor is only *offered* for in "Open with" (Windows) or in
+   * the MIME package (Linux): they are never made the default handler. Data and
+   * configuration files first, then source files; executable scripts
+   * ({@code .bat}, {@code .cmd}, {@code .ps1}) are deliberately absent.
+   */
+  static final String[] OPEN_WITH_EXTENSIONS = {
+    // data and configuration
+    "xml", "csv", "json", "yaml", "yml", "properties", "ini", "conf", "cfg",
+    "log", "md", "sql",
+    // source
+    "java", "c", "h", "cpp", "hpp", "sh", "ksh", "pl", "py", "js", "ts",
+    "css", "html", "htm",
+  };
+
+  /** The extensions for "Open with": the defaults, the extras and optionally .txt. */
+  static java.util.List<String> openWith(boolean assocTxt) {
+    java.util.LinkedHashSet<String> all = new java.util.LinkedHashSet<>();
+    java.util.Collections.addAll(all, EXTENSIONS);
+    java.util.Collections.addAll(all, OPEN_WITH_EXTENSIONS);
+    if (assocTxt) all.add("txt");
+    return new java.util.ArrayList<>(all);
+  }
+
   /** Freedesktop MIME types as {type, comment, extensions...}. */
   static final String[][] MIME_TYPES = {
     {"text/x-cobol", "COBOL source", "cbl", "cob"},

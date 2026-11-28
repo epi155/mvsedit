@@ -1,7 +1,8 @@
 package mvsedit.prefix;
 
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /** ISPF overlay merge: only blank destination cells are filled, inside BOUNDS. */
 public class OverlayMergeTest {

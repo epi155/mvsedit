@@ -1,10 +1,13 @@
 package mvsedit.view;
 
-import java.awt.Insets;
-import javax.swing.JPanel;
-import javax.swing.border.Border;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import javax.swing.*;
+import javax.swing.border.Border;
+import java.awt.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 public class SeparatorBorderTest {
   @Test public void topRuleOnly() {

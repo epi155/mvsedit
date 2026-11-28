@@ -4,6 +4,7 @@ import mvsedit.edit.RectMark;
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
 import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** FIND match mark: white/black overdraw, independent from the custom (blue) selection. */

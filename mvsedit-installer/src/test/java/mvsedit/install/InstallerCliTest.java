@@ -25,6 +25,16 @@ class InstallerCliTest {
     assertTrue(c.yes);
     assertTrue(c.assocTxt);
     assertTrue(c.uninstall);
+    assertFalse(c.noShortcuts);
+  }
+
+  @Test
+  void parseNoShortcuts() {
+    Installer.Cli c = Installer.Cli.parse(new String[]{"--no-shortcuts", "--no-path", "--no-associations"});
+    assertNull(c.error);
+    assertTrue(c.noShortcuts);
+    assertTrue(c.noPath);
+    assertTrue(c.noAssociations);
   }
 
   @Test

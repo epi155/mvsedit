@@ -1,21 +1,17 @@
 package mvsedit.io;
 
+import mvsedit.charset.CharsetSelection;
+import mvsedit.io.disk.DiskEditSession;
 import mvsedit.io.view.OpenPolicy;
 import mvsedit.io.view.ViewSession;
-import mvsedit.io.disk.DiskEditSession;
 import mvsedit.model.Buffer;
-import mvsedit.charset.CharsetSelection;
+
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
-import java.io.Reader;
 import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.Charset;
-import java.nio.charset.CharsetDecoder;
-import java.nio.charset.CodingErrorAction;
-import java.nio.charset.StandardCharsets;
+import java.nio.charset.*;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -45,12 +41,13 @@ public class Adapters {
    * (finestra che si apre subito) c'e' {@link #loadAsync}.
    */
   public static Buffer load(Path p, Charset preferred, boolean forceView) throws IOException {
-    return open(p, preferred, forceView, false);
+    return open(p, preferred, forceView, false, 0, ViewSession.defaultCacheBytes());
   }
 
   /** Come {@link #load(Path, Charset, boolean)} ma con l'indice in background. */
   public static Buffer loadAsync(Path p, boolean forceView) throws IOException {
-    return open(p, CharsetSelection.fileCharset(), forceView, true);
+    return open(p, CharsetSelection.fileCharset(), forceView, true, 0,
+        ViewSession.defaultCacheBytes());
   }
 
   /**
@@ -63,9 +60,15 @@ public class Adapters {
    * @param lrecl   lunghezza del record in byte (&gt; 0)
    */
   public static Buffer loadFixed(Path p, Charset charset, int lrecl) throws IOException {
+    return loadFixed(p, charset, lrecl, ViewSession.defaultCacheBytes());
+  }
+
+  /** Come {@link #loadFixed(Path, Charset, int)} con un budget di cache esplicito. */
+  public static Buffer loadFixed(Path p, Charset charset, int lrecl, long cacheBytes)
+      throws IOException {
     Charset use = charset == null ? StandardCharsets.ISO_8859_1 : charset;
     String name = p.getFileName() == null ? p.toString() : p.getFileName().toString();
-    Buffer b = Buffer.view(ViewSession.startFixed(p, use, lrecl), name);
+    Buffer b = Buffer.view(ViewSession.startFixed(p, use, lrecl, cacheBytes), name);
     b.setReadCharset(use.name());
     b.setOpenNote("FIXED record " + lrecl + " byte, " + use.name());
     return b;
@@ -117,8 +120,18 @@ public class Adapters {
 
   /** Come {@link #loadAsync(Path, boolean)} ma con il charset di lettura esplicito. */
   public static Buffer loadAsync(Path p, Charset preferred, boolean forceView) throws IOException {
+    return open(p, preferred, forceView, true, 0, ViewSession.defaultCacheBytes());
+  }
+
+  /**
+   * Apre con l'indice in background togliendo dal budget EDIT la memoria gia'
+   * occupata dagli altri tab ({@code usedBytes}) e usando {@code cacheBytes}
+   * per la cache della VIEW (il controller la divide fra i tab aperti).
+   */
+  public static Buffer loadAsync(Path p, Charset preferred, boolean forceView,
+                                 long usedBytes, long cacheBytes) throws IOException {
     Charset use = preferred == null ? CharsetSelection.fileCharset() : preferred;
-    return open(p, use, forceView, true);
+    return open(p, use, forceView, true, usedBytes, cacheBytes);
   }
 
   /**
@@ -159,29 +172,35 @@ public class Adapters {
     return b;
   }
 
-  private static Buffer open(Path p, Charset preferred, boolean forceView, boolean async)
-      throws IOException {
+  private static Buffer open(Path p, Charset preferred, boolean forceView, boolean async,
+                             long usedBytes, long cacheBytes) throws IOException {
     String name = p.getFileName() == null ? p.toString() : p.getFileName().toString();
     if (!forceView) {
-      OpenPolicy.Decision d = OpenPolicy.decideFor(p, Runtime.getRuntime().maxMemory());
+      OpenPolicy.Decision d = OpenPolicy.decideFor(p, Runtime.getRuntime().maxMemory(),
+          usedBytes);
       if (d.mode == OpenPolicy.Mode.EDIT) {
         Charset use = resolveCharset(p, preferred);
         try {
           return fromLines(Files.readAllLines(p, use), use, name);
         } catch (OutOfMemoryError oom) {
           // il file non ci sta davvero: si riapre in VIEW, senza perdere l'apertura
-          return viewBuffer(p, preferred, name, "Opened in VIEW: out of memory", async);
+          return viewBuffer(p, preferred, name, "Opened in VIEW: out of memory", async,
+              cacheBytes);
         }
       }
-      return viewBuffer(p, preferred, name, "Opened in VIEW: file too large for EDIT", async);
+      return viewBuffer(p, preferred, name, "Opened in VIEW: file too large for EDIT", async,
+          cacheBytes);
     }
-    return viewBuffer(p, preferred, name, "", async);
+    return viewBuffer(p, preferred, name, "", async, cacheBytes);
   }
 
-  private static Buffer viewBuffer(Path p, Charset preferred, String name, String note, boolean async) {
+  private static Buffer viewBuffer(Path p, Charset preferred, String name, String note,
+                                   boolean async, long cacheBytes) {
     // il charset effettivo (validazione UTF-8) lo risolve la sessione: nella
     // variante asincrona gira sul worker, cosi' la finestra si apre subito
-    ViewSession session = async ? ViewSession.start(p, preferred) : ViewSession.startSync(p, preferred);
+    ViewSession session = async
+        ? ViewSession.start(p, preferred, cacheBytes)
+        : ViewSession.startSync(p, preferred, cacheBytes);
     Buffer b = Buffer.view(session, name);
     b.setOpenNote(note);
     return b;

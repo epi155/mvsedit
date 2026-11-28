@@ -1,10 +1,10 @@
 package mvsedit.primary;
 
-import java.nio.charset.Charset;
+import org.junit.jupiter.api.Test;
+
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-import java.util.List;
-import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** IBM FIND operand syntax, parsed on its own (no buffer, no engine). */

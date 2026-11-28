@@ -1,9 +1,11 @@
 package mvsedit.primary;
 
+import org.junit.jupiter.api.Test;
+
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** CHANGE operands: string1/string2 split, FIND operand set inherited, error texts. */

@@ -2,8 +2,10 @@ package mvsedit.view;
 
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
-import java.awt.Dimension;
 import org.junit.jupiter.api.Test;
+
+import java.awt.*;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Regression: no blank rows between content and the message line. */

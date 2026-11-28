@@ -1,6 +1,6 @@
 package mvsedit.view;
 
-import java.awt.RenderingHints;
+import java.awt.*;
 import java.util.prefs.Preferences;
 
 /** Text antialiasing choice (Settings &gt; Antialias): Off / HRGB / GASP.

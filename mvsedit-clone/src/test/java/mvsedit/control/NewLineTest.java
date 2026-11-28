@@ -2,7 +2,8 @@ package mvsedit.control;
 
 import mvsedit.view.CmdRow;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * The NEWLINE key (mainframe Enter of the data area): the cursor goes to the
@@ -12,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.*;
 public class NewLineTest {
   /** 100 data rows, no exclusions, 73 visible columns, 80 columns wide. */
   private ScreenCursor.View view(int size) {
-    return new ScreenCursor.View(0, 22, 72, size, 0, 73, true, true, 80, 80, 0,
+    return new ScreenCursor.View(0, 22, 72, size, 0, 73, true, true, 80, 0,
         new boolean[Math.max(0, size)], 0, Math.max(0, size - 1), null, null);
   }
 
@@ -42,7 +43,7 @@ public class NewLineTest {
 
   @Test public void lastRowGoesBackToTheCommandLineWithoutTheBottomMarker() {
     // no bottom marker (the file fills the screen): the command line is next
-    ScreenCursor.View v = new ScreenCursor.View(0, 22, 72, 100, 0, 73, true, false, 80, 80, 0,
+    ScreenCursor.View v = new ScreenCursor.View(0, 22, 72, 100, 0, 73, true, false, 80, 0,
         new boolean[100], 0, 99, null, null);
     ScreenCursor c = ScreenCursor.atData(99, 10);
     c.newLine(v);
@@ -83,7 +84,7 @@ public class NewLineTest {
   @Test public void hiddenRowsAreSkipped() {
     boolean[] ex = new boolean[100];
     ex[6] = true; ex[7] = true; // rows 6 and 7 hidden
-    ScreenCursor.View v = new ScreenCursor.View(0, 22, 72, 100, 0, 73, true, true, 80, 80, 0,
+    ScreenCursor.View v = new ScreenCursor.View(0, 22, 72, 100, 0, 73, true, true, 80, 0,
         ex, 0, 99, null, null);
     ScreenCursor c = ScreenCursor.atData(5, 0);
     c.newLine(v);

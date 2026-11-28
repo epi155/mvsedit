@@ -1,8 +1,11 @@
 package mvsedit.charset;
 
-import java.nio.charset.Charset;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import java.nio.charset.Charset;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Le regole che decidono cosa offrire nei due contesti. Sono ricavate dal

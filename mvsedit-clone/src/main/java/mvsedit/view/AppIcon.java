@@ -1,15 +1,9 @@
 package mvsedit.view;
 
-import java.awt.Component;
-import java.awt.Container;
-import java.awt.Dialog;
-import java.awt.Window;
-import javax.swing.ImageIcon;
-import javax.swing.JLabel;
-import javax.swing.JOptionPane;
-import javax.swing.JPanel;
-import javax.swing.JTextField;
 import mvsedit.i18n.Messages;
+
+import javax.swing.*;
+import java.awt.*;
 
 /**
  * The application icon (the ISPF screen on the classpath). It is used for

@@ -36,6 +36,7 @@ Options:
 | `--assoc-txt` | also associate `.txt` files, besides `.cbl`/`.cob`/`.rexx`/`.jcl`/`.bms` |
 | `--no-associations` | do not register file associations |
 | `--no-path` | do not update `PATH` |
+| `--no-shortcuts` | do not create the Windows Start menu shortcut |
 | `--uninstall` | remove the installation |
 | `--gui` / `--console` | choose the interface explicitly |
 
@@ -50,9 +51,22 @@ Options:
 | Windows | user | `%LOCALAPPDATA%\mvsedit` | `%LOCALAPPDATA%\mvsedit\bin\mvsedit.bat` |
 | Windows | system | `%ProgramFiles%\mvsedit` | `%ProgramFiles%\mvsedit\bin\mvsedit.bat` |
 
+On Windows the installer also adds **ISPF Edit** to the Start menu: a `.lnk`
+in `%APPDATA%\Microsoft\Windows\Start Menu\Programs` (or
+`%ProgramData%\Microsoft\Windows\Start Menu\Programs` for a system install)
+that runs `javaw -jar …` with the application icon, so the editor appears as an
+application with its icon instead of a bare terminal command. `--no-shortcuts`
+skips it.
+
 The installation directory contains the application jar, the icon and an
 `install.properties` file that records the chosen options (used by the
 uninstaller). The launcher script starts the editor with the jar.
+
+Installing a newer version into the same directory **replaces the previous
+one**: the old `mvsedit-clone-*.jar` files are removed, the launcher is
+rewritten to point to the new jar, and the other files (for example a note you
+put there) are left alone. Uninstalling removes the whole installation
+directory as before.
 
 On Windows the launcher is a `.bat` that runs `start "" javaw -jar … %*`:
 `javaw` has no console and `start` detaches it, so `cmd` exits at once and no
@@ -76,8 +90,20 @@ application, its startup errors appear in a Windows dialog).
     Launch Services is refreshed on a best-effort basis. The plist uses the
     numeric marketing version `1.0.0` and a separate build number (`100` for
     B1, `200` for B2, `300` for the stable release).
-  - Windows: the current-user (or machine) registry keys for the same
-    extensions, with `mvsedit` as the open command and the application icon.
+  - Windows: the current-user (or machine) registry keys for the default
+    extensions, with the `mvsedit` ProgID as the open command and the
+    application icon. The editor is also registered as an application
+    (`Applications\mvsedit.bat`, with the friendly name **ISPF Edit**, the icon
+    and the supported types), added to the per-user `OpenWithProgids` list of
+    the extensions it can open, and declared in *Settings > Default apps*
+    (`RegisteredApplications` + `Capabilities`) without changing the current
+    choice. Besides the default extensions it is therefore offered in *Open
+    with* for `.xml`, `.csv`, `.json`, `.yaml`/`.yml`, `.properties`, `.ini`,
+    `.conf`, `.cfg`, `.log`, `.md`, `.sql`, `.java`, `.c`, `.h`, `.cpp`,
+    `.hpp`, `.sh`, `.ksh`, `.pl`, `.py`, `.js`, `.ts`, `.css`, `.html` and
+    `.htm`. A `.bat` has no icon in its PE
+    resources, so Windows 11 may still show a generic icon in *Open with*: the
+    entry and the friendly name are reliable, the icon is only best effort.
 
   The extensions associated by default are `.cbl`, `.cob`, `.rexx`, `.jcl` and
   `.bms`.
@@ -90,12 +116,13 @@ java -jar install-mvsedit-1.0.0-B2-SNAPSHOT.jar --uninstall
 ```
 
 The uninstaller reads `install.properties` from the install directory, removes
-the launcher, the associations, the icon and the application files, and asks
-for confirmation unless `--yes` is given. On Windows it removes the ProgID and
-the extension associations only while they still point to `mvsedit` (so an
-association taken over by another program is left alone) and reports a warning,
-without failing the uninstall, when the associations or the `PATH` entry
-cannot be cleaned up.
+the launcher, the Start menu shortcut, the associations, the icon and the
+application files, and asks for confirmation unless `--yes` is given. On Windows
+it removes the ProgID, the application entry, the `OpenWithProgids` values, the
+*Default apps* registration and the extension associations only while they
+still point to `mvsedit` (so an association taken over by another program is
+left alone) and reports a warning, without failing the uninstall, when the
+associations or the `PATH` entry cannot be cleaned up.
 
 ## Tests
 
@@ -103,9 +130,11 @@ cannot be cleaned up.
 mvn -pl mvsedit-installer -am verify
 ```
 
-33 unit tests cover the command line, the install layout (Linux, macOS and
+51 unit tests cover the command line, the install layout (Linux, macOS and
 Windows), the launcher script, the Linux `.desktop` entry, the macOS bundle,
-the icon writers and the Windows `reg.exe` command line (quoting for
-`cmd.exe`/`reg.exe`, checked as strings because the tests run on Linux); one
-integration test (`InstallIntegrationIT`, failsafe) runs a full Linux
-install/uninstall in a temporary directory.
+the icon writers, the cleanup of the old version jars, the Windows application
+registration and Start menu shortcut (checked as strings because the tests run
+on Linux) and the Windows `reg.exe` command line (quoting for
+`cmd.exe`/`reg.exe`); one integration test (`InstallIntegrationIT`, failsafe)
+runs a full Linux install/uninstall in a temporary directory, including the
+upgrade over an older version.

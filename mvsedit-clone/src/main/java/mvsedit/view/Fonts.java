@@ -1,7 +1,6 @@
 package mvsedit.view;
 
-import java.awt.Font;
-import java.awt.GraphicsEnvironment;
+import java.awt.*;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
@@ -83,11 +82,14 @@ public final class Fonts {
   }
 
   public static Font grid() { return grid(new FontSpec(pickMono(), FontSpec.DEFAULT_SIZE)); }
+  public static Font tree() { return tree(new FontSpec(pickMono(), FontSpec.DEFAULT_SIZE)); }
   public static Font header() { return header(new FontSpec(pickMono(), FontSpec.DEFAULT_SIZE)); }
   public static Font headerBold() { return headerBold(new FontSpec(pickMono(), FontSpec.DEFAULT_SIZE)); }
   public static Font command() { return command(new FontSpec(pickMono(), FontSpec.DEFAULT_SIZE)); }
   public static Font status() { return status(new FontSpec(pickMono(), FontSpec.DEFAULT_SIZE)); }
 
+  /** TREE/JTREE: the terminal family at the menu size (never below 10 px). */
+  public static Font tree(FontSpec s) { return new Font(s.family(), Font.PLAIN, s.treeSize()); }
   public static Font grid(FontSpec s) { return new Font(s.family(), Font.PLAIN, s.gridSize()); }
   public static Font header(FontSpec s) { return new Font(s.family(), Font.PLAIN, s.headerSize()); }
   public static Font headerBold(FontSpec s) { return new Font(s.family(), Font.BOLD, s.headerSize()); }

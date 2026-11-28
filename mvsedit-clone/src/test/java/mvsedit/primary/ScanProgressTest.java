@@ -1,6 +1,7 @@
 package mvsedit.primary;
 
 import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Avanzamento della scansione: animazione ASCII, percentuale e conteggi. */

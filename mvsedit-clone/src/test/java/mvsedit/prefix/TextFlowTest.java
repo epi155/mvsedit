@@ -2,11 +2,14 @@ package mvsedit.prefix;
 
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
+import org.junit.jupiter.api.Test;
+
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The {@code TF} prefix command (ISPF Text Flow): the paragraph that starts on

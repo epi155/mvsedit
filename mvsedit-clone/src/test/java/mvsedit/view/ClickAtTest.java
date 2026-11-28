@@ -1,8 +1,10 @@
 package mvsedit.view;
 
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
 import static mvsedit.view.EditPanel.ClickArea.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ClickAtTest {
   // 80-col screen, cw=10 ch=20, 10-line file at top: top marker + 10 data rows

@@ -1,10 +1,9 @@
 package mvsedit.io.disk;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import mvsedit.io.Adapters;
+import mvsedit.model.Buffer;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -12,11 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
-
-import mvsedit.io.Adapters;
-import mvsedit.model.Buffer;
+import static org.junit.jupiter.api.Assertions.*;
 
 /** EDIT su disco di un file a record fissi ({@code --lrecl}). */
 class FixedDiskEditTest {

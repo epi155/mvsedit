@@ -4,6 +4,7 @@ import mvsedit.model.Buffer;
 import mvsedit.model.Line;
 import mvsedit.model.ScrollMode;
 import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 public class ScrollEngineTest {
@@ -56,6 +57,22 @@ public class ScrollEngineTest {
     s.right(small, max, 20);
     assertEquals(0, small.getLeftCol()); // the record is narrower than the view
   }
+  @Test public void fixedAmountStepsVisibleDataRows() {
+    Buffer b = lines(20);
+    ScrollEngine s = new ScrollEngine();
+    ScrollMode three = ScrollMode.parseStrict("3"); // the wheel amount
+    s.down(b, three, 20);
+    assertEquals(3, b.getTopLine());
+    s.down(b, three, 20);
+    assertEquals(6, b.getTopLine());
+    s.up(b, three, 20);
+    assertEquals(3, b.getTopLine());
+    for (int i = 3; i < 6; i++) b.line(i).setExcluded(true);
+    b.setTopLine(0);
+    s.down(b, three, 20);
+    assertEquals(6, b.getTopLine(), "hidden rows do not consume a wheel notch");
+  }
+
   private Buffer lines(int n) {
     Buffer b = new Buffer();
     for (int i = 0; i < n; i++) b.getLines().add(new Line("L" + i));

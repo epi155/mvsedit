@@ -1,9 +1,12 @@
 package mvsedit.prefix;
 
+import org.junit.jupiter.api.Test;
+
 import java.util.HashMap;
 import java.util.Map;
-import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** ISPF MOVE/COPY pending mode: CHANGE is refused until the copy/move completes. */
 public class PendingCopyMoveTest {

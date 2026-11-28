@@ -3,8 +3,10 @@ package mvsedit.view;
 import mvsedit.highlight.Language;
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
-import java.awt.event.MouseEvent;
 import org.junit.jupiter.api.Test;
+
+import java.awt.event.MouseEvent;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Double click on a data cell selects the word under the cursor. */

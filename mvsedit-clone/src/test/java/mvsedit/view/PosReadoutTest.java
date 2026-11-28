@@ -1,8 +1,10 @@
 package mvsedit.view;
 
-import java.util.Locale;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import java.util.Locale;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * L'indicatore riga/colonna della status bar: posizione vera sul file, formato
@@ -15,7 +17,7 @@ public class PosReadoutTest {
 
   @Test public void outsideTheFileTheReadoutIsDashSlashDash() {
     for (PosReadout.Area a : new PosReadout.Area[] {
-        PosReadout.Area.TITLE, PosReadout.Area.COMMAND, PosReadout.Area.MARKER,
+        PosReadout.Area.COMMAND, PosReadout.Area.MARKER,
         PosReadout.Area.RULER, PosReadout.Area.BNDS, PosReadout.Area.PLACE, null }) {
       assertEquals(DASH + "/" + DASH, PosReadout.of(a, 42, 7), "area " + a);
     }

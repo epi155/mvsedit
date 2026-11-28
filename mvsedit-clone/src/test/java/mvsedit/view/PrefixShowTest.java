@@ -3,7 +3,8 @@ package mvsedit.view;
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /** Prefix cell layout: a typed line command stays left-aligned until Enter or
  *  a PF key closes the typing phase; then it right-aligns like a 3270 field. */

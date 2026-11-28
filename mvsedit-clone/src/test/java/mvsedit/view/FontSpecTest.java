@@ -1,7 +1,9 @@
 package mvsedit.view;
 
-import java.util.prefs.Preferences;
 import org.junit.jupiter.api.Test;
+
+import java.util.prefs.Preferences;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 public class FontSpecTest {
@@ -11,6 +13,7 @@ public class FontSpecTest {
     assertEquals(15, f.headerSize());
     assertEquals(15, f.commandSize());
     assertEquals(14, f.statusSize());
+    assertEquals(15, f.treeSize());
   }
   @Test public void sizeClamp() {
     // the nearest size wins; on a tie the smaller one (13 is between 12 and 14)
@@ -27,10 +30,12 @@ public class FontSpecTest {
     assertEquals(10, small.headerSize());
     assertEquals(10, small.commandSize());
     assertEquals(9, small.statusSize());
+    assertEquals(10, small.treeSize(), "the tree font has a 10 px floor");
     FontSpec big = new FontSpec("X", 26);
     assertEquals(23, big.headerSize());
     assertEquals(23, big.commandSize());
     assertEquals(22, big.statusSize());
+    assertEquals(23, big.treeSize());
   }
   @Test public void prefsRoundTrip() {
     Preferences tmp = Preferences.userRoot().node("mvsedit/clone-test-font");

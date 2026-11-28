@@ -26,6 +26,8 @@ public class FontSpec {
   public int headerSize() { return Math.max(10, gridSize - 3); }
   public int commandSize() { return Math.max(10, gridSize - 3); }
   public int statusSize() { return Math.max(9, gridSize - 4); }
+  /** Tree/JTREE window font size: like the menus, never below 10 px. */
+  public int treeSize() { return Math.max(10, gridSize - 3); }
 
   public String label() { return family + " " + gridSize; }
 

@@ -1,16 +1,20 @@
 package mvsedit;
 
+import mvsedit.charset.CharsetContext;
+import mvsedit.charset.CharsetRules;
+import mvsedit.charset.FixedCharsets;
 import mvsedit.control.EditController;
 import mvsedit.control.OpenPrompt;
+import mvsedit.control.OpenSpecialOptions;
 import mvsedit.io.FixedPolicy;
 import mvsedit.io.disk.SwapLocation;
 import mvsedit.model.Buffer;
-import mvsedit.charset.FixedCharsets;
 import mvsedit.view.ScreenGeometry;
+
+import javax.swing.*;
 import java.nio.charset.Charset;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import javax.swing.*;
 
 /**
  * Entry point: {@code java -jar mvsedit-clone.jar [file] [--view]
@@ -38,11 +42,12 @@ public class App {
     static final String USAGE =
         "usage: mvsedit-clone [file] [--view] [--edit-large] [--at x y] [--charset NAME]\n"
         + "                     [--lrecl N] [--model N|CxR] [--swap-dir DIR]\n"
-        + "  --charset  any single-byte charset (the Charset Hex rule): ISO-8859-1 (latin1),\n"
-        + "             IBM037, IBM280, IBM1047, IBM037-B, IBM273-B, IBM850, windows-1252, ...\n"
-        + "             -B variants also accept ibm037b / ibm037_b / IBM037-B-one-to-one\n"
-        + "  --lrecl    fixed-length records of N bytes: EDIT with a one-to-one charset\n"
-        + "             (or its -B variant), otherwise VIEW; --view forces read-only\n"
+        + "  --charset  text: any Charset File charset (UTF-8 included), used for reading\n"
+        + "             and writing that tab; fixed (--lrecl): a single-byte charset,\n"
+        + "             with an EBCDIC base mapped to its -B variant (IBM037 -> IBM037-B)\n"
+        + "  --lrecl    fixed-length records of N bytes; without --charset the charset\n"
+        + "             is ISO-8859-1; a non-one-to-one charset opens in VIEW with a\n"
+        + "             notice; --view forces read-only\n"
         + "  --model    screen model: 2 = 80x24, 3 = 80x32, 4 = 80x43, 5 = 132x27,\n"
         + "             or CxR with 40 <= C <= 255 and 12 <= R <= 64 (e.g. 100x40)\n"
         + "  --swap-dir  existing writable directory for the edit journal (default:\n"
@@ -58,8 +63,10 @@ public class App {
     boolean editLarge;
     boolean atSet;
     int atX, atY;
-    /** Read charset from --charset; null = the Charset File setting. */
+    /** Read/write charset from --charset; null = the Charset File setting. */
     Charset charset;
+    /** Nome grezzo di --charset, validato dopo il parsing (dipende da --lrecl). */
+    String charsetName;
     /** Fixed record length in bytes from --lrecl; 0 = text lines. */
     int lrecl;
     /** Charset policy for --lrecl (null without --lrecl). */
@@ -91,11 +98,7 @@ public class App {
           i += 2;
         } else if ("--charset".equals(a)) {
           if (i + 1 >= args.length) return c.fail("--charset needs a name");
-          Charset fixed = FixedCharsets.fromName(args[++i]);
-          if (fixed == null) return c.fail("unsupported charset: " + args[i]
-              + " (a single-byte charset is required, e.g. ISO-8859-1/latin1,"
-              + " IBM037, IBM280, IBM1047, IBM037-B)");
-          c.charset = fixed;
+          c.charsetName = args[++i]; // validato dopo: dipende da --lrecl
         } else if ("--lrecl".equals(a)) {
           if (i + 1 >= args.length) return c.fail("--lrecl needs a number");
           String v = args[++i].trim();
@@ -130,6 +133,21 @@ public class App {
         }
       }
       if (c.lrecl > 0 && c.file == null) return c.fail("--lrecl needs a file to open");
+      if (c.charsetName != null) {
+        if (c.lrecl > 0) {
+          Charset cs = FixedCharsets.fromName(c.charsetName);
+          if (cs == null) return c.fail("unsupported charset: " + c.charsetName
+              + " (fixed records require a single-byte charset, e.g. ISO-8859-1/latin1,"
+              + " IBM037, IBM280, IBM1047, IBM037-B)");
+          c.charset = cs;
+        } else {
+          Charset cs = FixedCharsets.anyFromName(c.charsetName);
+          if (cs == null || !CharsetRules.selectable(CharsetContext.FILE, cs))
+            return c.fail("unsupported --charset for a text file: " + c.charsetName
+                + " (a Charset File charset is required, e.g. UTF-8, ISO-8859-1)");
+          c.charset = cs;
+        }
+      }
       if (c.lrecl > 0) c.fixedPlan = FixedPolicy.choose(c.charset, c.view);
       return c;
     }
@@ -170,6 +188,12 @@ public class App {
         buf = emptyBuffer(file.getFileName() == null ? "UNNAMED" : file.getFileName().toString());
         System.err.println("Cannot load " + file + ": " + e.getMessage() + " - empty buffer");
       }
+      // Testo: un charset single-byte non biunivoco puo' riscrivere i byte al
+      // salvataggio. EBCDIC e multibyte non arrivano qui: --charset li rifiuta.
+      if (cli.lrecl == 0 && cli.charset != null) {
+        String warning = OpenSpecialOptions.textWarning(cli.charset);
+        if (!warning.isEmpty()) buf.setOpenNote(warning);
+      }
     } else {
       // No argument: a truly empty new file (no data lines, so the panel shows only
       // Top and Bottom of Data). file=null, so SAVE behaves as Save As.
@@ -182,14 +206,20 @@ public class App {
     // quella forzata e il menu Screen mostra la spunta giusta (un CxR fuori dai
     // quattro modelli compare come voce in piu').
     final ScreenGeometry model = cli.model;
-    // --charset: la finestra lo usa anche come Charset Hex (menu, nibble,
-    // FIND X'..'), senza riscrivere la preferenza: senza --charset resta quella
-    final Charset openingCharset = cli.charset;
+    // --charset: testo = charset di Charset File (lettura e scrittura), senza
+    // toccare Hex; fixed = charset effettivo dei record, allineato anche in Hex.
+    final Charset openingFileCharset = cli.lrecl > 0
+        ? (cli.fixedPlan != null ? cli.fixedPlan.readCharset : cli.charset)
+        : cli.charset;
+    final Charset openingHexCharset = cli.lrecl > 0 ? openingFileCharset : null;
+    // Sessione clipboard: registro dell'istanza, pulizia delle clipboard orfane
+    // all'avvio e hook di uscita. Se non e' disponibile (home in sola lettura)
+    // le clipboard funzionano lo stesso, senza garbage collector.
+    mvsedit.edit.ClipSession.get();
     SwingUtilities.invokeLater(() -> {
       EditController c = model != null
-          ? new EditController(fbuf, ffile, model)
-          : new EditController(fbuf, ffile);
-      c.setOpeningCharset(openingCharset);
+          ? new EditController(fbuf, ffile, model, openingFileCharset, openingHexCharset)
+          : new EditController(fbuf, ffile, openingFileCharset, openingHexCharset);
       if (at != null) c.showAt(at[0], at[1]);
       else c.show();
     });

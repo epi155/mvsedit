@@ -1,8 +1,11 @@
 package mvsedit.control;
 
-import java.util.Locale;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import java.util.Locale;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The CANCEL (Ctrl+W) confirmation popup: short title, two-line message. */
 public class CancelDialogTest {

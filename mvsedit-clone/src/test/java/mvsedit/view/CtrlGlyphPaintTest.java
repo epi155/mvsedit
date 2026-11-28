@@ -2,10 +2,13 @@ package mvsedit.view;
 
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
-import java.awt.Graphics2D;
-import java.awt.image.BufferedImage;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import java.awt.*;
+import java.awt.image.BufferedImage;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
  * The paint path replaces a control character with U+25A1 on the screen only:

@@ -2,7 +2,8 @@ package mvsedit.view;
 
 import mvsedit.model.TabStops;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * The virtual =TABS> row (TABS line command): the tab marks of the data columns,

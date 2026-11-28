@@ -5,6 +5,7 @@ import mvsedit.model.HexMode;
 import mvsedit.model.Line;
 import mvsedit.scroll.ScrollEngine;
 import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** HIDE display mode: no placeholder rows and an underlined preceding line. */

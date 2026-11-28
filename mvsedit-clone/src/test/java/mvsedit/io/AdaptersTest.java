@@ -1,13 +1,15 @@
 package mvsedit.io;
 
-import mvsedit.model.Buffer;
 import mvsedit.charset.CharsetSelection;
+import mvsedit.model.Buffer;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Load from bytes vs from a file: the bundled sample lives in the TEST

@@ -30,6 +30,16 @@ class InstallLayoutTest {
     InstallLayout L = InstallLayout.user(Os.WINDOWS, Paths.get("C:\\x\\mvsedit"));
     assertTrue(L.scriptPath.toString().endsWith("mvsedit.bat"));
     assertTrue(L.iconIcoPath.toString().endsWith("ispf-e-128.ico"));
+    assertNotNull(L.startMenuShortcut);
+    assertEquals(InstallLayout.SHORTCUT_NAME + ".lnk",
+        L.startMenuShortcut.getFileName().toString());
+    assertTrue(L.startMenuDir.toString().contains("Start Menu"));
+  }
+
+  @Test
+  void nonWindowsLayoutsHaveNoStartMenuShortcut() {
+    assertNull(InstallLayout.user(Os.LINUX, null).startMenuShortcut);
+    assertNull(InstallLayout.user(Os.MAC, null).startMenuShortcut);
   }
 
   @Test

@@ -1,11 +1,12 @@
 package mvsedit.view;
 
-import java.awt.Dimension;
-import java.awt.Font;
-import javax.swing.JMenuBar;
-import javax.swing.JMenuItem;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import javax.swing.*;
+import java.awt.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class BarItemWidthTest {
   private JMenuItem item(String text, int size) {

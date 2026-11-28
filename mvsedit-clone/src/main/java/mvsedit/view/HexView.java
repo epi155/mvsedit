@@ -2,13 +2,10 @@ package mvsedit.view;
 
 import mvsedit.model.HexEdit;
 import mvsedit.model.HexMode;
+
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.Charset;
-import java.nio.charset.CharsetEncoder;
-import java.nio.charset.CodingErrorAction;
-import java.nio.charset.StandardCharsets;
+import java.nio.charset.*;
 
 /**
  * The two hexadecimal rows of an HX/HXX record (pure, headless-testable).
@@ -151,13 +148,28 @@ public final class HexView {
    */
   public static char nibbleAt(String text, int col, boolean high, Charset cs,
       int formalFrom, int lrecl) {
-    if (isFormal(col, formalFrom, lrecl)) return ' ';
+    if (isBlank(col, formalFrom, lrecl)) return ' ';
     return nibbleAt(text, col, high, cs);
   }
 
   /** True when {@code col} is inside the formal padding {@code [formalFrom, lrecl)}. */
   public static boolean isFormal(int col, int formalFrom, int lrecl) {
     return lrecl > 0 && col >= formalFrom && col < lrecl;
+  }
+
+  /**
+   * True when {@code col} lies past the end of the record ({@code lrecl}): the
+   * cells to the right of a narrow record show no nibble at all, like the
+   * formal padding of {@code NULLS ON}. {@code lrecl <= 0} means "no record
+   * width" (the old behaviour: every visible column has a byte).
+   */
+  public static boolean isBeyondRecord(int col, int lrecl) {
+    return lrecl > 0 && col >= lrecl;
+  }
+
+  /** True when the column shows no nibble: formal padding or past the record. */
+  private static boolean isBlank(int col, int formalFrom, int lrecl) {
+    return isFormal(col, formalFrom, lrecl) || isBeyondRecord(col, lrecl);
   }
 
   // ------------------------------------------------------------------
@@ -205,28 +217,60 @@ public final class HexView {
     return nibbleAt(b, high);
   }
 
+  /**
+   * The digit shown at {@code col} of a byte record: the file byte, {@code pad}
+   * up to {@code lrecl}, then a blank past the record.
+   */
+  public static char nibbleAt(byte[] bytes, int col, boolean high, int pad, int lrecl) {
+    if (isBeyondRecord(col, lrecl)) return ' ';
+    return nibbleAt(bytes, col, high, pad);
+  }
+
   /** One nibble row of the byte record {@code bytes[from .. from+width)}. */
   public static String nibbles(byte[] bytes, int from, int width, boolean high, int pad) {
+    return nibbles(bytes, from, width, high, pad, 0);
+  }
+
+  /**
+   * One nibble row of a byte record: the bytes inside {@code lrecl} (with
+   * {@code pad} for a short last record), blanks past the record.
+   */
+  public static String nibbles(byte[] bytes, int from, int width, boolean high, int pad,
+      int lrecl) {
     int w = Math.max(0, width);
     StringBuilder sb = new StringBuilder(w);
-    for (int k = 0; k < w; k++) sb.append(nibbleAt(bytes, from + k, high, pad));
+    for (int k = 0; k < w; k++) sb.append(nibbleAt(bytes, from + k, high, pad, lrecl));
     return sb.toString();
   }
 
   /** The hexadecimal string (two characters per byte) of a byte record. */
   public static String hexString(byte[] bytes, int from, int width, int pad) {
+    return hexString(bytes, from, width, pad, 0);
+  }
+
+  /** The hexadecimal string of a byte record: blanks (two per cell) past {@code lrecl}. */
+  public static String hexString(byte[] bytes, int from, int width, int pad, int lrecl) {
     int w = Math.max(0, width);
     StringBuilder sb = new StringBuilder(w * 2);
     for (int k = 0; k < w; k++) {
-      int b = byteAt(bytes, from + k, pad);
-      sb.append(DIGITS[(b >> 4) & 0x0F]).append(DIGITS[b & 0x0F]);
+      if (isBeyondRecord(from + k, lrecl)) {
+        sb.append("  ");
+      } else {
+        int b = byteAt(bytes, from + k, pad);
+        sb.append(DIGITS[(b >> 4) & 0x0F]).append(DIGITS[b & 0x0F]);
+      }
     }
     return sb.toString();
   }
 
   /** The two rows of the DATA format for a byte record. */
   public static String[] dataRows(byte[] bytes, int from, int width, int pad) {
-    String hex = hexString(bytes, from, width, pad);
+    return dataRows(bytes, from, width, pad, 0);
+  }
+
+  /** The two rows of the DATA format for a byte record, blanks past {@code lrecl}. */
+  public static String[] dataRows(byte[] bytes, int from, int width, int pad, int lrecl) {
+    String hex = hexString(bytes, from, width, pad, lrecl);
     int w = Math.max(0, width);
     String first = hex.length() <= w ? hex : hex.substring(0, w);
     String second = hex.length() <= w ? "" : hex.substring(w, Math.min(hex.length(), 2 * w));
@@ -273,7 +317,7 @@ public final class HexView {
     String s = text == null ? "" : text;
     int col = Math.max(0, from);
     for (int k = 0; k < w; k++) {
-      if (isFormal(col, formalFrom, lrecl)) {
+      if (isBlank(col, formalFrom, lrecl)) {
         sb.append(' ');
       } else {
         sb.append(nibbleAt(enc, s, col, high));
@@ -317,7 +361,7 @@ public final class HexView {
     String s = text == null ? "" : text;
     int col = Math.max(0, from);
     for (int k = 0; k < w; k++) {
-      if (isFormal(col, formalFrom, lrecl)) {
+      if (isBlank(col, formalFrom, lrecl)) {
         sb.append("  ");
       } else {
         int b = charToByte(s, col, cs);
@@ -357,13 +401,23 @@ public final class HexView {
    * of the Charset Hex), because the file record is padded with zeros.
    */
   public static String fixedNibbles(String text, int from, int width, boolean high, Charset cs) {
+    return fixedNibbles(text, from, width, high, cs, 0);
+  }
+
+  /**
+   * One nibble row of a fixed-record EDIT: {@code 0x00} padding up to
+   * {@code lrecl}, then blanks (the cells past the record show no nibble).
+   */
+  public static String fixedNibbles(String text, int from, int width, boolean high, Charset cs,
+      int lrecl) {
     int w = Math.max(0, width);
     CharsetEncoder enc = encoder(cs);
     StringBuilder sb = new StringBuilder(w);
     String s = text == null ? "" : text;
     int col = Math.max(0, from);
     for (int k = 0; k < w; k++) {
-      if (col >= s.length()) sb.append(nibbleAt(0, high));
+      if (isBeyondRecord(col, lrecl)) sb.append(' ');
+      else if (col >= s.length()) sb.append(nibbleAt(0, high));
       else sb.append(nibbleAt(enc, s, col, high));
       col += codePointLengthAt(s, col);
     }
@@ -372,7 +426,12 @@ public final class HexView {
 
   /** The two DATA rows of a fixed-record EDIT, padding {@code 0x00}. */
   public static String[] fixedDataRows(String text, int from, int width, Charset cs) {
-    String hex = fixedHexString(text, from, width, cs);
+    return fixedDataRows(text, from, width, cs, 0);
+  }
+
+  /** The two DATA rows of a fixed-record EDIT up to {@code lrecl}, then blanks. */
+  public static String[] fixedDataRows(String text, int from, int width, Charset cs, int lrecl) {
+    String hex = fixedHexString(text, from, width, cs, lrecl);
     int w = Math.max(0, width);
     String first = hex.length() <= w ? hex : hex.substring(0, w);
     String second = hex.length() <= w ? "" : hex.substring(w, Math.min(hex.length(), 2 * w));
@@ -381,12 +440,22 @@ public final class HexView {
 
   /** The hexadecimal string of a fixed-record EDIT, padding {@code 0x00}. */
   public static String fixedHexString(String text, int from, int width, Charset cs) {
+    return fixedHexString(text, from, width, cs, 0);
+  }
+
+  /**
+   * The hexadecimal string of a fixed-record EDIT: {@code 0x00} up to
+   * {@code lrecl}, blanks (two per cell) past the record.
+   */
+  public static String fixedHexString(String text, int from, int width, Charset cs, int lrecl) {
     int w = Math.max(0, width);
     StringBuilder sb = new StringBuilder(w * 2);
     String s = text == null ? "" : text;
     int col = Math.max(0, from);
     for (int k = 0; k < w; k++) {
-      if (col >= s.length()) {
+      if (isBeyondRecord(col, lrecl)) {
+        sb.append("  ");
+      } else if (col >= s.length()) {
         sb.append("00");
       } else {
         int b = charToByte(s, col, cs);

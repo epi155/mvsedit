@@ -1,20 +1,14 @@
 package mvsedit.view;
 
-import mvsedit.highlight.BlockState;
-import mvsedit.highlight.Highlighter;
-import mvsedit.highlight.Highlighters;
-import mvsedit.highlight.Language;
-import mvsedit.highlight.Token;
+import mvsedit.highlight.*;
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import java.util.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The lexed rows are cached with the highlighter state of every line: a window

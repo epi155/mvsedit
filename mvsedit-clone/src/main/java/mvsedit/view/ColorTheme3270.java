@@ -1,6 +1,6 @@
 package mvsedit.view;
 
-import java.awt.Color;
+import java.awt.*;
 
 /** 3270 green-screen palette. */
 public class ColorTheme3270 {

@@ -1,11 +1,14 @@
 package mvsedit.io.view;
 
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Soglia EDIT/VIEW: formula, campione, limiti. */
 public class OpenPolicyTest {
@@ -57,6 +60,43 @@ public class OpenPolicyTest {
     // 64 MB di overhead non stanno nel 55% di 100 MB
     assertEquals(OpenPolicy.Mode.VIEW, OpenPolicy.decide(1, 0, 100 * MB));
     assertEquals(OpenPolicy.Mode.EDIT, OpenPolicy.decide(1, 0, 128 * MB));
+  }
+
+  @Test public void otherTabsConsumeTheSharedEditBudget() {
+    long size = 100 * MB;
+    long lines = 1000;
+    long required = OpenPolicy.requiredBytes(size, lines);
+    assertEquals(OpenPolicy.Mode.EDIT, OpenPolicy.decide(size, lines, HEAP));
+    // il 55% di 1 GiB e' ~563 MiB: con 400 MiB gia' usati ne restano ~163,
+    // meno dei ~186 richiesti dal nuovo file
+    assertEquals(OpenPolicy.Mode.VIEW, OpenPolicy.decide(size, lines, HEAP, 400 * MB));
+    assertEquals(OpenPolicy.Mode.EDIT, OpenPolicy.decide(size, lines, HEAP, 300 * MB));
+    assertEquals(OpenPolicy.Mode.EDIT, OpenPolicy.decide(size, lines, HEAP, 0));
+    // un valore negativo non regala heap
+    assertEquals(OpenPolicy.decide(size, lines, HEAP), OpenPolicy.decide(size, lines, HEAP, -100));
+    assertEquals(0, OpenPolicy.editBudget(0, 0));
+    assertEquals(0, OpenPolicy.editBudget(HEAP, HEAP));
+    assertEquals((long) (HEAP * OpenPolicy.EDIT_HEAP_FRACTION),
+        OpenPolicy.editBudget(HEAP, 0));
+    assertTrue(required > OpenPolicy.editBudget(HEAP, 400 * MB));
+  }
+
+  @Test public void fixedDecisionHonoursTheSharedBudget() {
+    long size = 100 * MB;
+    assertEquals(OpenPolicy.Mode.EDIT, OpenPolicy.decideFixed(size, 20_000, HEAP).mode);
+    assertEquals(OpenPolicy.Mode.VIEW,
+        OpenPolicy.decideFixed(size, 20_000, HEAP, 400 * MB).mode);
+  }
+
+  @Test public void viewCacheIsSplitAmongTabsButNeverBelowFourMiB() {
+    assertEquals(64 * MB, OpenPolicy.viewCacheBytes(HEAP, 1));
+    assertEquals(32 * MB, OpenPolicy.viewCacheBytes(HEAP, 2));
+    assertEquals(16 * MB, OpenPolicy.viewCacheBytes(HEAP, 4));
+    assertEquals(4 * MB, OpenPolicy.viewCacheBytes(HEAP, 100));
+    assertEquals(64 * MB, OpenPolicy.viewCacheBytes(HEAP, 0)); // nessun tab: come uno
+    // heap piccolo: base 4 MiB, mai meno
+    assertEquals(4 * MB, OpenPolicy.viewCacheBytes(64 * MB, 10));
+    assertEquals(16 * MB, OpenPolicy.viewCacheBytes(0, 1)); // fallback
   }
 
   @Test public void sampleCountsCrLfOnceAndHandlesTruncation() throws Exception {

@@ -2,31 +2,32 @@ package mvsedit.control;
 
 import mvsedit.view.CmdRow;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
 import static mvsedit.control.ScreenCursor.Area.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 /** 3270 cursor rules: arrows/TAB move the cursor, never the text. */
 public class ScreenCursorTest {
   // 100-line file at top: top marker shown, bottom hidden (80-col screen)
   private ScreenCursor.View top() {
-    return new ScreenCursor.View(0, 22, 72, 100, 0, 73, true, false, 80, 80, 0,
+    return new ScreenCursor.View(0, 22, 72, 100, 0, 73, true, false, 80, 0,
         new boolean[100], 0, 21);
   }
   // last page: bottom marker shown, 2 spare rows below it
   private ScreenCursor.View end() {
-    return new ScreenCursor.View(90, 22, 72, 100, 0, 73, false, true, 80, 80, 2,
+    return new ScreenCursor.View(90, 22, 72, 100, 0, 73, false, true, 80, 2,
         new boolean[100], 90, 99);
   }
   // F8 pressed until only Bottom of Data is left: no data row is painted and
   // topLine is one past the last row (100), with the spare rows below it.
   private ScreenCursor.View tailOnly() {
-    return new ScreenCursor.View(100, 22, 72, 100, 0, 73, false, true, 80, 80, 19,
+    return new ScreenCursor.View(100, 22, 72, 100, 0, 73, false, true, 80, 19,
         new boolean[100], 100, 100);
   }
 
   @Test public void theDataColumnIsRelativeToTheVisibleWindow() {
     // the text is scrolled right (leftCol 8): the cursor works in SCREEN columns
-    ScreenCursor.View v = new ScreenCursor.View(0, 22, 72, 100, 8, 72, true, false, 80, 80, 0,
+    ScreenCursor.View v = new ScreenCursor.View(0, 22, 72, 100, 8, 72, true, false, 80, 0,
         new boolean[100], 0, 21);
     ScreenCursor c = ScreenCursor.atData(0, 0); // the first VISIBLE cell
     assertEquals(8, c.getCol()); // not 8 + leftCol
@@ -40,10 +41,7 @@ public class ScreenCursorTest {
     ScreenCursor.View v = top();
     ScreenCursor c = ScreenCursor.atData(21, 0); // last visible data row
     c.down(v);
-    assertEquals(TITLE, c.getArea()); // wrap across the screen, same column
-    assertEquals(8, c.getCol());
-    c.down(v);
-    assertEquals(COMMAND, c.getArea()); // then command row, column kept
+    assertEquals(COMMAND, c.getArea()); // wrap across the screen, same column
     assertEquals(8, c.getCol());
     c.down(v);
     assertEquals(TOPMARK, c.getArea()); // then top marker
@@ -62,9 +60,7 @@ public class ScreenCursorTest {
     assertEquals(COMMAND, c.getArea());
     assertEquals(15, c.getCol());
     c.up(v);
-    assertEquals(TITLE, c.getArea());
-    c.up(v);
-    assertEquals(DATA, c.getArea()); // wrap to last visible data row
+    assertEquals(DATA, c.getArea()); // the command row is the top: wrap to the last row
     assertEquals(21, c.getRow());
   }
 
@@ -72,11 +68,8 @@ public class ScreenCursorTest {
     ScreenCursor.View v = top();
     ScreenCursor c = ScreenCursor.atData(21, 63); // screen col 71
     c.down(v);
-    assertEquals(TITLE, c.getArea());
-    assertEquals(71, c.getCol()); // no clamping on full-width rows
-    c.down(v);
     assertEquals(COMMAND, c.getArea());
-    assertEquals(71, c.getCol());
+    assertEquals(71, c.getCol()); // no clamping up to the last command column
   }
 
   @Test public void bottomMarkerReachedGoingDown() {
@@ -92,7 +85,7 @@ public class ScreenCursorTest {
     assertEquals(BELOW, c.getArea());
     assertEquals(2, c.getRow());
     c.down(v);
-    assertEquals(TITLE, c.getArea()); // past the last spare row: wrap to row 1
+    assertEquals(COMMAND, c.getArea()); // past the last spare row: wrap to the command row
     c.up(v);
     assertEquals(BOTMARK, c.getArea()); // marker stays UP-reachable from the top
     c.up(v);
@@ -111,17 +104,17 @@ public class ScreenCursorTest {
     assertEquals(10, c.getCol());
     assertTrue(ScreenCursor.atBelow(1, 0).isProtected()); // typing below locks
     // no spare rows: bottom marker exits straight to row 1
-    ScreenCursor.View tight = new ScreenCursor.View(90, 22, 72, 100, 0, 73, false, true, 80, 80, 0,
+    ScreenCursor.View tight = new ScreenCursor.View(90, 22, 72, 100, 0, 73, false, true, 80, 0,
         new boolean[100], 90, 99);
     ScreenCursor d = ScreenCursor.atBotMarker(5);
     d.down(tight);
-    assertEquals(TITLE, d.getArea());
+    assertEquals(COMMAND, d.getArea());
   }
 
   @Test public void arrowsSkipHiddenRows() {
     boolean[] ex = new boolean[100];
     ex[5] = ex[6] = ex[7] = true; // hidden run
-    ScreenCursor.View v = new ScreenCursor.View(0, 22, 72, 100, 0, 73, true, false, 80, 80, 0,
+    ScreenCursor.View v = new ScreenCursor.View(0, 22, 72, 100, 0, 73, true, false, 80, 0,
         ex, 0, 21);
     ScreenCursor c = ScreenCursor.atData(4, 10);
     c.down(v);
@@ -268,7 +261,7 @@ public class ScreenCursorTest {
 
   @Test public void twoMarkersWithNoVisibleDataSkipStraightToBottom() {
     // top=0 with every row hidden: only the two markers are painted
-    ScreenCursor.View v = new ScreenCursor.View(0, 22, 72, 100, 0, 73, true, true, 80, 80, 19,
+    ScreenCursor.View v = new ScreenCursor.View(0, 22, 72, 100, 0, 73, true, true, 80, 19,
         new boolean[100], 100, 100);
     ScreenCursor t = ScreenCursor.atTopMarker(1);
     t.tab(v);
@@ -283,7 +276,6 @@ public class ScreenCursorTest {
   }
 
   @Test public void protectedCells() {
-    assertTrue(ScreenCursor.atTitle(3).isProtected());
     // marker prefix cells are writable command cells, gap on is protected
     // the marker command field is at cols 2-7: writable there, protected on
     assertFalse(ScreenCursor.atTopMarker(1).isProtected());
@@ -307,7 +299,7 @@ public class ScreenCursorTest {
   private ScreenCursor.View withRuler(int... rows) {
     boolean[] rul = new boolean[100];
     for (int r : rows) rul[r] = true;
-    return new ScreenCursor.View(0, 22, 72, 100, 0, 73, true, false, 80, 80, 0,
+    return new ScreenCursor.View(0, 22, 72, 100, 0, 73, true, false, 80, 0,
         new boolean[100], 0, 21, rul);
   }
 
@@ -355,7 +347,7 @@ public class ScreenCursorTest {
   private ScreenCursor.View withBnds(int... rows) {
     boolean[] bnds = new boolean[100];
     for (int r : rows) bnds[r] = true;
-    return new ScreenCursor.View(0, 22, 72, 100, 0, 73, true, false, 80, 80, 0,
+    return new ScreenCursor.View(0, 22, 72, 100, 0, 73, true, false, 80, 0,
         new boolean[100], 0, 21, null, null, bnds);
   }
 
@@ -399,7 +391,7 @@ public class ScreenCursorTest {
     boolean[] bnds = new boolean[100];
     rul[2] = true;
     bnds[2] = true;
-    ScreenCursor.View v = new ScreenCursor.View(0, 22, 72, 100, 0, 73, true, false, 80, 80, 0,
+    ScreenCursor.View v = new ScreenCursor.View(0, 22, 72, 100, 0, 73, true, false, 80, 0,
         new boolean[100], 0, 21, rul, null, bnds);
     // up from the data row: the boundary row is the closest one
     ScreenCursor c = ScreenCursor.atData(2, 10);
@@ -416,7 +408,7 @@ public class ScreenCursorTest {
   private ScreenCursor.View withPlace() {
     boolean[] ex = new boolean[100];
     ex[5] = ex[6] = ex[7] = true;
-    return new ScreenCursor.View(0, 22, 72, 100, 0, 73, true, false, 80, 80, 0,
+    return new ScreenCursor.View(0, 22, 72, 100, 0, 73, true, false, 80, 0,
         ex, 0, 21, null, new int[]{5});
   }
 
@@ -469,7 +461,7 @@ public class ScreenCursorTest {
   @Test public void topMarkerSeesLeadingPlaceholder() {
     boolean[] ex = new boolean[100];
     ex[0] = ex[1] = true; // excluded from line 1: the window opens on the run
-    ScreenCursor.View v = new ScreenCursor.View(0, 22, 72, 100, 0, 73, true, false, 80, 80, 0,
+    ScreenCursor.View v = new ScreenCursor.View(0, 22, 72, 100, 0, 73, true, false, 80, 0,
         ex, 2, 21, null, new int[]{0});
     ScreenCursor c = ScreenCursor.atTopMarker(3);
     c.down(v);
@@ -493,7 +485,7 @@ public class ScreenCursorTest {
   // ---- empty file: Top and Bottom markers only ----
 
   private ScreenCursor.View empty() {
-    return new ScreenCursor.View(0, 22, 72, 0, 0, 73, true, true, 80, 80, 0,
+    return new ScreenCursor.View(0, 22, 72, 0, 0, 73, true, true, 80, 0,
         new boolean[0], 0, 0);
   }
 
@@ -534,7 +526,7 @@ public class ScreenCursorTest {
 
   private ScreenCursor.View hex(int size, boolean showBottom, mvsedit.model.HexMode mode,
       mvsedit.model.HexEdit edit) {
-    return new ScreenCursor.View(0, 22, 72, size, 0, 72, true, showBottom, 80, 80, 0,
+    return new ScreenCursor.View(0, 22, 72, size, 0, 72, true, showBottom, 80, 0,
         mvsedit.view.RowFlags.NONE, 0, size - 1, null, mode, edit);
   }
 

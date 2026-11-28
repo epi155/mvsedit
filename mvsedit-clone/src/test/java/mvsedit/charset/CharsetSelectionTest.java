@@ -1,8 +1,10 @@
 package mvsedit.charset;
 
+import org.junit.jupiter.api.Test;
+
 import java.util.List;
 import java.util.prefs.Preferences;
-import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**

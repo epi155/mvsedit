@@ -1,6 +1,7 @@
 package mvsedit.install;
 
 import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** The macOS bundle metadata and the ICNS icon wrapper. */

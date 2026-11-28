@@ -3,8 +3,8 @@ package mvsedit.io.view;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
-import java.nio.file.Path;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 
 /**
@@ -13,8 +13,17 @@ import java.nio.file.StandardOpenOption;
  *
  * <pre>
  *   stimato = 1.2 * dimensione + 1800 * righe_stimate + 64 MiB
- *   EDIT se stimato &lt;= 55% dell'heap massimo  E  dimensione &lt;= 256 MiB
+ *   disponibile = 55% dell'heap massimo - memoria stimata degli ALTRI tab
+ *   EDIT se stimato &lt;= disponibile  E  dimensione &lt;= 256 MiB
  * </pre>
+ *
+ * <p>Con i tab la frazione dell'heap non e' piu' per singolo file: ogni nuovo
+ * EDIT deve stare nel 55% <b>complessivo</b>, tolta la memoria gia' occupata
+ * dai buffer aperti (EDIT in memoria, cache delle VIEW, testo degli EDIT su
+ * disco). Senza questo termine due file da 55% dell'heap verrebbero entrambi
+ * accettati e il secondo manderebbe la JVM in OutOfMemory. La memoria dei tab
+ * si stima con {@code Buffer.memoryBytes()} e viene passata dal controller
+ * (0 per il primo file, aperto prima che la finestra esista).
  *
  * Il termine per riga copre la lista di {@code Line} (testo, terminatore,
  * overhead per riga); quello per byte copre testo e overhead. L'undo non entra
@@ -70,10 +79,40 @@ public final class OpenPolicy {
 
   /** EDIT o VIEW secondo la regola; {@code maxHeap} da {@code Runtime.maxMemory()}. */
   public static Mode decide(long size, long estimatedLines, long maxHeap) {
+    return decide(size, estimatedLines, maxHeap, 0);
+  }
+
+  /**
+   * Come {@link #decide(long, long, long)} togliendo dal budget la memoria
+   * gia' occupata dagli altri tab aperti ({@code usedBytes},
+   * {@code Buffer.memoryBytes()}).
+   */
+  public static Mode decide(long size, long estimatedLines, long maxHeap, long usedBytes) {
     if (size > MAX_EDIT_BYTES) return Mode.VIEW;
-    if (maxHeap <= 0) return Mode.VIEW;
-    return requiredBytes(size, estimatedLines) <= (long) (maxHeap * EDIT_HEAP_FRACTION)
+    return requiredBytes(size, estimatedLines) <= editBudget(maxHeap, usedBytes)
         ? Mode.EDIT : Mode.VIEW;
+  }
+
+  /** Byte ancora disponibili per un EDIT in memoria, tolti gli altri tab. */
+  public static long editBudget(long maxHeap, long usedBytes) {
+    if (maxHeap <= 0) return 0;
+    long total = (long) (maxHeap * EDIT_HEAP_FRACTION);
+    return Math.max(0, total - Math.max(0, usedBytes));
+  }
+
+  /**
+   * Budget di cache di una nuova VIEW quando nella finestra ci sono
+   * {@code openTabs} tab: il totale resta circa {@code min(64 MiB, heap/16)},
+   * diviso fra i tab (minimo 4 MiB). Le sessioni gia' aperte non vengono
+   * ridimensionate; il conto evita che dieci VIEW mettano in cache 64 MiB
+   * ciascuna.
+   */
+  public static long viewCacheBytes(long maxHeap, int openTabs) {
+    long base = maxHeap <= 0 ? 16L * 1024 * 1024
+        : Math.max(4L * 1024 * 1024,
+            Math.min(64L * 1024 * 1024, maxHeap / 16));
+    int n = Math.max(1, openTabs);
+    return Math.max(4L * 1024 * 1024, base / n);
   }
 
   /** Campione dei primi byte del file (per la stima delle righe). */
@@ -135,10 +174,16 @@ public final class OpenPolicy {
   }
 
   public static Decision decideFor(Path file, long maxHeap) throws IOException {
+    return decideFor(file, maxHeap, 0);
+  }
+
+  /** Come {@link #decideFor(Path, long)} con la memoria gia' usata dai tab. */
+  public static Decision decideFor(Path file, long maxHeap, long usedBytes) throws IOException {
     Sample s = sample(file, SAMPLE_BYTES);
     long lines = s.estimatedLines();
     long req = requiredBytes(s.fileSize, lines);
-    return new Decision(decide(s.fileSize, lines, maxHeap), s.fileSize, lines, req, maxHeap);
+    return new Decision(decide(s.fileSize, lines, maxHeap, usedBytes),
+        s.fileSize, lines, req, maxHeap);
   }
 
   /**
@@ -148,13 +193,24 @@ public final class OpenPolicy {
    * percorso testuale.
    */
   public static Decision decideFixed(long size, int lrecl, long maxHeap) {
+    return decideFixed(size, lrecl, maxHeap, 0);
+  }
+
+  /** Come {@link #decideFixed(long, int, long)} con la memoria gia' usata. */
+  public static Decision decideFixed(long size, int lrecl, long maxHeap, long usedBytes) {
     long lines = size <= 0 || lrecl <= 0 ? 0 : (size + lrecl - 1) / lrecl;
     long req = requiredBytes(size, lines);
-    return new Decision(decide(size, lines, maxHeap), size, lines, req, maxHeap);
+    return new Decision(decide(size, lines, maxHeap, usedBytes), size, lines, req, maxHeap);
   }
 
   /** Come {@link #decideFixed(long, int, long)} ma legge la dimensione dal file. */
   public static Decision decideFixedFor(Path file, int lrecl, long maxHeap) throws IOException {
     return decideFixed(Files.size(file), lrecl, maxHeap);
+  }
+
+  /** Come {@link #decideFixedFor(Path, int, long)} con la memoria gia' usata. */
+  public static Decision decideFixedFor(Path file, int lrecl, long maxHeap, long usedBytes)
+      throws IOException {
+    return decideFixed(Files.size(file), lrecl, maxHeap, usedBytes);
   }
 }

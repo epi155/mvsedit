@@ -4,13 +4,15 @@ import mvsedit.io.view.ViewSession;
 import mvsedit.model.Buffer;
 import mvsedit.prefix.PrefixEngine;
 import mvsedit.primary.PrimaryEngine;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**

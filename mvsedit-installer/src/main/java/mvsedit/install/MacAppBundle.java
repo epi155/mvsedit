@@ -26,7 +26,7 @@ public final class MacAppBundle {
    * marketing version. B1 starts at 100 (rebuilds 101, 102, ...), B2 at 200,
    * the stable 1.0.0 at 300.
    */
-  public static final String BUILD_NUMBER = "100";
+  public static final String BUILD_NUMBER = "200";
 
   private MacAppBundle() {}
 

@@ -8,21 +8,21 @@ import mvsedit.view.VisibleLines;
  * Pure 3270 cursor model: arrows and TAB move the cursor, never the text
  * (only F7/F8/F10/F11 scroll, via ScrollEngine). Headless-testable.
  *
- * Screen order top to bottom: TITLE, COMMAND row, data area
- * ([TOPMARK] + data rows + [BOTMARK]). The bottom status bar is outside the
- * screen (like the top menus): it is never a cursor stop.
+ * Screen order top to bottom: COMMAND row, data area
+ * ([TOPMARK] + data rows + [BOTMARK]). The tab bar, the emulator menu bar and
+ * the status bar are outside the screen: they are never cursor stops.
  * The command row is one addressable row 0..cols-1 (labels included,
  * protected on write); DATA columns are screen columns: 0-5 prefix,
  * 6 gap (protected), 7+ data.
  */
 public class ScreenCursor {
-  public enum Area { TITLE, COMMAND, DATA, TOPMARK, BOTMARK, BELOW, RULER, PLACE, BNDS, TABS, MASK, HEX }
+  public enum Area { COMMAND, DATA, TOPMARK, BOTMARK, BELOW, RULER, PLACE, BNDS, TABS, MASK, HEX }
 
   /** Screen snapshot needed for moves (viewport is read-only here). */
   public static class View {
     public final int topLine, pageCap, dataWidth, size, leftCol, visCols;
     public final boolean showTop, showBottom;
-    public final int titleLen, cols;
+    public final int cols;
     /** Spare blank rows below the bottom marker (0 when the marker is hidden). */
     public final int belowCap;
     /** The row flags, read on demand (excluded / ruler / boundary rows). */
@@ -38,41 +38,41 @@ public class ScreenCursor {
     public final mvsedit.model.HexEdit hexEdit;
 
     public View(int topLine, int pageCap, int dataWidth, int size, int leftCol, int visCols,
-        boolean showTop, boolean showBottom, int titleLen, int cols, int belowCap,
+        boolean showTop, boolean showBottom, int cols, int belowCap,
         boolean[] excluded, int firstVis, int lastVis) {
       this(topLine, pageCap, dataWidth, size, leftCol, visCols, showTop, showBottom,
-          titleLen, cols, belowCap, excluded, firstVis, lastVis, null);
+          cols, belowCap, excluded, firstVis, lastVis, null);
     }
 
     public View(int topLine, int pageCap, int dataWidth, int size, int leftCol, int visCols,
-        boolean showTop, boolean showBottom, int titleLen, int cols, int belowCap,
+        boolean showTop, boolean showBottom, int cols, int belowCap,
         boolean[] excluded, int firstVis, int lastVis, boolean[] rulerAbove) {
       this(topLine, pageCap, dataWidth, size, leftCol, visCols, showTop, showBottom,
-          titleLen, cols, belowCap, excluded, firstVis, lastVis, rulerAbove, null);
+          cols, belowCap, excluded, firstVis, lastVis, rulerAbove, null);
     }
 
     public View(int topLine, int pageCap, int dataWidth, int size, int leftCol, int visCols,
-        boolean showTop, boolean showBottom, int titleLen, int cols, int belowCap,
+        boolean showTop, boolean showBottom, int cols, int belowCap,
         boolean[] excluded, int firstVis, int lastVis, boolean[] rulerAbove, int[] gapRows) {
       this(topLine, pageCap, dataWidth, size, leftCol, visCols, showTop, showBottom,
-          titleLen, cols, belowCap, excluded, firstVis, lastVis, rulerAbove, gapRows, null);
+          cols, belowCap, excluded, firstVis, lastVis, rulerAbove, gapRows, null);
     }
 
     /** Full snapshot: the =BNDS> boundary rows are addressable cursor stops. */
     public View(int topLine, int pageCap, int dataWidth, int size, int leftCol, int visCols,
-        boolean showTop, boolean showBottom, int titleLen, int cols, int belowCap,
+        boolean showTop, boolean showBottom, int cols, int belowCap,
         boolean[] excluded, int firstVis, int lastVis, boolean[] rulerAbove, int[] gapRows,
         boolean[] bndsAbove) {
       this(topLine, pageCap, dataWidth, size, leftCol, visCols, showTop, showBottom,
-          titleLen, cols, belowCap,
+          cols, belowCap,
           mvsedit.view.RowFlags.of(excluded, rulerAbove, null, bndsAbove), firstVis, lastVis, gapRows);
     }
 
     /** Full snapshot with the row flags read on demand (no whole-buffer arrays). */
     public View(int topLine, int pageCap, int dataWidth, int size, int leftCol, int visCols,
-        boolean showTop, boolean showBottom, int titleLen, int cols, int belowCap,
+        boolean showTop, boolean showBottom, int cols, int belowCap,
         mvsedit.view.RowFlags flags, int firstVis, int lastVis, int[] gapRows) {
-      this(topLine, pageCap, dataWidth, size, leftCol, visCols, showTop, showBottom, titleLen,
+      this(topLine, pageCap, dataWidth, size, leftCol, visCols, showTop, showBottom,
           cols, belowCap, flags, firstVis, lastVis, gapRows, null, null);
     }
 
@@ -82,13 +82,13 @@ public class ScreenCursor {
      * protected, like every other read-only cell, in HEX RO and HEX DATA).
      */
     public View(int topLine, int pageCap, int dataWidth, int size, int leftCol, int visCols,
-        boolean showTop, boolean showBottom, int titleLen, int cols, int belowCap,
+        boolean showTop, boolean showBottom, int cols, int belowCap,
         mvsedit.view.RowFlags flags, int firstVis, int lastVis, int[] gapRows,
         mvsedit.model.HexMode hexMode, mvsedit.model.HexEdit hexEdit) {
       this.topLine = topLine; this.pageCap = pageCap; this.dataWidth = dataWidth;
       this.size = size; this.leftCol = leftCol; this.visCols = visCols;
       this.showTop = showTop; this.showBottom = showBottom;
-      this.titleLen = titleLen; this.cols = cols;
+      this.cols = cols;
       this.belowCap = Math.max(0, belowCap);
       this.flags = flags == null ? mvsedit.view.RowFlags.NONE : flags;
       this.firstVis = firstVis;
@@ -182,7 +182,6 @@ public class ScreenCursor {
 
   private ScreenCursor(Area a, int r, int c) { area = a; row = r; col = Math.max(0, c); }
 
-  public static ScreenCursor atTitle(int c) { return new ScreenCursor(Area.TITLE, 0, c); }
   public static ScreenCursor atCommand(int c) { return new ScreenCursor(Area.COMMAND, 0, c); }
   /** The prefix field: {@code pc} is the cell index (0-5), cols 2-7 of the screen. */
   public static ScreenCursor atPrefix(int row, int pc) {
@@ -251,7 +250,7 @@ public class ScreenCursor {
    *  blank rows below the bottom marker are fully protected. */
   public boolean isProtected() {
     switch (area) {
-      case TITLE: case BELOW: case RULER: return true;
+      case BELOW: case RULER: return true;
       case BNDS: return false; // the bound markers are typed here
       case TABS: return false; // the tab marks are typed here
       case MASK: return false; // the mask text is typed here
@@ -268,8 +267,6 @@ public class ScreenCursor {
     }
   }
 
-  private static int caret(int c, int len) { return Math.max(0, Math.min(Math.max(0, len), c)); }
-
   /** Area of the first virtual row above a line: 1 ruler, 2 BNDS, 3 TABS, 4 MASK. */
   private static Area virtualArea(int marker) {
     return marker == 1 ? Area.RULER : marker == 2 ? Area.BNDS : marker == 3 ? Area.TABS
@@ -278,12 +275,12 @@ public class ScreenCursor {
 
   public void up(View v) {
     switch (area) {
-      case TITLE:
-        // wrap across the screen to the bottom of the data area
+      case COMMAND:
+        // the command row is the top of the cycle: wrap across the screen to
+        // the bottom of the data area
         if (v.showBottom) { area = Area.BOTMARK; col = Math.min(col, v.maxScreenCol()); }
         else { area = Area.DATA; row = v.lastVisible(); col = Math.min(col, v.maxScreenCol()); }
         break;
-      case COMMAND: area = Area.TITLE; col = caret(col, v.titleLen); break;
       case TOPMARK: area = Area.COMMAND; col = Math.min(col, v.rowMax()); break;
       case DATA: {
         // the virtual rows above the line (ruler, boundary, tabs, mask) are
@@ -382,7 +379,6 @@ public class ScreenCursor {
 
   public void down(View v) {
     switch (area) {
-      case TITLE: area = Area.COMMAND; col = Math.min(col, v.rowMax()); break;
       case COMMAND:
         if (v.showTop) { area = Area.TOPMARK; col = Math.min(col, v.maxScreenCol()); }
         else if (v.hasGap(v.topLine)) { // leading placeholder under the command row
@@ -390,7 +386,7 @@ public class ScreenCursor {
         }
         else if (!v.hasVisibleData()) { // only Bottom of Data (or nothing) is drawn
           if (v.showBottom) { area = Area.BOTMARK; col = Math.min(col, v.maxScreenCol()); }
-          else { area = Area.TITLE; col = caret(col, v.titleLen); }
+          else { area = Area.COMMAND; col = Math.min(col, v.rowMax()); }
         }
         else {
           int m = v.firstVirtual(v.firstVisible());
@@ -400,7 +396,7 @@ public class ScreenCursor {
       case TOPMARK:
         if (v.size <= 0) { // empty file: top marker -> bottom marker
           if (v.showBottom) { area = Area.BOTMARK; col = Math.min(col, v.maxScreenCol()); }
-          else { area = Area.TITLE; col = caret(col, v.titleLen); }
+          else { area = Area.COMMAND; col = Math.min(col, v.rowMax()); }
           break;
         }
         if (v.hasGap(v.topLine)) { // the window opens on a collapsed hidden run
@@ -408,7 +404,7 @@ public class ScreenCursor {
         }
         else if (!v.hasVisibleData()) { // no data row between the two markers
           if (v.showBottom) { area = Area.BOTMARK; col = Math.min(col, v.maxScreenCol()); }
-          else { area = Area.TITLE; col = caret(col, v.titleLen); }
+          else { area = Area.COMMAND; col = Math.min(col, v.rowMax()); }
         }
         else {
           int m = v.firstVirtual(v.firstVisible());
@@ -428,7 +424,7 @@ public class ScreenCursor {
         }
         // leaving the last file row lands on the bottom marker when shown
         else if (v.showBottom) { area = Area.BOTMARK; col = Math.min(col, v.maxScreenCol()); }
-        else { area = Area.TITLE; col = caret(col, v.titleLen); }
+        else { area = Area.COMMAND; col = Math.min(col, v.rowMax()); }
         break;
       }
       case HEX: {
@@ -441,7 +437,7 @@ public class ScreenCursor {
           else { area = Area.DATA; row = n; col = Math.min(col, v.maxScreenCol()); }
         }
         else if (v.showBottom) { area = Area.BOTMARK; col = Math.min(col, v.maxScreenCol()); }
-        else { area = Area.TITLE; col = caret(col, v.titleLen); }
+        else { area = Area.COMMAND; col = Math.min(col, v.rowMax()); }
         break;
       }
       case PLACE: {
@@ -454,7 +450,7 @@ public class ScreenCursor {
           col = Math.min(col, v.maxScreenCol());
         }
         else if (v.showBottom) { area = Area.BOTMARK; col = Math.min(col, v.maxScreenCol()); }
-        else { area = Area.TITLE; col = caret(col, v.titleLen); }
+        else { area = Area.COMMAND; col = Math.min(col, v.rowMax()); }
         break;
       }
       case RULER:
@@ -477,18 +473,17 @@ public class ScreenCursor {
         break;
       case BOTMARK:
         if (v.belowCap > 0) { area = Area.BELOW; row = 1; col = Math.min(col, v.maxScreenCol()); }
-        else { area = Area.TITLE; col = caret(col, v.titleLen); }
+        else { area = Area.COMMAND; col = Math.min(col, v.rowMax()); }
         break;
       case BELOW:
         if (row < v.belowCap) row++;
-        else { area = Area.TITLE; col = caret(col, v.titleLen); }
+        else { area = Area.COMMAND; col = Math.min(col, v.rowMax()); }
         break;
     }
   }
 
   public void left(View v) {
     switch (area) {
-      case TITLE: col = col > 0 ? col - 1 : Math.max(0, v.titleLen); break;
       case COMMAND: col = col > 0 ? col - 1 : v.rowMax(); break;
       case DATA: case TOPMARK: case BOTMARK: case BELOW: case RULER: case PLACE: case BNDS: case TABS: case MASK:
         // the technical blank (col 1) is not addressable: the cursor stops at
@@ -506,7 +501,6 @@ public class ScreenCursor {
 
   public void right(View v) {
     switch (area) {
-      case TITLE: col = col < Math.max(0, v.titleLen) ? col + 1 : 0; break;
       case COMMAND: col = col < v.rowMax() ? col + 1 : 0; break;
       case DATA: case TOPMARK: case BOTMARK: case BELOW: case RULER: case PLACE: case BNDS: case TABS: case MASK:
         // the wrap goes to the first prefix cell, never to the technical blank
@@ -543,8 +537,6 @@ public class ScreenCursor {
         { int m = v.firstVirtual(v.firstVisible());
           area = virtualArea(m); row = v.firstVisible(); col = ScreenGrid.PREFIX_X0; } // the first prefix cell (col 2)
         break;
-      case TITLE:
-        area = Area.COMMAND; col = CmdRow.cmdStart(); break;
       case DATA: {
         int n = VisibleLines.nextData(v.flags, row + 1, v.size);
         if (n < v.size) {

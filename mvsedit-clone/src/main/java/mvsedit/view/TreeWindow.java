@@ -2,22 +2,14 @@ package mvsedit.view;
 
 import mvsedit.cobol.CobolTree;
 import mvsedit.cobol.TreeText;
-import java.awt.Color;
-import java.awt.Component;
-import java.awt.Dimension;
-import java.util.function.IntConsumer;
-import javax.swing.JFrame;
-import javax.swing.JMenuItem;
-import javax.swing.JPopupMenu;
-import javax.swing.JScrollPane;
-import javax.swing.JTextArea;
-import javax.swing.JTree;
-import javax.swing.ScrollPaneConstants;
-import javax.swing.SwingUtilities;
+
+import javax.swing.*;
 import javax.swing.tree.DefaultMutableTreeNode;
 import javax.swing.tree.DefaultTreeModel;
 import javax.swing.tree.MutableTreeNode;
 import javax.swing.tree.TreePath;
+import java.awt.*;
+import java.util.function.IntConsumer;
 
 /**
  * Output window of the TREE / JTREE commands: the PERFORM call tree of a
@@ -36,25 +28,54 @@ import javax.swing.tree.TreePath;
 public final class TreeWindow {
   private TreeWindow() {}
 
-  /** Open the window (always on the EDT). */
+  /**
+   * Character cells added by one nesting level of the Swing tree (handle plus
+   * gap). Roughly 20 px at the tree font, i.e. about three cells.
+   */
+  static final int TREE_INDENT_CELLS = 3;
+  /** Window width limits and space for borders, scrollbar and margins. */
+  static final int MIN_WIDTH = 320;
+  static final int MAX_WIDTH = 900;
+  static final int WIDTH_PADDING = 48;
+  /** Fixed window height (the tree scrolls). */
+  static final int HEIGHT = 600;
+
+  /** Open the window (always on the EDT) with the default font. */
   public static void show(CobolTree.Node root, String title, boolean interactive,
       IntConsumer gotoLine) {
-    SwingUtilities.invokeLater(() -> build(root, title, interactive, gotoLine));
+    show(root, title, interactive, gotoLine, null);
+  }
+
+  /**
+   * Open the window (always on the EDT).
+   *
+   * @param font the editor font: the tree uses its family at the menu size
+   *             ({@link FontSpec#treeSize()}), so it follows Settings > Font;
+   *             null means the default
+   */
+  public static void show(CobolTree.Node root, String title, boolean interactive,
+      IntConsumer gotoLine, FontSpec font) {
+    FontSpec spec = font == null ? new FontSpec(Fonts.pickMono(), FontSpec.DEFAULT_SIZE) : font;
+    SwingUtilities.invokeLater(() -> build(root, title, interactive, gotoLine, spec));
   }
 
   private static void build(CobolTree.Node root, String title, boolean interactive,
-      IntConsumer gotoLine) {
+      IntConsumer gotoLine, FontSpec spec) {
     JFrame frame = new JFrame(title == null || title.trim().isEmpty() ? "TREE" : title.trim());
     frame.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
+    Font font = Fonts.tree(spec);
+    Component content;
     if (interactive) {
-      JScrollPane sp = new JScrollPane(buildTree(root, gotoLine));
+      JTree tree = buildTree(root, gotoLine, spec);
+      JScrollPane sp = new JScrollPane(tree);
       sp.getViewport().setBackground(Color.WHITE);
+      content = tree;
       frame.setContentPane(sp);
     } else {
       JTextArea area = new JTextArea(TreeText.render(root));
       area.setEditable(false); // read only, but selectable and copyable
       area.setLineWrap(false);
-      area.setFont(Fonts.grid()); // the terminal font
+      area.setFont(font);
       area.setForeground(Color.BLACK);
       area.setBackground(Color.WHITE);
       area.setCaretColor(Color.BLACK);
@@ -62,11 +83,53 @@ public final class TreeWindow {
       area.setSelectedTextColor(Color.WHITE);
       JScrollPane sp = new JScrollPane(area);
       sp.setVerticalScrollBarPolicy(ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED);
+      content = area;
       frame.setContentPane(sp);
     }
-    frame.setSize(new Dimension(900, 600));
+    // The window is only as wide as the deepest line (a COBOL label plus the
+    // nesting), never the old fixed 900 px; it still grows to that cap only.
+    frame.setSize(new Dimension(widthOf(content, columns(root, interactive)), HEIGHT));
     frame.setLocationByPlatform(true);
     frame.setVisible(true);
+  }
+
+  /** Pixel width for the given content: {@link #windowWidth} with its font. */
+  private static int widthOf(Component content, int columns) {
+    FontMetrics fm = content.getFontMetrics(content.getFont());
+    return windowWidth(columns, fm.charWidth('M'));
+  }
+
+  /**
+   * How many character cells the window must show: the longest rendered line
+   * of {@link TreeText} for TREE, or the deepest node ({@code depth *
+   * TREE_INDENT_CELLS} plus its text) for JTREE. Pure, headless-testable.
+   */
+  public static int columns(CobolTree.Node root, boolean interactive) {
+    if (root == null) return 0;
+    if (!interactive) {
+      int max = 0;
+      for (String line : TreeText.render(root).split("\n"))
+        max = Math.max(max, cells(line));
+      return max;
+    }
+    return treeColumns(root, 0);
+  }
+
+  private static int treeColumns(CobolTree.Node node, int depth) {
+    int max = depth * TREE_INDENT_CELLS + cells(node.display());
+    for (CobolTree.Node child : node.children) max = Math.max(max, treeColumns(child, depth + 1));
+    return max;
+  }
+
+  /** Code points (one character = one cell, as in the editor grid). */
+  private static int cells(String s) {
+    return s == null ? 0 : s.codePointCount(0, s.length());
+  }
+
+  /** Window width in pixels, clamped to [{@link #MIN_WIDTH}, {@link #MAX_WIDTH}]. */
+  public static int windowWidth(int columns, int charWidth) {
+    long w = (long) Math.max(1, columns) * Math.max(1, charWidth) + WIDTH_PADDING;
+    return (int) Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, w));
   }
 
   /**
@@ -108,10 +171,19 @@ public final class TreeWindow {
    *                 null when the window must not offer it
    */
   static JTree buildTree(CobolTree.Node root, IntConsumer gotoLine) {
+    return buildTree(root, gotoLine, null);
+  }
+
+  /**
+   * The interactive tree with the editor font (family of the grid, menu size).
+   *
+   * @param spec editor font, or null for the default
+   */
+  static JTree buildTree(CobolTree.Node root, IntConsumer gotoLine, FontSpec spec) {
     JTree tree = new JTree(new DefaultTreeModel(toNode(root)));
     tree.setRootVisible(true);
     tree.setShowsRootHandles(true); // every PERFORM can be closed and opened
-    tree.setFont(Fonts.grid());
+    tree.setFont(spec == null ? Fonts.tree() : Fonts.tree(spec));
     tree.setForeground(Color.BLACK);
     tree.setBackground(Color.WHITE);
     tree.collapsePath(tree.getPathForRow(0)); // the tree starts closed
@@ -121,7 +193,7 @@ public final class TreeWindow {
 
   /** The tree without GOTO (tests, previews). */
   static JTree buildTree(CobolTree.Node root) {
-    return buildTree(root, null);
+    return buildTree(root, null, null);
   }
 
   /**

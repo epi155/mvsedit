@@ -1,10 +1,6 @@
 package mvsedit.model;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Map;
-import java.util.SortedSet;
-import java.util.TreeMap;
+import java.util.*;
 
 /**
  * Tabs defined on the virtual {@code =TABS>} row.

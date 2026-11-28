@@ -34,8 +34,8 @@ Optional command-line switches:
 |---|---|
 | `--view` | open the file read-only |
 | `--edit-large` | edit a file too large for memory directly on disk (no prompt) |
-| `--charset NAME` | single-byte charset used to read the file (and fixed-length records) |
-| `--lrecl N` | read the file as fixed-length records of `N` bytes (EDIT when the charset is one-to-one, otherwise VIEW) |
+| `--charset NAME` | charset of this tab: text takes any `Charset File` charset, fixed (`--lrecl`) a single-byte one |
+| `--lrecl N` | read the file as fixed-length records of `N` bytes (EDIT when the charset is one-to-one, otherwise VIEW with a notice) |
 | `--model N\|CxR` | force the 3270 screen model for this window |
 | `--at X Y` | place the window at these screen coordinates |
 
@@ -49,7 +49,11 @@ java -jar mvsedit-installer/target/install-mvsedit-1.0.0-B2-SNAPSHOT.jar
 The installer works for the current user on Linux, macOS and Windows, creates an
 `mvsedit` launcher and can associate `.cbl`/`.cob`/`.rexx`/`.jcl`/`.bms` (and
 optionally `.txt`) files with
-the editor. See [`mvsedit-installer/README.md`](mvsedit-installer/README.md).
+the editor. On Windows it also adds an **ISPF Edit** entry with the icon to the
+Start menu and offers the editor in *Open with* for common text and source
+files. Reinstalling into the same directory upgrades in place and removes
+the jar of the previous version.
+See [`mvsedit-installer/README.md`](mvsedit-installer/README.md).
 
 ## Documentation
 

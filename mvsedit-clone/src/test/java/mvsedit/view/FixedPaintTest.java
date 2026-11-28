@@ -3,15 +3,18 @@ package mvsedit.view;
 import mvsedit.io.Adapters;
 import mvsedit.model.Buffer;
 import mvsedit.model.HexMode;
-import java.awt.Graphics2D;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.awt.*;
 import java.awt.image.BufferedImage;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /**
  * La griglia di una VIEW a record fissi: i byte di controllo diventano U+25A1

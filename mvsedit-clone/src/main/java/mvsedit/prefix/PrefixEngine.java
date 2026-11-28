@@ -2,12 +2,8 @@ package mvsedit.prefix;
 
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
+
+import java.util.*;
 
 /**
  * Executes pending prefix commands. Caller passes map lineIndex -> raw prefix text.
@@ -532,6 +528,13 @@ public class PrefixEngine {
       }
     }
     int f, t;
+    int groups = (cc.isEmpty() ? 0 : 1) + (mm.isEmpty() ? 0 : 1)
+        + (sc.isEmpty() ? 0 : 1) + (sm.isEmpty() ? 0 : 1);
+    if (groups > 1 || cc.size() > 2 || mm.size() > 2 || sc.size() > 1 || sm.size() > 1) {
+      cs.ok = false;
+      cs.message = "CUT: specify one block of C/CC/M/MM marks";
+      return cs;
+    }
     if (!cc.isEmpty()) {
       cc.sort(Integer::compareTo);
       f = cc.get(0); t = cc.size() >= 2 ? cc.get(1) : f; cs.move = false;
@@ -827,6 +830,35 @@ public class PrefixEngine {
    * finalizzato e infine l'eventuale {@code I} singolo viene eliminato se
    * intatto o consolidato se contiene testo.
    */
+  /**
+   * Chiude il blocco pendente eventualmente aperto (area {@code TE}, batch
+   * {@code I[n]}/{@code TS} oppure {@code I} singolo). Serve ai comandi
+   * primari CUT/PASTE, che devono operare su righe consolidate.
+   */
+  public static void closePending(Buffer b) {
+    if (b != null) closePendingBlocks(b);
+  }
+
+  /**
+   * Chiude il blocco pendente e riancora le marche dei comandi primari alle
+   * proprie {@link Line}, restituendo una nuova mappa con gli indici aggiornati.
+   * Le marche la cui riga e' sparita vengono scartate.
+   */
+  public static Map<Integer, String> closePendingAndRemap(Buffer b, Map<Integer, String> marks) {
+    Map<Integer, String> out = new LinkedHashMap<>();
+    if (b == null || marks == null) return out;
+    List<Integer> keys = new ArrayList<>(marks.keySet());
+    List<Line> anchors = new ArrayList<>(keys.size());
+    for (Integer k : keys) anchors.add(k != null && k >= 0 && k < b.size() ? b.line(k) : null);
+    closePendingBlocks(b);
+    for (int i = 0; i < keys.size(); i++) {
+      Line anchor = anchors.get(i);
+      int at = anchor == null ? -1 : b.indexOf(anchor);
+      if (at >= 0) out.put(at, marks.get(keys.get(i)));
+    }
+    return out;
+  }
+
   private static void closePendingBlocks(Buffer b) {
     int left = Math.max(1, b.getProfile().leftBound);
     int right = Math.max(left, b.getProfile().rightBound);

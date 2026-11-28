@@ -2,11 +2,8 @@ package mvsedit.prefix;
 
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.TreeMap;
+
+import java.util.*;
 
 /**
  * Pastes an internal clipboard buffer at the PREFIX marks A/B/O/OO.
@@ -16,7 +13,10 @@ import java.util.TreeMap;
  * fills only the blank characters of the receiving lines inside the current
  * column boundaries (see {@link OverlayMerge}). Every target is validated
  * before any mutation, so a mismatch (e.g. OO line count) leaves the buffer
- * untouched. Headless-testable.
+ * untouched. On fixed records the inserted rows are truncated to LRECL by code
+ * point (reported in the message) while an overlay that would exceed LRECL is
+ * refused, because cutting the merge would drop the tail of the target line.
+ * Headless-testable.
  */
 public final class ClipPaste {
   private ClipPaste() {}
@@ -24,6 +24,10 @@ public final class ClipPaste {
   public static class Result {
     public boolean ok = true;
     public String message = "";
+    /** Righe inserite accorciate a LRECL (record fissi). */
+    public int truncated;
+    /** Prima riga incollata nel buffer risultante, -1 se nessuna. */
+    public int firstRow = -1;
   }
 
   /** Paste clip at the marks. {@code marks} maps line index -> raw prefix text. */
@@ -68,16 +72,22 @@ public final class ClipPaste {
       blocks.add(new int[]{from, to});
     }
 
-    // ---- fixed records: nessuna riga puo' superare LRECL ----
+    // ---- fixed records ----
+    // Le righe inserite vengono troncate a LRECL (per code point); un overlay
+    // che non sta nel record viene invece rifiutato: tagliare il merge
+    // eliminerebbe la coda della riga di destinazione.
+    List<String> inserted = clip;
+    int truncated = 0;
     if (b.isFixedEdit()) {
       int max = b.getLrecl();
-      if (!after.isEmpty() || !before.isEmpty())
-        for (String s : clip)
-          if (s != null && s.length() > max) {
-            r.ok = false;
-            r.message = "PASTE: line longer than FIXED record of " + max + " bytes";
-            return r;
-          }
+      if (!after.isEmpty() || !before.isEmpty()) {
+        inserted = new ArrayList<>(clip.size());
+        for (String s : clip) {
+          String f = fit(s, max);
+          if (!f.equals(s == null ? "" : s)) truncated++;
+          inserted.add(f);
+        }
+      }
       for (Map.Entry<Integer, Integer> e : overlay.entrySet())
         for (int i = 0; i < e.getValue() && e.getKey() + i < b.size(); i++)
           if (!b.fitsRecord(OverlayMerge.merge(b.line(e.getKey() + i).getText(),
@@ -100,22 +110,31 @@ public final class ClipPaste {
     b.snapshot();
     // overlays first (index-stable), then inserts bottom-up
     int left = b.getProfile().leftBound, right = b.getProfile().rightBound;
+    int first = -1;
     for (Map.Entry<Integer, Integer> e : overlay.entrySet()) {
       int from = e.getKey();
+      first = first < 0 ? from : Math.min(first, from);
       for (int i = 0; i < e.getValue() && from + i < b.size(); i++)
         b.setText(from + i, OverlayMerge.merge(b.text(from + i),
             clip.get(i % clip.size()), left, right));
     }
     for (int[] blk : blocks) {
+      first = first < 0 ? blk[0] : Math.min(first, blk[0]);
       for (int i = 0; i < clip.size(); i++)
         b.setText(blk[0] + i, OverlayMerge.merge(b.text(blk[0] + i),
             clip.get(i), left, right));
     }
     TreeMap<Integer, List<Line>> inserts = new TreeMap<>();
-    for (Map.Entry<Integer, Integer> e : after.entrySet())
-      addInserts(inserts, b, clampPos(e.getKey() + 1, b.size()), clip, e.getValue());
-    for (Map.Entry<Integer, Integer> e : before.entrySet())
-      addInserts(inserts, b, clampPos(e.getKey(), b.size()), clip, e.getValue());
+    for (Map.Entry<Integer, Integer> e : after.entrySet()) {
+      int at = clampPos(e.getKey() + 1, b.size());
+      first = first < 0 ? at : Math.min(first, at);
+      addInserts(inserts, b, at, inserted, e.getValue());
+    }
+    for (Map.Entry<Integer, Integer> e : before.entrySet()) {
+      int at = clampPos(e.getKey(), b.size());
+      first = first < 0 ? at : Math.min(first, at);
+      addInserts(inserts, b, at, inserted, e.getValue());
+    }
     for (Map.Entry<Integer, List<Line>> e : inserts.descendingMap().entrySet()) {
       int at = clampPos(e.getKey(), b.size());
       b.getLines().addAll(at, e.getValue());
@@ -124,9 +143,54 @@ public final class ClipPaste {
     b.clamp();
 
     int positions = after.size() + before.size() + overlay.size() + blocks.size();
+    r.firstRow = first;
+    r.truncated = truncated;
     r.message = clip.size() + (clip.size() == 1 ? " line" : " lines") + " pasted at "
-        + positions + (positions == 1 ? " position" : " positions");
+        + positions + (positions == 1 ? " position" : " positions")
+        + (truncated > 0 ? " (" + truncated + " truncated)" : "");
     return r;
+  }
+
+  /**
+   * Incolla la clipboard in una posizione esplicita (PASTE AFTER/BEFORE label).
+   * Nei record fissi le righe vengono troncate a LRECL per code point.
+   */
+  public static Result insertAt(Buffer b, List<String> clip, int pos) {
+    Result r = new Result();
+    if (clip == null || clip.isEmpty()) { r.ok = false; r.message = "clipboard buffer is empty"; return r; }
+    List<String> rows = clip;
+    if (b.isFixedEdit()) {
+      int max = b.getLrecl();
+      rows = new ArrayList<>(clip.size());
+      for (String s : clip) {
+        String f = fit(s, max);
+        if (!f.equals(s == null ? "" : s)) r.truncated++;
+        rows.add(f);
+      }
+    }
+    int at = clampPos(pos, b.size());
+    b.snapshot();
+    List<Line> lines = new ArrayList<>(rows.size());
+    for (String s : rows) lines.add(new Line(s == null ? "" : s));
+    b.getLines().addAll(at, lines);
+    b.touch();
+    b.clamp();
+    r.firstRow = at;
+    r.message = clip.size() + (clip.size() == 1 ? " line" : " lines") + " pasted at "
+        + "1 position" + (r.truncated > 0 ? " (" + r.truncated + " truncated)" : "");
+    return r;
+  }
+
+  /** Accorcia una stringa a {@code max} code point (record fissi). */
+  static String fit(String s, int max) {
+    String t = s == null ? "" : s;
+    if (max <= 0) return "";
+    int i = 0, cells = 0;
+    while (i < t.length() && cells < max) {
+      i += Character.charCount(t.codePointAt(i));
+      cells++;
+    }
+    return i >= t.length() ? t : t.substring(0, i);
   }
 
   private static void addInserts(TreeMap<Integer, List<Line>> out, Buffer b, int pos, List<String> clip, int times) {

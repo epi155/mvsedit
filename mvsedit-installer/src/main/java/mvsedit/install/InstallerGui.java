@@ -1,7 +1,6 @@
 package mvsedit.install;
 
 import javax.swing.*;
-import javax.swing.filechooser.FileNameExtensionFilter;
 import java.awt.*;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -31,6 +30,7 @@ public final class InstallerGui {
     JCheckBox assocTxtCb = new JCheckBox("Associate .txt", cli.assocTxt);
     JCheckBox pathCb = new JCheckBox("Update PATH", !cli.noPath);
     JCheckBox noAssocCb = new JCheckBox("No associations", cli.noAssociations);
+    JCheckBox shortcutsCb = new JCheckBox("Start menu shortcut", !cli.noShortcuts);
 
     int row = 0;
     gc.gridx = 0; gc.gridy = row; form.add(new JLabel("Install dir:"), gc);
@@ -42,6 +42,9 @@ public final class InstallerGui {
     gc.gridx = 0; gc.gridy = row; form.add(assocTxtCb, gc); row++;
     gc.gridx = 0; gc.gridy = row; form.add(pathCb, gc); row++;
     gc.gridx = 0; gc.gridy = row; form.add(noAssocCb, gc); row++;
+    if (os.isWindows()) {
+      gc.gridx = 0; gc.gridy = row; form.add(shortcutsCb, gc); row++;
+    }
     gc.gridwidth = 1;
 
     JTextArea log = new JTextArea(14, 60);
@@ -85,6 +88,7 @@ public final class InstallerGui {
           c.assocTxt = assocTxtCb.isSelected();
           c.noAssociations = noAssocCb.isSelected() || !assocCblCb.isSelected();
           c.noPath = !pathCb.isSelected();
+          c.noShortcuts = !shortcutsCb.isSelected();
           Installer.performInstall(o, layout, c, this::publish);
           return null;
         }

@@ -1,7 +1,9 @@
 package mvsedit.control;
 
-import java.util.Locale;
 import org.junit.jupiter.api.Test;
+
+import java.util.Locale;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Il popup View/Edit/Annulla dei file troppo grandi: testi localizzati. */

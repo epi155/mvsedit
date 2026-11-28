@@ -3,7 +3,9 @@ package mvsedit.primary;
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** {@code PROFILE}: the status-bar report of the session profile. */
 public class PrimaryProfileTest {

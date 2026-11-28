@@ -1,8 +1,9 @@
 package mvsedit.model;
 
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
 import static mvsedit.model.ScrollMode.Kind.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 public class ScrollModeTest {
   @Test public void strictFullNames() {

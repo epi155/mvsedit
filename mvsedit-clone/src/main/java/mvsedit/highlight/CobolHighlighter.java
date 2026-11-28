@@ -12,39 +12,15 @@ import java.util.Set;
  *   <li>col 7 is '*' or '/': whole cols 7..end cyan (a comment line);</li>
  *   <li>otherwise col 7 green and cols 8..72 lexed as COBOL (reserved words
  *       red, quoted strings white, unquoted names plain green, Area-A
- *       paragraph definitions blue, EXEC..END-EXEC blocks dark-cyan);</li>
+ *       paragraph definitions blue, EXEC..END-EXEC blocks dark-cyan); the
+ *       reserved words live in the bundled {@code /cobol-keywords.txt};</li>
  *   <li>cols 73..end of record: always yellow.</li>
  * </ul>
  * '-' belongs to names (like '_' elsewhere): W-DT-OGGI-MM is one token.
  */
 public class CobolHighlighter extends AbstractHighlighter {
-  static final Set<String> KW = words(
-      "IDENTIFICATION", "DIVISION", "PROGRAM-ID", "PROGRAM", "AUTHOR", "DATE-WRITTEN",
-      "ENVIRONMENT", "CONFIGURATION", "SOURCE-COMPUTER", "OBJECT-COMPUTER",
-      "INPUT-OUTPUT", "FILE-CONTROL", "DATA", "FILE", "WORKING-STORAGE", "SECTION",
-      "PROCEDURE", "PIC", "PICTURE", "VALUE", "VALUES", "FILLER", "REDEFINES",
-      "OCCURS", "INDEXED", "COMP", "COMP-1", "COMP-2", "COMP-3", "COMP-4", "COMP-5",
-      "DISPLAY", "POINTER", "LOW-VALUE", "LOW-VALUES",
-      "MOVE", "COMPUTE", "ADD", "SUBTRACT", "MULTIPLY", "DIVIDE",
-      "IF", "THEN", "ELSE", "END-IF", "EVALUATE", "WHEN", "END-EVALUATE",
-      "PERFORM", "UNTIL", "VARYING", "THRU", "THROUGH", "GO", "TO", "STOP", "RUN",
-      "CALL", "RETURNING", "COPY", "REPLACE", "OPEN", "CLOSE", "READ",
-      "WRITE", "REWRITE", "DELETE", "START", "ACCEPT", "DISPLAY",
-      "WORKING-STORAGE", "LINKAGE", "LOCAL-STORAGE", "FD", "SD", "SELECT", "ASSIGN",
-      "SET", "TRUE", "INITIALIZE", "OR", "AND", "EXIT", "OTHER", "SEARCH",
-      "ALL", "AT", "END", "NOT", "ZEROES", "ZEROS", "OF", "FUNCTION",
-      "USING", "USAGE", "SPACES", "SPACE", "FROM",
-      "STRING", "UNSTRING", "DELIMITED", "DELIMITER", "INTO", "END-STRING",
-      "DEPENDING", "ON", "ASCENDING", "KEY", "IS", "BY", "TIMES",
-      "END-PERFORM", "SPECIAL-NAMES", "DECIMAL-POINT", "COMMA", "RECORDING",
-      "BLOCK", "CONTAINS", "RECORDS", "RECORD", "LABEL", "STANDARD",
-      "DEBUGGING", "MODE",
-      "ORGANIZATION", "ACCESS", "SEQUENTIAL", "LINE", "CHARACTERS", "SIZE", "IN",
-      "INDEX", "GIVING", "OVERFLOW", "REMAINDER", "ROUNDED", "END-DIVIDE", "ERROR",
-      "GOBACK", "END-MULTIPLY", "END-ADD", "END-SUBTRACT", "COUNT", "WITH",
-      "END-UNSTRING", "NEXT", "SENTENCE", "END-SEARCH", "EQUAL", "INVALID",
-      "END-REWRITE",
-      "BINARY", "REPLACING", "NULL", "CONTINUE", "TALLY", "INSPECT");
+  /** Le parole riservate vivono in {@code /cobol-keywords.txt}. */
+  static final Set<String> KW = CobolKeywords.words();
   // NOTE: paragraph/88 references render as plain green text (no special kind).
 
   /** True when col 7 (index 6) holds the comment indicator '*' or '/'. */

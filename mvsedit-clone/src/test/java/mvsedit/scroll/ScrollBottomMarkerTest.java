@@ -6,6 +6,7 @@ import mvsedit.model.ScrollMode;
 import mvsedit.view.RowFlags;
 import mvsedit.view.VisibleLines;
 import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**

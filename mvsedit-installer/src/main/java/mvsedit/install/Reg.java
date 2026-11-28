@@ -6,7 +6,9 @@ import java.io.InputStreamReader;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Thin wrapper over {@code reg.exe} (Windows only).
@@ -59,6 +61,43 @@ public final class Reg {
   /** Deletes a named value; {@code false} when it did not exist. */
   public static boolean deleteValue(String key, String valueName) {
     return runQuiet(Arrays.asList("delete", key, "/v", valueName, "/f"));
+  }
+
+  /**
+   * All named values of a key as name → data (the default value is skipped).
+   * An absent or unreadable key gives an empty map: the callers only use it for
+   * best-effort cleanups.
+   */
+  public static Map<String, String> listValues(String key) {
+    try {
+      Process p = start(Arrays.asList("query", key));
+      StringBuilder sb = new StringBuilder();
+      try (BufferedReader r = new BufferedReader(
+          new InputStreamReader(p.getInputStream(), Charset.defaultCharset()))) {
+        String line;
+        while ((line = r.readLine()) != null) sb.append(line).append('\n');
+      }
+      p.waitFor();
+      return parseValues(sb.toString());
+    } catch (Exception e) {
+      return Map.of();
+    }
+  }
+
+  /** Parses {@code reg query} output (pure); multi-line data is not expected. */
+  static Map<String, String> parseValues(String out) {
+    Map<String, String> values = new LinkedHashMap<>();
+    for (String l : out.split("\\R")) {
+      String t = l.trim();
+      if (!t.contains("REG_")) continue;
+      String[] parts = t.split("\\s{2,}");
+      if (parts.length < 2) continue;
+      String name = parts[0];
+      if (name.equals("(Default)")) continue;
+      String data = parts.length >= 3 ? parts[parts.length - 1].trim() : "";
+      values.put(name, data);
+    }
+    return values;
   }
 
   private static void run(List<String> args) throws IOException {

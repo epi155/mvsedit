@@ -1,7 +1,8 @@
 package mvsedit.control;
 
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * The cursor when the text scrolls under it: the row follows the text (the

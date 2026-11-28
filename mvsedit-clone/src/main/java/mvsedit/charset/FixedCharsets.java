@@ -5,17 +5,24 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * I charset ammessi da {@code --charset} per i file a record fisso
- * ({@code --lrecl}) e per la lettura in generale.
+ * Nomi di charset accettati da {@code --charset}, risolti una volta sola per
+ * non duplicare le regole tra CLI e <i>Open Special</i>.
  *
- * <p>La regola e' quella del contesto <i>Charset Hex</i> ({@link CharsetRules#isSingleByte}):
- * <b>qualunque</b> charset single-byte della JVM, non una lista chiusa — un
- * byte deve essere un carattere, perche' con i record fissi il padding e' il
- * byte di spazio del charset (0x40 in EBCDIC). Quindi valgono ISO-8859-*,
- * windows-*, i DOS, gli EBCDIC e i Mac single-byte, che siano o meno gia'
- * scelti nel menu. Fra questi ci sono anche le varianti biunivoche
- * {@link EbcdicOneToOne} ({@code IBM037-B}, {@code IBM273-B}, ...), costruite
- * dai 28 EBCDIC del gruppo A di {@link EbcdicVariants}.
+ * <p>{@link #anyFromName} riconosce il nome di {@link Charset#forName} (alias
+ * compresi), le grafie con suffisso delle varianti {@code -B} e
+ * {@code latin1}/{@code latin-1} come sinonimo di ISO-8859-1, senza filtrare
+ * per numero di byte. Serve al testo, dove vale il catalogo <i>Charset
+ * File</i> (UTF-8 compreso).
+ *
+ * <p>{@link #fromName} aggiunge la regola di <i>Charset Hex</i>
+ * ({@link CharsetRules#isSingleByte}): qualunque charset single-byte della JVM,
+ * non una lista chiusa. È il requisito dei record fissi (un byte = un
+ * carattere, padding compreso).
+ *
+ * <p>{@link #fixedValue} e' la normalizzazione dei record fissi: un charset
+ * single-byte gia' biunivoco resta com'e'; un base EBCDIC del gruppo A con
+ * variante {@code -B} biunivoca diventa la variante ({@code IBM037} &rarr;
+ * {@code IBM037-B}); ogni altro nome restituisce {@code null}.
  *
  * <p>Il nome canonico delle varianti e' {@code <base>-B}. Per comodita' sulla
  * riga di comando sono accettate, senza distinzione di maiuscole, anche le
@@ -23,10 +30,6 @@ import java.util.Locale;
  * storiche {@code <base>-B-one-to-one}. La normalizzazione vale solo se il base
  * e' nel gruppo A: {@code IBM1047B}, {@code IBM420B} e simili restano nomi
  * sconosciuti, perche' quei charset non hanno una variante biunivoca.
- *
- * <p>I charset multibyte (UTF-8, UTF-16/32, i CJK) e quelli senza encoder sono
- * rifiutati: la spezzatura in record sarebbe per byte e la decodifica non
- * tornerebbe un carattere per byte.
  */
 public final class FixedCharsets {
   private FixedCharsets() {}
@@ -36,14 +39,13 @@ public final class FixedCharsets {
       List.of("ISO-8859-1", "IBM037", "IBM280", "IBM1047", "IBM037-B", "IBM01140-B");
 
   /**
-   * Il charset chiesto da {@code --charset}: il nome di {@link Charset#forName}
-   * (case-insensitive, alias compresi), le grafie con suffisso delle varianti
-   * {@code -B} e {@code latin1}/{@code latin-1} come sinonimo di ISO-8859-1.
+   * Il charset chiesto da {@code --charset} per il testo: nome, alias e
+   * varianti {@code -B}, senza il filtro single-byte (il catalogo <i>Charset
+   * File</i> decide quali sono ammessi).
    *
-   * @return il charset, oppure null quando il nome e' sconosciuto alla JVM o il
-   *         charset non e' single-byte (la regola del menu Charset Hex)
+   * @return il charset, oppure null quando il nome e' sconosciuto
    */
-  public static Charset fromName(String s) {
+  public static Charset anyFromName(String s) {
     if (s == null) return null;
     String t = s.trim().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
     if (t.isEmpty()) return null;
@@ -54,7 +56,34 @@ public final class FixedCharsets {
       String variant = variantSpelling(t);
       if (variant != null) cs = charset(variant);
     }
+    return cs;
+  }
+
+  /**
+   * Il charset chiesto da {@code --charset} con la regola di <i>Charset Hex</i>:
+   * single-byte (un byte = un carattere).
+   *
+   * @return il charset, oppure null quando il nome e' sconosciuto o multibyte
+   */
+  public static Charset fromName(String s) {
+    Charset cs = anyFromName(s);
     return cs != null && CharsetRules.isSingleByte(cs) ? cs : null;
+  }
+
+  /**
+   * Il charset effettivo di un file a record fissi: single-byte e biunivoco,
+   * con il base EBCDIC del gruppo A sostituito dalla variante {@code -B}.
+   *
+   * @return il charset effettivo, oppure null se il nome non e' ammesso
+   */
+  public static Charset fixedValue(String s) {
+    Charset cs = fromName(s);
+    if (cs == null) return null;
+    if (BijectiveCharsets.isOneToOne(cs)) return cs;
+    String variant = EbcdicVariants.variantName(cs.name());
+    if (variant == null) return null;
+    Charset v = charset(variant);
+    return v != null && BijectiveCharsets.isOneToOne(v) ? v : null;
   }
 
   /** True quando il nome e' ammesso. */

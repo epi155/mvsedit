@@ -1,7 +1,9 @@
 package mvsedit.model;
 
-import java.util.List;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** The tab definitions of the =TABS> row: marks, software fields, navigation. */

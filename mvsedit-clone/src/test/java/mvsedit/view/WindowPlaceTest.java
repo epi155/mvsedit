@@ -1,10 +1,12 @@
 package mvsedit.view;
 
-import java.awt.Point;
-import java.awt.Rectangle;
-import java.util.prefs.Preferences;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import java.awt.*;
+import java.util.prefs.Preferences;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 public class WindowPlaceTest {
   private final String[] ids = {"scr0", "scr1"};

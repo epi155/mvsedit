@@ -1,15 +1,11 @@
 package mvsedit.primary;
 
-import mvsedit.model.Buffer;
-import mvsedit.model.HexEdit;
-import mvsedit.model.HexMode;
-import mvsedit.model.Line;
-import mvsedit.model.Profile;
-import mvsedit.model.ScrollMode;
+import mvsedit.model.*;
 import mvsedit.scroll.ScrollEngine;
 import mvsedit.view.HexView;
 import mvsedit.view.RowFlags;
 import mvsedit.view.VisibleLines;
+
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -516,16 +512,7 @@ public class PrimaryEngine {
    * @return the 0-based row, or -1 when the label/file has no such line
    */
   static int findLabel(Buffer b, String ref) {
-    if (b == null || ref == null) return -1;
-    String lab = (ref.startsWith(".") ? ref.substring(1) : ref).trim().toUpperCase();
-    if (lab.isEmpty()) return -1;
-    if (lab.equals("ZFIRST")) return b.size() == 0 ? -1 : 0;
-    if (lab.equals("ZLAST")) return b.size() == 0 ? -1 : b.size() - 1;
-    for (int i = 0; i < b.size(); i++) {
-      String l = b.label(i);
-      if (l != null && lab.equalsIgnoreCase(l)) return i;
-    }
-    return -1;
+    return Positions.findLabel(b, ref);
   }
 
   /** RFIND continues past the match we sit on; a new FIND starts after the cursor.
@@ -1151,10 +1138,7 @@ public class PrimaryEngine {
     return "Line " + t + " out of range";
   }
   private int parsePos(Buffer b, String t) {
-    try {
-      if (t.startsWith(".")) return findLabel(b, t); // .ZFIRST/.ZLAST included
-      return Integer.parseInt(t) - 1;
-    } catch (NumberFormatException e) { return -1; }
+    return Positions.row(b, t); // .ZFIRST/.ZLAST inclusi
   }
 
   private String setCaps(Buffer b, List<String> a) {

@@ -4,6 +4,12 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 
 public final class InstallLayout {
+  /** Nome del jar dell'editor installato (versione corrente). */
+  public static final String APP_JAR_NAME = "mvsedit-clone-1.0.0-B2-SNAPSHOT.jar";
+
+  /** Nome della voce nel menu Start di Windows (coerente con Linux e macOS). */
+  public static final String SHORTCUT_NAME = "ISPF Edit";
+
   public final Os os;
   public final boolean system;
   public final Path installDir;
@@ -26,14 +32,19 @@ public final class InstallLayout {
   // macOS application bundle (null elsewhere)
   public final Path appBundlePath;
 
+  // Windows Start menu (null elsewhere)
+  public final Path startMenuDir;
+  public final Path startMenuShortcut;
+
   private InstallLayout(Os os, boolean system, Path installDir, Path binDir,
       Path desktopEntryPath, Path mimePackagePath, Path iconTargetPath, Path mimeappsPath,
-      Path userAppsDir, Path userMimeDir, Path userIconsDir, Path appBundlePath) {
+      Path userAppsDir, Path userMimeDir, Path userIconsDir, Path appBundlePath,
+      Path startMenuDir, Path startMenuShortcut) {
     this.os = os;
     this.system = system;
     this.installDir = installDir;
     this.binDir = binDir;
-    this.appJarPath = installDir.resolve("mvsedit-clone-1.0.0-B2-SNAPSHOT.jar");
+    this.appJarPath = installDir.resolve(APP_JAR_NAME);
     this.iconPngPath = installDir.resolve("ispf-e-128.png");
     this.iconIcoPath = installDir.resolve("ispf-e-128.ico");
     this.scriptPath = binDir.resolve(os.isWindows() ? "mvsedit.bat" : "mvsedit");
@@ -46,6 +57,8 @@ public final class InstallLayout {
     this.userMimeDir = userMimeDir;
     this.userIconsDir = userIconsDir;
     this.appBundlePath = appBundlePath;
+    this.startMenuDir = startMenuDir;
+    this.startMenuShortcut = startMenuShortcut;
   }
 
   public static InstallLayout user(Os os, Path override) {
@@ -63,6 +76,7 @@ public final class InstallLayout {
     Path desktopEntryPath = null, mimePackagePath = null, iconTargetPath = null,
         mimeappsPath = null, userAppsDir = null, userMimeDir = null, userIconsDir = null;
     Path appBundlePath = null;
+    Path startMenuDir = null, startMenuShortcut = null;
 
     if (os.isWindows()) {
       String baseEnv = system ? System.getenv("ProgramFiles") : System.getenv("LOCALAPPDATA");
@@ -72,6 +86,14 @@ public final class InstallLayout {
       Path base = Paths.get(baseEnv);
       installDir = (override != null) ? override : base.resolve("mvsedit");
       binDir = installDir.resolve("bin");
+
+      String menuEnv = system ? System.getenv("ProgramData") : System.getenv("APPDATA");
+      if (menuEnv == null || menuEnv.isEmpty()) {
+        menuEnv = system ? "C:\\ProgramData"
+            : home.toString() + "\\AppData\\Roaming";
+      }
+      startMenuDir = Paths.get(menuEnv, "Microsoft", "Windows", "Start Menu", "Programs");
+      startMenuShortcut = startMenuDir.resolve(SHORTCUT_NAME + ".lnk");
     } else if (os.isMac()) {
       if (system) {
         installDir = (override != null) ? override : Paths.get("/opt/mvsedit");
@@ -111,6 +133,7 @@ public final class InstallLayout {
     }
     return new InstallLayout(os, system, installDir, binDir,
         desktopEntryPath, mimePackagePath, iconTargetPath, mimeappsPath,
-        userAppsDir, userMimeDir, userIconsDir, appBundlePath);
+        userAppsDir, userMimeDir, userIconsDir, appBundlePath,
+        startMenuDir, startMenuShortcut);
   }
 }

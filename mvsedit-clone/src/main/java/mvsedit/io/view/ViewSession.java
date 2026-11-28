@@ -4,18 +4,10 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.Reader;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.Charset;
-import java.nio.charset.CharsetDecoder;
-import java.nio.charset.CodingErrorAction;
-import java.nio.charset.StandardCharsets;
+import java.nio.charset.*;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.BitSet;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
@@ -155,6 +147,16 @@ public final class ViewSession implements Closeable {
     return start(path, charset, defaultCacheBytes(), true);
   }
 
+  /** Come {@link #start(Path, Charset)} ma con un budget di cache esplicito. */
+  public static ViewSession start(Path path, Charset charset, long cacheBytes) {
+    return start(path, charset, cacheBytes, false);
+  }
+
+  /** Come {@link #startSync(Path, Charset)} ma con un budget di cache esplicito. */
+  public static ViewSession startSync(Path path, Charset charset, long cacheBytes) {
+    return start(path, charset, cacheBytes, true);
+  }
+
   /**
    * Apre un file a <b>record fissi</b> di {@code lrecl} byte ({@code --lrecl}):
    * niente indice, quindi la sessione e' pronta subito (costruzione sincrona).
@@ -162,8 +164,13 @@ public final class ViewSession implements Closeable {
    * EBCDIC non deve certo "ripiegare" su ISO-8859-1.
    */
   public static ViewSession startFixed(Path path, Charset charset, int lrecl) {
+    return startFixed(path, charset, lrecl, defaultCacheBytes());
+  }
+
+  /** Come {@link #startFixed(Path, Charset, int)} con un budget di cache esplicito. */
+  public static ViewSession startFixed(Path path, Charset charset, int lrecl, long cacheBytes) {
     if (lrecl < 1) throw new IllegalArgumentException("lrecl non positivo: " + lrecl);
-    ViewSession s = new ViewSession(path, charset, defaultCacheBytes(), lrecl);
+    ViewSession s = new ViewSession(path, charset, cacheBytes, lrecl);
     s.build();
     return s;
   }
@@ -482,6 +489,14 @@ public final class ViewSession implements Closeable {
 
   /** Cache delle righe decodificate (statistiche/`clear` per i test). */
   public RowCache cache() { return cache; }
+
+  /**
+   * Stima della memoria heap della sessione: i budget delle due cache (righe
+   * decodificate e record grezzi). L'indice sparso e' trascurabile (pochi byte
+   * per MiB) e i flag di riga sono {@link BitSet}. Usata da
+   * {@code Buffer.memoryBytes()} per il budget dei tab.
+   */
+  public long memoryBytes() { return cache.maxBytes() + (fixedLrecl > 0 ? rawRows.maxBytes : 0); }
 
   @Override public void close() {
     closed = true;

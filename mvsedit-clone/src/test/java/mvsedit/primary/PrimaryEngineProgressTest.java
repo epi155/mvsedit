@@ -2,9 +2,11 @@ package mvsedit.primary;
 
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
+import org.junit.jupiter.api.Test;
+
 import java.util.ArrayList;
 import java.util.List;
-import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**

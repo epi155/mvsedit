@@ -1,10 +1,13 @@
 package mvsedit.control;
 
 import mvsedit.view.KbdMode;
+import org.junit.jupiter.api.Test;
+
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
-import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * NEWLINE key: HOST keymap -> plain Enter; PC keymap -> Shift+Enter.

@@ -1,8 +1,11 @@
 package mvsedit.control;
 
-import java.awt.event.KeyEvent;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import java.awt.event.KeyEvent;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class KeyboardLockTest {
   @Test public void lockReset() {

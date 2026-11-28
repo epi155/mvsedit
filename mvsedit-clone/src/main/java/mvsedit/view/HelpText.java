@@ -1,7 +1,8 @@
 package mvsedit.view;
 
-import java.util.Locale;
 import mvsedit.i18n.Messages;
+
+import java.util.Locale;
 
 /**
  * Concise help texts: the keyboard reference (F1, HELP and {@code ?}), the

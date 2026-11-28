@@ -15,6 +15,7 @@ public class Installer {
     boolean assocTxt;
     boolean noAssociations;
     boolean noPath;
+    boolean noShortcuts;
     boolean uninstall;
     boolean gui;
     boolean console;
@@ -33,6 +34,7 @@ public class Installer {
           case "--assoc-txt": c.assocTxt = true; break;
           case "--no-associations": c.noAssociations = true; break;
           case "--no-path": c.noPath = true; break;
+          case "--no-shortcuts": c.noShortcuts = true; break;
           case "--uninstall": c.uninstall = true; break;
           case "--gui": c.gui = true; break;
           case "--console": c.console = true; break;
@@ -110,6 +112,11 @@ public class Installer {
         String t = sc.nextLine().trim().toLowerCase();
         cli.assocTxt = t.equals("y") || t.equals("yes");
       }
+      if (os.isWindows()) {
+        System.out.print("Create a Start menu shortcut? [Y/n] ");
+        String s = sc.nextLine().trim().toLowerCase();
+        cli.noShortcuts = !(s.isEmpty() || s.equals("y") || s.equals("yes"));
+      }
     }
 
     performInstall(os, layout, cli, System.out::println);
@@ -117,12 +124,24 @@ public class Installer {
 
   public static void performInstall(Os os, InstallLayout layout, Cli cli, java.util.function.Consumer<String> log) throws Exception {
     Files.createDirectories(layout.installDir);
-    PayloadExtractor.extract("/payload/mvsedit-clone-1.0.0-B2-SNAPSHOT.jar", layout.appJarPath);
+    // prima la nuova versione, poi la pulizia: se l'estrazione fallisce le
+    // vecchie restano al loro posto e il lanciatore non punta nel vuoto
+    PayloadExtractor.extract("/payload/" + InstallLayout.APP_JAR_NAME, layout.appJarPath);
+    removeStaleVersions(layout, log);
     PayloadExtractor.extract("/payload/ispf-e-128.png", layout.iconPngPath);
     if (os.isWindows()) {
       IcoWriter.write(layout.iconPngPath, layout.iconIcoPath);
     }
     ScriptWriter.write(os, layout.scriptPath, layout.appJarPath);
+
+    if (os.isWindows() && !cli.noShortcuts) {
+      try {
+        StartMenuShortcut.create(layout);
+        log.accept("Start menu shortcut: " + layout.startMenuShortcut);
+      } catch (Exception e) {
+        log.accept("Warning: cannot create the Start menu shortcut: " + e.getMessage());
+      }
+    }
 
     if (os.isLinux()) {
       if (layout.iconTargetPath != null) {
@@ -152,6 +171,7 @@ public class Installer {
     p.setProperty("system", String.valueOf(layout.system));
     p.setProperty("assocTxt", String.valueOf(cli.assocTxt));
     p.setProperty("noAssociations", String.valueOf(cli.noAssociations));
+    p.setProperty("shortcuts", String.valueOf(!cli.noShortcuts));
     Files.writeString(layout.installPropertiesPath, "");
     try (var out = Files.newOutputStream(layout.installPropertiesPath)) {
       p.store(out, "mvsedit install");
@@ -167,9 +187,29 @@ public class Installer {
     }
   }
 
+  /**
+   * Rimuove i jar delle versioni precedenti rimasti nella stessa cartella.
+   * La cartella non e' versionata, quindi senza questa pulizia ogni aggiornamento
+   * lascerebbe accanto al nuovo i vecchi {@code mvsedit-clone-*.jar}, che nessun
+   * lanciatore usa piu'. Best effort: un jar in esecuzione (Windows) non e'
+   * cancellabile, si avvisa e si prosegue.
+   */
+  static void removeStaleVersions(InstallLayout layout, java.util.function.Consumer<String> log) {
+    if (log == null) log = System.out::println;
+    String current = layout.appJarPath.getFileName().toString();
+    for (Path old : StaleInstall.staleJars(layout.installDir, current)) {
+      try {
+        Files.deleteIfExists(old);
+        log.accept("Removed previous version: " + old.getFileName());
+      } catch (IOException e) {
+        log.accept("Warning: cannot remove previous version " + old + ": " + e.getMessage());
+      }
+    }
+  }
+
   private static String usage() {
     return "usage: java -jar install-mvsedit.jar [--dir PATH] [--system] [--yes]\n"
-        + "       [--assoc-txt] [--no-associations] [--no-path] [--uninstall]\n"
-        + "       [--gui] [--console]";
+        + "       [--assoc-txt] [--no-associations] [--no-path] [--no-shortcuts]\n"
+        + "       [--uninstall] [--gui] [--console]";
   }
 }

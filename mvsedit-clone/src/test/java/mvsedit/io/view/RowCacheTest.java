@@ -1,6 +1,7 @@
 package mvsedit.io.view;
 
 import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Cache LRU con budget in byte: sfratto, righe giganti, contatori. */

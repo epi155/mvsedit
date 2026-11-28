@@ -1,27 +1,20 @@
 package mvsedit.view;
 
-import mvsedit.highlight.BlockState;
-import mvsedit.highlight.Highlighter;
-import mvsedit.highlight.Highlighters;
-import mvsedit.highlight.Language;
-import mvsedit.highlight.Token;
-import mvsedit.highlight.TokenKind;
+import mvsedit.highlight.*;
 import mvsedit.io.view.ViewSession;
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
-import static org.junit.jupiter.api.Assertions.*;
+import java.util.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * La cache in VIEW deve restare <b>limitata</b>: una finestra di stati intorno

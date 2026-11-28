@@ -2,7 +2,8 @@ package mvsedit.view;
 
 import mvsedit.highlight.Language;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /** Il colore dei numeri di riga: verde in EDIT, blu in VIEW, bianco se editati. */
 public class PrefixColorTest {

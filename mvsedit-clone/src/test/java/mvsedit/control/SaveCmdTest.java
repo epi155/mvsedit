@@ -1,7 +1,9 @@
 package mvsedit.control;
 
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** SAVE is recognised through the same tokenizer the engine uses: it gates doSave,
  *  so a typo or a look-alike command must never trigger a file write. */

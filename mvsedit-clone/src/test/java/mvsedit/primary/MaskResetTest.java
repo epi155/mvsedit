@@ -2,9 +2,8 @@ package mvsedit.primary;
 
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
-import java.util.HashMap;
-import java.util.Map;
 import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**

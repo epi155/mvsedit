@@ -2,10 +2,13 @@ package mvsedit.prefix;
 
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
+import org.junit.jupiter.api.Test;
+
 import java.util.HashMap;
 import java.util.Map;
-import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The mask as the template of the new lines: {@code I}/{@code I[n]}, the first

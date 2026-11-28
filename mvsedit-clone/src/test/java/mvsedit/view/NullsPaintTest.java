@@ -3,9 +3,11 @@ package mvsedit.view;
 import mvsedit.model.Buffer;
 import mvsedit.model.HexMode;
 import mvsedit.model.Line;
-import java.awt.Graphics2D;
-import java.awt.image.BufferedImage;
 import org.junit.jupiter.api.Test;
+
+import java.awt.*;
+import java.awt.image.BufferedImage;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**

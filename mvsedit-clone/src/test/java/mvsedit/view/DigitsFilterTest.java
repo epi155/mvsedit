@@ -1,9 +1,10 @@
 package mvsedit.view;
 
-import javax.swing.text.BadLocationException;
-import javax.swing.text.PlainDocument;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import javax.swing.text.PlainDocument;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * Il campo numerico del popup `LRECL`: solo cifre, al massimo 10 (quante ne

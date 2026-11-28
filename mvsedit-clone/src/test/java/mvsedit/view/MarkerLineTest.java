@@ -1,7 +1,9 @@
 package mvsedit.view;
 
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Riga dei marker Top/Bottom of Data: area testo = colonne - 8, label

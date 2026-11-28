@@ -1,8 +1,9 @@
 package mvsedit.io;
 
-import mvsedit.model.Buffer;
 import mvsedit.charset.CharsetSelection;
+import mvsedit.model.Buffer;
 import mvsedit.model.Line;
+
 import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.file.Files;

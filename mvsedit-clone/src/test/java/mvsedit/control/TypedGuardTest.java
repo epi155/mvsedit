@@ -1,7 +1,9 @@
 package mvsedit.control;
 
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Ctrl-combos must never land in the text (their keyTyped carries a control char). */
 public class TypedGuardTest {

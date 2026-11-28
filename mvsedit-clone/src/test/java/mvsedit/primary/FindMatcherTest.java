@@ -1,7 +1,9 @@
 package mvsedit.primary;
 
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /** Column window rules of FIND: BOUNDS vs left_col/right_col/start_col. */
 public class FindMatcherTest {

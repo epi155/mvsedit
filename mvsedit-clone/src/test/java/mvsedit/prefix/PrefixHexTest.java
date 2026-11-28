@@ -2,9 +2,11 @@ package mvsedit.prefix;
 
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
+import org.junit.jupiter.api.Test;
+
 import java.util.HashMap;
 import java.util.Map;
-import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** HX / HXX line commands: hexadecimal display of records (screen only). */

@@ -1,8 +1,8 @@
 package mvsedit.view;
 
-import java.awt.*;
 import javax.swing.text.DefaultCaret;
 import javax.swing.text.JTextComponent;
+import java.awt.*;
 
 /**
  * Mainframe-style block caret for Command/Scroll fields.

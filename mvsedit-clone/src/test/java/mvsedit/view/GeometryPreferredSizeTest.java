@@ -2,10 +2,12 @@ package mvsedit.view;
 
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
-import java.awt.Dimension;
-import java.awt.FontMetrics;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import java.awt.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class GeometryPreferredSizeTest {
   private Buffer buf() {

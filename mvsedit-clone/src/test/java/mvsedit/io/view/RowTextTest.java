@@ -1,9 +1,11 @@
 package mvsedit.io.view;
 
+import org.junit.jupiter.api.Test;
+
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /** Il taglio del testo di una riga (tetto in byte e confine di carattere UTF-8). */
 public class RowTextTest {

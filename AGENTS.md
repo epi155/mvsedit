@@ -69,6 +69,12 @@ publishes the artifacts.
   name in a string is `"mvsedit.App"` in `control/NewWindow.java` (covered by
   the `-keep` rule). If you add reflection, add a matching `-keep` to
   `proguard-rules.pro`.
+- **Load bundled resources by absolute path**: R8 renames the packages of the
+  classes (`a/b.class`) but leaves the resources untouched, so
+  `CobolHighlighter.class.getResourceAsStream("cobol-keywords.txt")` would look
+  next to the obfuscated class and fail. Use
+  `getResourceAsStream("/cobol-keywords.txt")`, as `CobolKeywords` and
+  `AppIcon` do.
 - The jar plugin uses `<forceCreation>true</forceCreation>`: without it Maven
   keeps a stale jar when switching between the plain and obfuscated builds.
 - Maven does not delete resources removed from the sources in
@@ -83,8 +89,9 @@ publishes the artifacts.
   `PayloadExtractor`, `ScriptWriter` (launcher `.sh`/`.bat`), `IcoWriter`
   (PNG → ICO), `IcnsWriter` (PNG → ICNS), `PathUpdater`/`LinuxPathUpdater`/
   `MacPathUpdater`/`WindowsPathUpdater`, `AssociationManager` +
-  Linux/macOS/Windows implementations (`DesktopEntry`, `MacAppBundle`),
-  `Reg`, `Uninstaller`.
+  Linux/macOS/Windows implementations (`DesktopEntry`, `MacAppBundle`,
+  `WindowsAssociationManager`), `StartMenuShortcut`, `Reg`, `Uninstaller`,
+  `StaleInstall` (old jars of previous versions).
 - The editor jar and `ispf-e-128.png` are copied into `target/classes/payload/`
   by the `maven-dependency-plugin` / `maven-antrun-plugin` before packaging.
 - Default locations: user Linux `~/.local/share/mvsedit` + `~/.local/bin`;
@@ -92,7 +99,9 @@ publishes the artifacts.
   `~/Library/Application Support/mvsedit` + `~/.local/bin` + `~/Applications/ISPF
   Edit.app`; system macOS `/opt/mvsedit` + `/usr/local/bin` +
   `/Applications/ISPF Edit.app`; user Windows `%LOCALAPPDATA%\mvsedit`; system
-  Windows `%ProgramFiles%\mvsedit`.
+  Windows `%ProgramFiles%\mvsedit`. On Windows the Start menu entry is
+  `%APPDATA%\…\Start Menu\Programs\ISPF Edit.lnk` (user) or
+  `%ProgramData%\…\Start Menu\Programs\ISPF Edit.lnk` (system).
 - The Linux `.desktop` entry is **ISPF Edit** / **ISPF/PDF Editor** and its
   `Exec` is the absolute launcher path: Plasma 6 and other desktops may not
   inherit the shell `PATH`, so a bare `mvsedit` is not reliable.
@@ -108,6 +117,38 @@ publishes the artifacts.
 - File associations are shared by all platforms through `Associations`
   (`.cbl`, `.cob`, `.rexx`, `.jcl`, `.bms`; `.txt` with `--assoc-txt`). Linux
   maps them to `text/x-cobol`, `text/x-rexx`, `text/x-jcl` and `text/x-bms`.
+  `Associations.OPEN_WITH_EXTENSIONS` is the Windows-only "offered, never
+  default" list (data/configuration and source files, never `.bat`/`.cmd`/
+  `.ps1`); `openWith(assocTxt)` merges it with the defaults and `.txt`.
+- **Windows "Open with" is registered, not discovered**: Windows only lists
+  applications that declared the extension. `WindowsAssociationManager` adds
+  `Applications\mvsedit.bat` (`FriendlyAppName` = **ISPF Edit**, `DefaultIcon`,
+  `shell\open\command`, `SupportedTypes`), the ProgID in
+  `HKCU\…\Explorer\FileExts\.ext\OpenWithProgids` and
+  `RegisteredApplications` + `Software\mvsedit\Capabilities`
+  (`ApplicationName`, `ApplicationIcon`, `FileAssociations`) so the editor also
+  appears in *Settings > Default apps*. The extra extensions **never** get a
+  `HKCU\Software\Classes\.ext` key of their own: a class key without a default
+  value would shadow the machine association, so they live in `FileExts` only;
+  the default extensions keep the `Software\Classes\.ext` default value.
+  Registration beyond the ProgID is best effort (a warning, never a failed
+  install).
+- **The icon in "Open with" is best effort because the launcher is a `.bat`**:
+  Windows 11 takes the icon of the executable entries from the PE resources of
+  the exe, which a batch file does not have. The friendly name and the
+  registered entry are reliable; only a real `.exe` with an embedded icon would
+  guarantee the icon. `WindowsAssociationManager.cleanupStaleOpenWithList`
+  removes the stale `mvsedit.bat` values recorded in
+  `FileExts\.ext\OpenWithList` (they are what Windows shows with the generic
+  script icon).
+- **The Start menu entry is a `.lnk` created with PowerShell**:
+  `StartMenuShortcut` writes it with `WScript.Shell` (present on Windows
+  10/11), target `javaw.exe` from the running JRE (no console, no `PATH`
+  dependency) or the `.bat` when `javaw.exe` is missing, `IconLocation` the
+  `.ico`, `WorkingDirectory` the install directory. `--no-shortcuts` (and the
+  GUI checkbox) skips it; it is independent of `--no-associations`.
+  `StartMenuShortcut.render`/`psQuote`/`javawExecutable` are pure and tested as
+  strings, since CI is Linux. The uninstaller deletes the `.lnk`.
 - `Reg` does not hand every value to `ProcessBuilder`: on Java 11 the legacy
   Windows quoting leaves an argument that starts and ends with `"` untouched
   and does not escape an embedded quote, so `"…\mvsedit.bat" "%1"` reached
@@ -117,13 +158,23 @@ publishes the artifacts.
   since no Windows machine is available in CI); values without quotes keep the
   direct `reg.exe` call, otherwise cmd would expand their `%VAR%` (`PATH`).
   A failing `reg` reports the exit code and the captured output.
-- `WindowsAssociationManager.unregister` removes the ProgID and the extension
-  default values only when they still point to `mvsedit`; the extension keys
-  themselves are kept, so values written by the user or another program
-  survive. `Uninstaller` logs a warning (instead of swallowing it) when the
-  associations or the `PATH` cannot be cleaned up.
+- `WindowsAssociationManager.unregister` removes the ProgID, the
+  `Applications\mvsedit.bat` entry and the extension default values only when
+  they still point to `mvsedit`; the extension keys themselves are kept, so
+  values written by the user or another program survive. It also deletes the
+  `OpenWithProgids` values, the `RegisteredApplications`/`Capabilities`
+  registration and the stale `OpenWithList` entries. `Uninstaller` logs a
+  warning (instead of swallowing it) when the associations, the Start menu
+  shortcut or the `PATH` cannot be cleaned up.
 - `install.properties` in the install directory records the options and is read
   by the uninstaller.
+- **Installing over an older version cleans it up**: the install directory is
+  fixed (not versioned), so `Installer.performInstall` first deletes every
+  `mvsedit-clone-*.jar` other than `InstallLayout.APP_JAR_NAME`
+  (`StaleInstall.staleJars`, pure and tested) and logs
+  `Removed previous version: ...`. The launcher and icon are overwritten, user
+  files in the directory are left alone, and an old jar still in use on Windows
+  only produces a warning. Change `APP_JAR_NAME` together with the POM version.
 - The Windows launcher (`ScriptWriter.renderBat`) is
   `start "" javaw -jar "…jar" %*`: a `.bat` is always run by `cmd.exe`, so a
   plain `java -jar` kept a console window open for the whole editor session
@@ -132,8 +183,8 @@ publishes the artifacts.
   editor's `File > Open in New Window` (`NewWindow.javaBin`) uses `javaw.exe`
   on Windows for the same reason.
 - Pure helpers (`InstallLayout`, `ScriptWriter`, `IcoWriter`, `IcnsWriter`,
-  `DesktopEntry`, `MacAppBundle`) are headless-testable; keep OS side effects
-  out of them.
+  `DesktopEntry`, `MacAppBundle`, `StartMenuShortcut.render/psQuote`,
+  `Reg.parseValues`) are headless-testable; keep OS side effects out of them.
 
 ## Architecture (`mvsedit-clone/src/main/java/mvsedit/`)
 
@@ -146,7 +197,8 @@ publishes the artifacts.
   list + active charset), `CharsetPicker`, `EbcdicVariants` (static A/D
   classification), `BijectiveCharsets` (static one-to-one whitelist + cached
   probe), `EbcdicOneToOne` + `CustomCharsetProvider` (the 28 `-B`
-  variants), `FixedCharsets` (`--charset`).
+  variants), `FixedCharsets` (`--charset`: `anyFromName` for text,
+  `fromName` for single-byte, `fixedValue` for fixed records).
 - The EBCDIC one-to-one variants are a **static** list (`EbcdicVariants`):
   group A (28) gets `<base>-B`, group D (`IBM1047`, `x-IBM1097`) is already
   bijective and stays without suffix; B/C/E have holes or extra collisions and
@@ -168,24 +220,34 @@ publishes the artifacts.
   prompt is a `JDialog` built from a `JOptionPane`: it centres on
   the owner window when there is one, otherwise on the screen saved by
   `WindowPlace.screenFor` (the primary one is only the last fallback).
-- `scroll`, `prefix` (`PrefixParser`/`PrefixEngine`/`ShiftOps`/`ClipPaste`),
-  `primary` (`PrimaryParser`/`PrimaryEngine`/`ScanPump`), `edit` (`RectBlock`, `RectMark`,
-  `WordSelect`, `WordNav`, `SysClip`, `ClipStore`).
+- `scroll` (`ScrollEngine`/`WheelScroll`), `prefix`
+  (`PrefixParser`/`PrefixEngine`/`ShiftOps`/`ClipPaste`),
+  `primary` (`PrimaryParser`/`PrimaryEngine`/`Positions`/`ScanPump`), `edit`
+  (`RectBlock`, `RectMark`, `FlowBlock`, `FlowMark`, `Selection`,
+  `SelectionBlock`, `DeleteResult`, `WordSelect`, `WordNav`, `SysClip`, `ClipStore`,
+  `ClipService`, `CutSpec`, `PasteSpec`, `ClipCrypto`, `InstanceRegistry`,
+  `ClipGc`, `ClipSession`).
 - `highlight` — one `Highlighter` per language (`COBOL`, `BMS`, `JCL`, `REXX`,
   `ISPF_PANEL`, `C/C++`, `Java`, `XML`, `HTML`, `YAML`, `JSON`, `SQL`, `Bash`,
   `Batch`, `Properties`, `CSS`, `JavaScript`, `TypeScript`, `LaTeX`) plus
   `LanguageDetect`, `Language`, `Highlighters`, `BlockState`, `HighlightCache`.
+  `CobolKeywords` loads the COBOL reserved-word list from `/cobol-keywords.txt`.
 - `cobol` — `CobolTree`, `TreeText` (PERFORM/CALL/LINK tree).
 - `i18n` — `Messages`: localized popup text from the resource bundle `mvsedit`
   (English base + `mvsedit_it`), with `MessageFormat` parameters.
 - `control` — `EditController` (keyboard dispatcher + 3270 cursor/lock state
-  machine), `ScreenCursor`, `ViewPolicy`, `TreeLimit`, `StartDir`.
+  machine), `ScreenCursor`, `ViewPolicy`, `TreeLimit`, `StartDir`,
+  `OpenPrompt`, `OpenSpecialOptions` (pure validation of View/Fixed/LRECL/
+  charset and the merged charset list).
 - `view` — rendering: `EditFrame`, `EditPanel`, `BlockCaret`, `Fonts`,
   `ScreenGeometry`, `ScreenGrid`, `TreeWindow`, `AppIcon`, `RowFlags`,
   `HighlightCache`, `PosReadout`, `RecordWidth`, `CharsetSelectDialog`,
-  `HexView`, `MarkerRules`, `TabsRow`, `MaskRow`, `HelpText`, ...
+  `HexView`, `MarkerRules`, `TabsRow`, `MaskRow`, `HelpText`, `TabBar`,
+  `TabModel`, `TabLabel`, `TabStripLayout`, `ColumnsIndicator`,
+  `OpenSpecialDialog`, ...
 - Resources: `help.txt`, `mvsedit.properties` / `mvsedit_it.properties`
-  (popup text), `ispf-e-128.png`, `left-24.png`, `right-24.png`.
+  (popup text), `cobol-keywords.txt` (COBOL reserved words), `ispf-e-128.png`,
+  `left-24.png`, `right-24.png`.
 
 Put new logic in **pure, headless-testable helper classes** (e.g.
 `ScreenCursor`, `PrefixField`, `MarkerRules`, `FontSpec`, `StartDir`), not inside
@@ -217,23 +279,108 @@ Swing components — the test suite never constructs a `JFrame`.
 - Strict 3270 semantics: arrows only move the cursor; **text moves only via
   F7/F8 (up/down) and F10/F11 (left/right)**. Writing on a protected cell locks
   the keyboard until Reset (Esc).
+- **The mouse wheel is a clone extension, not a cursor key**: it scrolls the
+  text by `WheelScroll.ROWS` = 3 **data rows** per notch (positive rotation =
+  down), independently of the `Scroll ===>` field, through
+  `ScrollEngine` with a `FIXED` mode (`stepVisible`, so hidden rows are
+  skipped) and `keepScreenPos`, exactly like a fine F7/F8: the cursor keeps its
+  screen cell and nothing is selected. `WheelScroll.rows` clamps a pathological
+  rotation to `MAX_ROWS` and ignores 0. Only vertical. `EditPanel` forwards the
+  raw rotation (`setOnWheel`), `EditController.wheelScroll` decides: when the
+  keyboard is locked the wheel does nothing (message like the other blocked
+  keys). Do not map it to PAGE/HALF through the Scroll field and do not let it
+  move the cursor.
+- **The selection is anchored to the file cells**: both `RectMark` and
+  `FlowMark` keep `(row, col)` of the file, so scrolling (F7/F8, PgUp/PgDn, wheel,
+  UP/DOWN, F10/F11) must **not** touch them — `keepScreenPos` moves only the
+  cursor, never `withCaret` (that used to stretch the block with the cursor's
+  new file row/column). A selection can scroll out of the window and still be
+  copied. After a scroll the caret end is no longer under the cursor, so
+  `EditController.startsNewSelection` makes the next Shift+arrow start a new
+  block instead of extending the old anchor; before a scroll caret and cursor
+  coincide and `applyCursor` extends. Clearing stays explicit (`Esc`, click,
+  typing, non-shift arrows).
+- **Two selection models coexist**: `Selection` (interface) is implemented by
+  `RectMark` (block: same columns on every row) and `FlowMark` (text stream:
+  ordered anchor→caret, first/last row partial, either direction). The active
+  selection carries its own kind, so extending it with Shift+arrows continues
+  in the same model. `Settings > Selection` picks the kind of NEW selections
+  (`SelectionMode.BLOCK`/`TEXT`, persisted in `selection.mode`, default Block,
+  mnemonic L) and `SelectionMode.convert` transforms an active one on a real
+  mode change (same anchor, caret, direction and Ctrl+A trim; selecting the
+  current mode leaves it untouched). `EditPanel.setSelectionMode` applies the
+  conversion to its `selection` and feeds the mouse and the controller,
+  `selStart`/`applyCursor`/`textMove` call `Selection.withCaret`
+  polymorphically. `SelectionBlock.copy/cut/
+  selectionBytes/selectAll` dispatches to `RectBlock`/`FlowBlock`; the paint
+  asks `Selection.span(row, text)` per row. `FlowBlock.cut` blanks the cells
+  and never deletes rows (same rule as `RectBlock`); typing still clears the
+  selection and writes at the cursor. Flow selections never include formal
+  padding (span stops at the text), while the block keeps the NULLS OFF
+  rectangle.
+- **`Ctrl+X` blanks, `Delete`/`Backspace` really delete**: `SelectionBlock.
+  delete` (`FlowBlock.delete` / `RectBlock.delete`, result in `DeleteResult`)
+  is reached from `deleteAt`/`backspace` only when a non-single-cell selection
+  exists and the cursor is on a data cell; the chrome branches (prefix,
+  markers, `=COLS>`/`=BNDS>`/`=TABS>`/`=MASK>`, message rows) and the
+  single-character path stay as before. Block removes the selected columns on
+  every row and shifts the tail left (rows may shrink, never joined, never
+  removed); Text joins the last row's tail to the first and removes the rows
+  in between, working from the **painted** spans (a row with no span, e.g. an
+  empty row past the text, is not part of the deletion). Fixed records refuse
+  a Text merge over LRECL (`DELETE would exceed FIXED record of N bytes`)
+  without changing anything. `trimsTrailing` (Ctrl+A) also drops the trailing
+  blanks, so a whole-file delete leaves the expected empty content. One undo
+  step, cursor at the start of the selection; `Ctrl+X` never changes.
+- **`Ctrl+A` / `Edit > Select All`** builds the whole-file selection of the
+  current mode: `FlowMark.all(lastRow, lastCol, true)` for Text,
+  `RectMark.all(lastRow, lastCol, trimTrailing)` for Block, through
+  `SelectionBlock.selectAll(Buffer, textMode)`: the right column is the longest
+  row of the file (beyond the terminal width) and trailing spaces are trimmed
+  per row for text files. Fixed records **always** get the full LRECL rectangle
+  (padding is real data), even in Text mode. `trimsTrailing` is honoured by
+  copy/cut, by `selectionBytes` and by the paint (the block crop in
+  `EditPanel`, the flow span in `FlowMark`); `withCaret` clears it, so
+  extending the selection goes back to a normal range. `selectAll` returns
+  `null` when the copy would exceed `RectBlock.MAX_SELECTION_BYTES` (8 MiB,
+  the `ClipStore` limit): the controller reports `Selection too large` and
+  keeps the previous state. The limit is checked while scanning, so a huge file
+  is not materialized just to be refused. Select-all works in VIEW (copy is
+  allowed); the menu entry is after a separator, mnemonic `A`.
 - Window geometry is fixed (`ScreenGeometry`, default 80x24; 3270 models 2-5 or
-  `CxR` in 40..255 columns x 12..64 rows). 3270 counted rows = title + command
+  `CxR` in 40..255 columns x 12..64 rows). 3270 counted rows = command
   + data + markers; the emulator
-  menu bar, status bar and message row live **outside** the counted area. Row
-  accounting (`dataLines = rows - chrome - markers`) has been a recurring bug
-  source — check `ScreenGeometry`/`MarkerRules` before touching layout. The
-  limits are only about the frame size: nothing is sized by the geometry, and a
-  VIEW still materializes only the visible rows, so 255x64 changes the page
-  (60 data rows) but not the memory or the file reading. The frame is
-  non-resizable and `pack()`ed to the preferred size, so a large custom geometry
-  can exceed the display (the user lowers the font).
-- The **title row is a full-width 3270 row too**: on a geometry change it must
-  be rebuilt (and the field revalidated), otherwise the window keeps the old
-  width (132 → 80 never shrinks) and the `Columns` indicator is wrong. Its left
-  side is the mode tag (`EDIT` or `VIEW`), two blanks, the dataset name and the
-  red `*` when modified; there is no hostname (it told nothing useful on a PC)
-  and no `VIEW` tag after the name.
+  menu bar, tab bar, status bar and message row live **outside** the counted
+  area. The geometry belongs to the **window**, not to a tab: `applyGeometry`
+  applies it to every `EditPanel` in the `CardLayout` (and `showPanel` re-applies
+  it defensively), or a tab opened before the change would show the old size.
+  Row accounting (`dataLines = rows - chrome - markers`) has been a
+  recurring bug source — check `ScreenGeometry`/`MarkerRules` before touching
+  layout. The limits are only about the frame size: nothing is sized by the
+  geometry, and a VIEW still materializes only the visible rows, so 255x64
+  changes the page (61 data rows) but not the memory or the file reading. The
+  frame is non-resizable and `pack()`ed to the preferred size, so a large custom
+  geometry can exceed the display (the user lowers the font).
+- **The tab bar replaces the old title row** and lives above the command row,
+  outside the counted 3270 area (`SCREEN_CHROME_ROWS = 1`): its width follows
+  the frame, it must be rebuilt/revalidated on a geometry change so the window
+  really shrinks or grows and the `Columns` indicator stays right. Each tab
+  shows the dataset name (black normally, red when modified — no status icon,
+  `TabLabel` truncation at 20 code points), the full path in the tooltip, the
+  `em-close` icon on the right to close it, and a `+` cell (`em-new`) opens an
+  empty tab; the `EDIT`/`VIEW` tag is gone (the prefix line-number colour still
+  tells the mode). The **window title** follows the active tab:
+  `name — ISPF/PDF Editor` with the Unicode em dash U+2014 (`WindowTitle`,
+  `TabLabel.fullName`), `noname` for an empty tab; a long name is not truncated
+  there, unlike the tab label (20 code points).
+- **Tab identity is `EditPanel` + a monotonic `CardLayout` key**: `EditFrame`
+  names a panel with `CardKeySequence` (`p1`, `p2`, ...), never with
+  `"p" + panels.size()`. Reusing the size after a closure overwrote the card of
+  a tab still open, so two tabs displayed the same content. Closing a
+  background tab must also keep the current tab active:
+  `closeTabWithSave` switches to the tab being closed only for the save dialogs
+  and then restores the previous one (`closeTab(index, restore)`); when the
+  active tab itself closes, the neighbour rule of `TabModel.remove` decides.
 - **The paint must stay O(visible rows), not O(file)**: read row flags from the
   line (`RowFlags`, never a whole-buffer `boolean[]`) and let `HighlightCache`
   keep the highlighter state per line. A repaint on a 100k-line file cost 30 ms
@@ -255,9 +402,38 @@ Swing components — the test suite never constructs a `JFrame`.
   (tests assert it stays small on a huge buffer). In-memory EDIT keeps the whole
   file; EDIT on disk keeps the untouched rows in the original file and only the
   changed ones in the piece table/journal.
+- **The modified flag follows the undo timeline, not just the last edit**: each
+  closed step gets a monotonic `state` id (`0` = loaded content), `currentState`
+  is the state on screen, `cleanState` the one written by SAVE
+  (`setDirty(false)` closes the open step first, so saving keeps the undo
+  history), and `floorState` the oldest state still reachable when `trimUndo`
+  drops steps on `MAX_UNDO_FRAMES`/the memory budget. `refreshDirty` marks the
+  buffer modified when `currentState != cleanState`, when an open step has
+  changes, when a change happened outside any step (`stateLost`, not undoable),
+  or when `cleanState` is no longer reachable: undoing back to the
+  loaded/saved content clears the flag (the tab name goes black again), redoing
+  past it sets it again, and N+1 edits with an N-step history keep it set even
+  after undoing everything. `clearUndo` (open another file, `adopt`) restarts
+  the ids and keeps an already-modified buffer modified (`stateLost`).
+  `onBecameDirty` still fires only on the clean → dirty transition.
 - The COBOL highlighter is fixed-format: cols 1-6 yellow, col 7 indicator
   (`*`/`/` ⇒ comment line), cols 73-80 yellow. The loader also tolerates the
   screenshot-style numbered records (cols 1-6 sequence + col 7 indicator).
+  Its reserved-word list is **data**, `cobol-keywords.txt` in
+  `src/main/resources` (one word per line, `#` comments), loaded by
+  `CobolKeywords`; it can be extended without touching Java. Keep it separate
+  from `CobolTree.KEYWORDS`, which are the words that may start a statement and
+  belong to the parser, not to the palette. The resource is loaded by absolute
+  path (see the obfuscation note) and a missing resource only disables keyword
+  colouring with a stderr warning, never the editor.
+- **TREE/JTREE follow the editor font and the content**: `TreeWindow` uses
+  `Fonts.tree(FontSpec)` — the terminal family at the menu size
+  (`FontSpec.treeSize()`, at least 10 px) — and sizes the window from
+  `TreeWindow.columns` (the longest `TreeText` line for `TREE`, `depth *
+  TREE_INDENT_CELLS` plus the node text for `JTREE`), clamped by
+  `windowWidth` between `MIN_WIDTH` and `MAX_WIDTH`. The old fixed 900x600 and
+  `Fonts.grid()` ignored the user's font choice; do not reintroduce them.
+  `columns` and `windowWidth` are pure and tested headless.
 - VIEW keeps memory constant: only the shown rows are in memory (plus a bounded
   record cache and a window of highlighter states). A jump into a never-read
   area beyond 20000 rows restarts from a neutral state instead of reading the
@@ -307,19 +483,63 @@ Swing components — the test suite never constructs a `JFrame`.
   opens no window and `EditController.openInThisWindow` returns its
   `OPEN_CANCELLED` sentinel without touching the current buffer. In a headless
   environment `askChoice` returns VIEW without building a dialog.
+- **`File > Open Special...` chooses the charset and optional fixed records per
+  tab**: `OpenSpecialOptions` (pure) owns the two charset lists and the
+  validation. Without `Fixed` the combo is the `Charset File` list and the
+  chosen charset reads/writes that tab; a single-byte non-one-to-one choice
+  gets a text warning in the status bar (multibyte text charsets do not). With
+  `Fixed` the combo is the union of `Charset File` then `Charset Hex`
+  sanitized to single-byte **one-to-one** charsets: multibyte and
+  non-bijective names are dropped, an EBCDIC group-A base becomes its `-B`
+  variant, duplicates disappear; `LRECL` is an integer > 0 (default 80) and
+  reading/writing use the same charset. The default is the active
+  `Charset File` when still eligible, otherwise the first sanitized entry. The
+  row (`Fixed`, `LRECL`, `View`, `Charset`) is inserted full width above the
+  chooser's file-name panel, not as an accessory. Fixed opens through
+  `OpenPrompt.openFixed`; text through `OpenPrompt.open`; the standard
+  large-file protections are unchanged. The chosen charset becomes the tab's
+  `charsetSave` (and, for fixed, its `Charset Hex`); if absent from a saved
+  list it is a transient selected entry (`Tab.charsetSaveExtra`/
+  `charsetFindExtra`) never written to the preferences and dropped when it is
+  no longer active. `FixedPolicy.chooseExact`/`OpenPrompt.openFixedExact` no
+  longer exist.
+- **The in-memory EDIT budget is per window, not per file**: with tabs
+  `OpenPolicy` subtracts `Buffer.memoryBytes()` of the other tabs (in-memory
+  text + undo, VIEW cache budgets, disk-edit text) from the 55% heap before
+  applying the `1.2 * size + 1800 * lines + 64 MiB` formula. `memoryBytes()` is
+  a conservative estimate, not an exact count; `OpenPrompt.open/openFixed` and
+  `Adapters.loadAsync` take `usedBytes` and `openTabs`, and the controller
+  computes them (`Replace` excludes the buffer it is about to discard). VIEW
+  caches are also split: `OpenPolicy.viewCacheBytes` gives
+  `min(64 MiB, heap/16)/tabs`, at least 4 MiB. This is what keeps N tabs from
+  each assuming 55% of the heap and from caching 64 MiB apiece.
 - In a VIEW a row is materialized up to 4 MB; beyond that the head is shown and
   the open message says so.
 - Fixed records (`--lrecl`) are independent of VIEW: `Buffer.fixedLrecl > 0`
   is EDIT, a fixed `ViewSession` is VIEW. `--lrecl` without `--view` opens in
   EDIT when the charset is one-to-one (or an EBCDIC group-A `-B` variant),
-  otherwise in VIEW with the original charset; a file too large for the
+  otherwise in VIEW with the requested charset; a file too large for the
   in-memory EDIT goes to **EDIT on disk** with a one-to-one charset when the
-  swap has room, otherwise to VIEW with the original charset; an OOM while
-  loading falls back to VIEW. `--view` always forces VIEW. Rows are
-  `ceil(size / LRECL)`; in VIEW the last short record is displayed padded with
+  swap has room, otherwise to VIEW with the byte-faithful charset; an OOM while
+  loading falls back to VIEW. `--view` always forces VIEW but keeps the
+  byte-faithful charset (`FixedPolicy.choose` normalizes an EBCDIC group-A base
+  to its `-B` variant even with `forceView`, and `forFile` uses `readCharset`).
+  Rows are `ceil(size / LRECL)`; in VIEW the last short record is displayed
+  padded with
   the charset space byte (0x40 EBCDIC, 0x20 Latin-1), while in EDIT the text is
   **logical** (a short record stays short). LRECL is never recomputed and cannot
   be changed.
+- **`--charset` follows the same text/fixed split as `Open Special`**:
+  `FixedCharsets.anyFromName` resolves any JVM name/alias (plus the `-B`
+  spellings) and text mode then requires `CharsetRules.selectable(FILE)` (so
+  UTF-8/multibyte yes, EBCDIC no); it sets the tab's `charsetSave` (read and
+  write) and leaves `Charset Hex` on the stored preference. Fixed mode uses
+  `FixedCharsets.fromName` (single-byte) and `FixedPolicy`/`fixedValue` normalize
+  an EBCDIC group-A base to `-B`; the effective charset drives reading, writing
+  and `Charset Hex`. A missing name becomes a transient selected entry via
+  `EditController.applyOpeningCharset`, never persisted. A single-byte text
+  charset that is not one-to-one gets `OpenSpecialOptions.textWarning` as the
+  open note; a fixed non-one-to-one charset opens in VIEW with a notice.
 - **Fixed disk EDIT** reuses the piece table: `DiskEditSession.openFixed` opens
   the reader with `ViewSession.startFixed` (no index, row `i` at `i * LRECL`),
   `srcText` uses `ViewSession.logicalText` (real bytes, no synthetic padding,
@@ -365,8 +585,11 @@ Swing components — the test suite never constructs a `JFrame`.
   logical text (lossy by construction); in EDIT fixed the padding past the text
   is always `0x00` (`HexView.fixedNibbles`/`fixedDataRows`), in VIEW it is the
   space byte of the chosen charset, and a character that is not one byte shows
-  `-`. The decision lives in one place, used by both the paint and the cursor
-  glyph (`EditPanel.hexBytes(int row)`).
+  `-`. Past LRECL there is no padding to show: the cells to the right of the
+  record have no nibbles (`HexView.isBeyondRecord`), in `VERT` and in `DATA`,
+  both for the raw-byte path and for the text path (`lrecl` overloads). The
+  decision lives in one place, used by both the paint and the cursor glyph
+  (`EditPanel.hexBytes(int row)`).
 - The `mvsedit/clone` preferences are remembered across sessions; a stale or
   wrong node is the first thing to clear when the app opens blank / wrong size /
   wrong language.
@@ -419,9 +642,14 @@ Swing components — the test suite never constructs a `JFrame`.
   before row 1) and `TE`/`TE[n]` (a text-entry area at the top; a bare `TE`
   uses the `teRows` argument of `applyMarkers`, the visible data rows), plus
   `A` as a copy/move target folded by `foldMarkerTargets`; `Bottom of Data`
-  accepts only `B` as a target. Both marker inserts call
-  `closePendingBlocks` first, so the single-pending-block rule holds across row
-  prefixes and markers. `TextEntry.start(b, -1, n)` is what puts the area
+  accepts only `B` as a target. `foldMarkerTargets` maps them to the sentinel
+  keys `-1` (B before line 1) and `size` (A after the last line); the sentinels
+  never enter `panel.getPrefixEdits()` (they are not rows) but `runClip`
+  folds them into the PASTE marks **after** `closePendingAndRemap` and using the
+  consolidated `buf.size()`, so `PASTE` with `A` on Top or `B` on Bottom works
+  and a failed paste keeps the marker edit for correction. Both marker inserts
+  call `closePendingBlocks` first, so the single-pending-block rule holds across
+  row prefixes and markers. `TextEntry.start(b, -1, n)` is what puts the area
   before line 1.
 - **TE re-flow**: `TextEntry.finish` joins every paragraph with
   `TextFlow.joinWrapped(segments, width)`, which reconnects a word split by the
@@ -504,8 +732,10 @@ Swing components — the test suite never constructs a `JFrame`.
   and the run is clipped to the visible columns. The flag never touches the
   file (`FIND`/`CHANGE`/`SAVE` read the raw text), and it is allowed in
   VIEW. In `HEX` the formal cells show blanks instead of nibbles, for both
-  `VERT` and `DATA` (`HexView` overloads with `formalFrom`/`lrecl`); the byte
-  path of a fixed VIEW is untouched. `NULLS ON` is refused on fixed records
+  `VERT` and `DATA` (`HexView` overloads with `formalFrom`/`lrecl`); the cells
+  past LRECL always show blanks too, whatever `NULLS` says (a narrow record in
+  a wider window). The byte path of a fixed VIEW is untouched inside LRECL.
+  `NULLS ON` is refused on fixed records
   (`--lrecl`, EDIT and VIEW): the padding is `0x00`, not formal spaces
   (`NULLS ON is incompatible with fixed records (padding is 0x00)`).
 - **Rectangular selection follows NULLS**: with `NULLS OFF` it stays a
@@ -543,6 +773,50 @@ Swing components — the test suite never constructs a `JFrame`.
   an incomplete range must set
   `o.ok=false` and leave the typed line commands in place. The range limits the
   row operations, never FIND.
+- **CUT/PASTE are session buffers, not the system clipboard**: `CutSpec` and
+  `PasteSpec` (pure) parse the operands; `ClipService` (pure, headless) is the
+  only place that decides the selection and mutates the buffer, `ClipPaste`
+  only applies A/B/O/OO marks or an explicit position. `Positions` is the
+  single label/position resolver (also used by `PrimaryEngine`); `.ZFIRST`/
+  `.ZLAST` are positions, `.ZCSR` is not supported. A `CUT` with no marks and
+  no range copies the whole file, excluded rows included; `X`/`NX` filter the
+  selection; a move (`M/MM`) removes only the rows actually copied. `APPEND`
+  re-snapshots the recipients so a late joiner can read the clip after a
+  rewrite; the limit is 50 custom names plus `DEFAULT`, 8 MiB per clip.
+  `PASTE` needs `AFTER/BEFORE label` or A/B/O/OO marks unless the file is
+  empty; label and marks together is an error. The token after `AFTER`/
+  `BEFORE` is always the label. On fixed records inserted rows are truncated
+  to LRECL by code point (reported as `K truncated`); an overlay that would
+  exceed LRECL is refused because cutting the merge would drop the target
+  tail. `closePendingAndRemap` runs before CUT/PASTE (pending `I[n]`/`TE`
+  rows are consolidated and marks follow their `Line`), and on error the
+  marks are kept for correction. `PASTE DELETE` deletes only after a
+  successful paste and reports a failed delete explicitly.
+- **Clipboard lifetime is per session and the body is encrypted**:
+  `InstanceRegistry` proves liveness with a `FileLock` per instance
+  (`~/.mvsedit/inst/<pid>-<random>.lock`) and publishes the instance public
+  key in `<id>.pub`, not with a PID (reuse would be wrong). Every instance
+  generates an ephemeral EC P-256 key pair at start-up; the private key never
+  touches the disk. `ClipStore` writes a v3 header
+  (`ISRCLIP 3 <lines> <creator> <host> <recipientCount>`) followed by one
+  `R <id> <ephemeralPub> <wrapIv> <wrappedKey>` line per recipient, an `IV`
+  line and the AES-128-GCM body (`D` Base64 chunks). The content key is random
+  per save and wrapped for each recipient with ECDH-ES (ephemeral key + SHA-256
+  KDF + AES-GCM); the header is the body AAD, so a metadata edit fails the
+  tag. The recipients are the instances alive at save time.
+  `ClipStore.readableBySession` refuses a clip whose recipients do not include
+  the current instance: a window opened after the CUT is a late joiner and
+  cannot read it until a window that can (i.e. one of the recipients) re-saves
+  it with `CUT ... APPEND`/`REPLACE`, which refreshes the recipient list.
+  `ClipGc` deletes a clip whose recipients are all dead (or that has no
+  recipients), skips clips whose host differs, and removes v1/v2/corrupt files
+  (plain text of an older version). `ClipSession` is the process singleton: it
+  runs the GC at start-up and at exit, releasing its own lock before the exit
+  pass (otherwise it would keep its own clips alive forever). A crash skips
+  the hook; the next start-up GC removes the orphans. If the registry cannot be
+  created (read-only home) `ClipStore.defaultStore` falls back to a per-process
+  key pair, so clips are still encrypted but not shared and are collected at
+  the next start.
 - **Long scans are cooperatively cancellable**: `FIND`, `FIND ALL`,
   `CHANGE ALL` and `EXCLUDE ALL` call the injected `PrimaryEngine.Pump` every
   `SCAN_PUMP_ROWS` (1000) rows; `true` means "Esc pressed, stop here like at
@@ -585,6 +859,7 @@ Swing components — the test suite never constructs a `JFrame`.
 All user choices live in the Java `Preferences` node **`mvsedit/clone`**:
 screen geometry, font (`font.family`/`font.size`), scroll mode (`scroll`,
 default `PAGE`), highlight language, keymap (`PC`/`HOST`, default PC),
+selection mode (`selection.mode`: `Block`/`Text`, default Block),
 antialias (default `HRGB`), window place, `charset.find` (Charset Hex, default
 `ISO-8859-1`), `charset.save` (Charset File, default `UTF-8`) and the two menu
 lists (`charset.hex.list`, `charset.file.list`).
@@ -622,11 +897,20 @@ lists (`charset.hex.list`, `charset.file.list`).
 
 - The two charsets are flushed **on change, not on exit** (with several windows
   the last modification wins) — unlike `KbdMode`, written on exit only when this
-  window changed it.
+  window changed it. The transient entries of `--charset` / `Open Special`
+  (`charsetFindExtra`/`charsetSaveExtra`) are **session state per tab** and are
+  never written to the preferences.
 - Separate windows are separate JVMs (File > Open in New Window).
 - Internal CUT/PASTE buffers are per-user files under `~/.mvsedit/clip/*.clip`
-  (UTF-8, atomic write) precisely so they are shared across those separate
-  JVMs; they are NOT the system clipboard and not part of the file.
+  (atomic write, `0600` in a `0700` directory) precisely so they are shared
+  across those separate JVMs; they are NOT the system clipboard and not part of
+  the file. The v3 header records creator, host and the recipients; the body is
+  AES-128-GCM with a per-save content key, wrapped for each recipient with
+  ECDH-ES (EC P-256). The instance locks and public keys live in
+  `~/.mvsedit/inst/`. The files are session data, not preferences: `ClipGc`
+  removes them when no live instance can read them (at start-up and exit) and
+  `PASTE ... DELETE` removes one on request. v1/v2 plain-text clips are removed
+  at the first start of the new version.
 
 ## Testing conventions
 

@@ -1,7 +1,9 @@
 package mvsedit.install;
 
-import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
+
+import java.nio.file.Path;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** The Linux .desktop entry: name, comment and the absolute launcher path. */

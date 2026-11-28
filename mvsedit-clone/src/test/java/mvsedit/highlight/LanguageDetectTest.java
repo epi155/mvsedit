@@ -2,10 +2,13 @@ package mvsedit.highlight;
 
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
+import org.junit.jupiter.api.Test;
+
 import java.util.List;
 import java.util.prefs.Preferences;
-import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 public class LanguageDetectTest {
   private Buffer buf(String... rows) {

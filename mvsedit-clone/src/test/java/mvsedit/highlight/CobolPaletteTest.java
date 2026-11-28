@@ -2,8 +2,10 @@ package mvsedit.highlight;
 
 import mvsedit.view.ColorTheme3270;
 import mvsedit.view.EditPanel;
-import java.util.List;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** COBOL palette: only quoted strings are white, unquoted text is plain green. */
@@ -312,6 +314,19 @@ public class CobolPaletteTest {
     }
   }
 
+  @Test public void figurativeConstantsAreRed() {
+    CobolHighlighter h = new CobolHighlighter();
+    String l1 = "       MOVE ZERO ZEROES ZEROS SPACE SPACES HIGH-VALUE HIGH-VALUES";
+    String l2 = "       LOW-VALUE LOW-VALUES QUOTE QUOTES NULL NULLS ALL TO X.";
+    String kw = textOf(l1, h.tokens(l1, new BlockState()), TokenKind.KEYWORD)
+        + textOf(l2, h.tokens(l2, new BlockState()), TokenKind.KEYWORD);
+    for (String w : new String[] {"ZERO|", "ZEROES|", "ZEROS|", "SPACE|", "SPACES|",
+        "HIGH-VALUE|", "HIGH-VALUES|", "LOW-VALUE|", "LOW-VALUES|",
+        "QUOTE|", "QUOTES|", "NULL|", "NULLS|", "ALL|"}) {
+      assertTrue(kw.contains(w), w + " in " + kw);
+    }
+  }
+
   @Test public void newReservedWordsAreRed() {
     CobolHighlighter h = new CobolHighlighter();
     String line = "       SET TRUE INITIALIZE OR AND EXIT OTHER SEARCH";
@@ -383,6 +398,11 @@ public class CobolPaletteTest {
     String kw7 = textOf(l7, h.tokens(l7, new BlockState()), TokenKind.KEYWORD);
     for (String w : new String[] {"RECORDING|", "BLOCK|", "DEBUGGING|", "END-PERFORM|"}) {
       assertTrue(kw7.contains(w), w + " in " + kw7);
+    }
+    String l8 = "       CALL \"PROG\" USING WS-AREA END-CALL.";
+    String kw8 = textOf(l8, h.tokens(l8, new BlockState()), TokenKind.KEYWORD);
+    for (String w : new String[] {"CALL|", "USING|", "END-CALL|"}) {
+      assertTrue(kw8.contains(w), w + " in " + kw8);
     }
   }
 

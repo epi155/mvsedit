@@ -5,7 +5,7 @@ import java.util.Locale;
 import java.util.prefs.Preferences;
 
 /**
- * Fixed 3270 screen geometries. Data lines = rows - chrome(2) - markers(2).
+ * Fixed 3270 screen geometries. Data lines = rows - chrome(1) - markers(2).
  *
  * <p>The four ISPF 3270 models are the radios of the Screen menu, numbered the
  * way the mainframe numbers them:
@@ -19,8 +19,13 @@ import java.util.prefs.Preferences;
  * The label is always {@code CxR}, so it is what the prefs store and what the
  * Screen menu shows.
  *
+ * <p>The labels count <b>command row + data + markers</b>: the emulator menu
+ * bar, the tab bar, the status bar and the message row live <b>outside</b> the
+ * counted area (like real wc3270). So {@code 80x24} has 21 data rows, not 20:
+ * the old title row is now the tab bar, outside the count.
+ *
  * <p>The limits are generous: a 255x64 screen is still a bounded VIEW window
- * (60 data rows, 247 data columns), so it only makes the frame bigger, not the
+ * (61 data rows, 247 data columns), so it only makes the frame bigger, not the
  * memory or the file reading. The window is not resizable and is packed to the
  * preferred size, so a large geometry on a small display can exceed the screen
  * area: the user lowers the terminal font.
@@ -28,17 +33,17 @@ import java.util.prefs.Preferences;
 public final class ScreenGeometry {
 
   /**
-   * 3270 rows counted: title + command (emulator menubar/statusbar live outside,
-   * like real wc3270, and the message lives in the emulator status bar).
+   * 3270 rows counted: the command row only (the tab bar, the emulator menu
+   * bar and the status bar live outside the count, like real wc3270).
    * Data area = top + content + bottom.
    */
-  public static final int SCREEN_CHROME_ROWS = 2;
+  public static final int SCREEN_CHROME_ROWS = 1;
   /** Geometry arithmetic: 2 marker rows (top/bottom of data). */
   public static final int MARKER_ROWS = 2;
 
-  /** Smallest screen the layout still works on (data area 32x8). */
+  /** Smallest screen the layout still works on (data area 32x9). */
   public static final int MIN_COLS = 40, MIN_ROWS = 12;
-  /** Largest screen the layout still works on (data area 247x60). */
+  /** Largest screen the layout still works on (data area 247x61). */
   public static final int MAX_COLS = 255, MAX_ROWS = 64;
 
   /** ISPF 3270 model 2. */

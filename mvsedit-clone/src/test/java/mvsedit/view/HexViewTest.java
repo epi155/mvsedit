@@ -2,9 +2,11 @@ package mvsedit.view;
 
 import mvsedit.model.HexEdit;
 import mvsedit.model.HexMode;
+import org.junit.jupiter.api.Test;
+
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -354,5 +356,59 @@ public class HexViewTest {
     String text = "\u20AC"; // no ISO-8859-1 byte
     assertEquals(HexView.PLACEHOLDER, HexView.fixedNibbles(text, 0, 1, true, LATIN1).charAt(0));
     assertEquals("--00", HexView.fixedHexString(text, 0, 2, LATIN1));
+  }
+
+  // ---- oltre LRECL: nessun nibble, nemmeno il padding formale --------------
+
+  @Test public void freeTextPastTheRecordShowsNoNibbles() {
+    String text = "HELLO";
+    // LRECL 6, finestra 10: "HELLO" + blank byte solo fino a 6, poi vuoto
+    assertEquals("444442", HexView.nibbles(text, 0, 6, true, LATIN1, Integer.MAX_VALUE, 6));
+    assertEquals("85CCF0", HexView.nibbles(text, 0, 6, false, LATIN1, Integer.MAX_VALUE, 6));
+    assertEquals("444442    ",
+        HexView.nibbles(text, 0, 10, true, LATIN1, Integer.MAX_VALUE, 6));
+    assertEquals("85CCF0    ",
+        HexView.nibbles(text, 0, 10, false, LATIN1, Integer.MAX_VALUE, 6));
+    // NULLS ON cambia solo la parte formale, non le colonne oltre il record
+    assertEquals("44444     ", HexView.nibbles(text, 0, 10, true, LATIN1, text.length(), 6));
+    // il cursore segue la stessa regola
+    assertEquals(' ', HexView.nibbleAt(text, 8, true, LATIN1, Integer.MAX_VALUE, 6));
+    assertEquals(' ', HexView.nibbleAt(text, 6, true, LATIN1, Integer.MAX_VALUE, 6));
+    assertEquals('2', HexView.nibbleAt(text, 5, true, LATIN1, Integer.MAX_VALUE, 6));
+    assertEquals("  ", HexView.nibbles(text, 6, 2, true, LATIN1, Integer.MAX_VALUE, 6));
+  }
+
+  @Test public void hexDataPastTheRecordIsBlank() {
+    String text = "HI";
+    String[] rows = HexView.dataRows(text, 0, 6, LATIN1, Integer.MAX_VALUE, 4);
+    // "4849" + blank byte a colonna 2 + colonna 3, poi due celle vuote
+    assertEquals("484920", rows[0]);
+    // seconda metà: le due celle dentro il record, poi le due oltre (vuote)
+    assertEquals("20    ", rows[1]);
+    assertArrayEquals(new String[] {"48", "49"},
+        HexView.dataRows(text, 0, 2, LATIN1, Integer.MAX_VALUE, 2));
+  }
+
+  @Test public void fixedEditZeroPaddingStopsAtTheRecord() {
+    String text = "A";
+    assertEquals("C00  ", HexView.fixedNibbles(text, 0, 5, true, IBM037, 3));
+    assertEquals("100  ", HexView.fixedNibbles(text, 0, 5, false, IBM037, 3));
+    assertEquals("C10000    ", HexView.fixedHexString(text, 0, 5, IBM037, 3));
+    assertArrayEquals(new String[] {"C10", "000"}, HexView.fixedDataRows(text, 0, 3, IBM037, 3));
+    // senza LRECL (0) resta il comportamento storico: 0x00 fino alla larghezza
+    assertEquals("C0000", HexView.fixedNibbles(text, 0, 5, true, IBM037));
+  }
+
+  @Test public void fixedViewBytesPadOnlyUpToTheRecord() {
+    byte[] rec = new byte[] {(byte) 0xC8, (byte) 0xC5}; // "HE", record corto
+    // LRECL 4: i due byte veri, lo spazio (0x40) nelle due celle mancanti
+    assertEquals("C8C54040", HexView.hexString(rec, 0, 4, 0x40, 4));
+    assertEquals("CC44", HexView.nibbles(rec, 0, 4, true, 0x40, 4));
+    // oltre LRECL il padding non si vede piu'
+    assertEquals("C8C54040    ", HexView.hexString(rec, 0, 6, 0x40, 4));
+    assertEquals("CC44  ", HexView.nibbles(rec, 0, 6, true, 0x40, 4));
+    assertEquals("8500  ", HexView.nibbles(rec, 0, 6, false, 0x40, 4));
+    assertEquals(' ', HexView.nibbleAt(rec, 4, true, 0x40, 4));
+    assertEquals('4', HexView.nibbleAt(rec, 3, true, 0x40, 4));
   }
 }

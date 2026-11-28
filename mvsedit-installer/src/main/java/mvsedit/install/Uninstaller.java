@@ -39,6 +39,12 @@ public final class Uninstaller {
 
     // remove wrapper script
     try { Files.deleteIfExists(layout.scriptPath); } catch (Exception ignored) {}
+    // remove the Start menu shortcut (Windows)
+    if (layout.startMenuShortcut != null) {
+      try { Files.deleteIfExists(layout.startMenuShortcut); } catch (Exception e) {
+        log.accept("Warning: Start menu shortcut not removed: " + e.getMessage());
+      }
+    }
     // delete install dir
     deleteTree(layout.installDir);
     log.accept("Uninstalled from " + layout.installDir);

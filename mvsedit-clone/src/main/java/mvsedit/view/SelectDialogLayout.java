@@ -1,6 +1,6 @@
 package mvsedit.view;
 
-import java.awt.FontMetrics;
+import java.awt.*;
 import java.util.List;
 
 /**

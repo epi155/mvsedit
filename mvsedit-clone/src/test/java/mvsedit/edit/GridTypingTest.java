@@ -1,7 +1,9 @@
 package mvsedit.edit;
 
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /** Typing on a data cell stops at the record width instead of truncating. */
 public class GridTypingTest {

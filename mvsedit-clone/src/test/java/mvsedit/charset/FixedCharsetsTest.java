@@ -1,13 +1,16 @@
 package mvsedit.charset;
 
-import java.nio.charset.Charset;
 import org.junit.jupiter.api.Test;
+
+import java.nio.charset.Charset;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * I charset di {@code --charset}: qualunque charset single-byte della JVM (la
- * regola del menu Charset Hex), indipendentemente da quelli gia' scelti nel
- * menu e dalla lista di Charset File.
+ * I charset di {@code --charset}: {@link FixedCharsets#anyFromName} per il testo
+ * (qualunque nome, UTF-8 compreso) e {@link FixedCharsets#fromName} per i record
+ * fissi (qualunque single-byte della JVM), piu' la normalizzazione
+ * {@link FixedCharsets#fixedValue} alla variante {@code -B} biunivoca.
  */
 public class FixedCharsetsTest {
   @Test public void theHistoricNamesStillWork() {
@@ -79,6 +82,37 @@ public class FixedCharsetsTest {
       n++;
     }
     assertTrue(n > 20, "il contesto HEX dovrebbe offrire molti charset: " + n);
+  }
+
+  @Test public void anyFromNameAcceptsTextCharsets() {
+    // il testo segue il catalogo Charset File: UTF-8 e multibyte compresi
+    for (String n : new String[] { "UTF-8", "utf8", "UTF-16", "GB18030", "Big5",
+        "Shift_JIS", "ISO-8859-1", "IBM037", "IBM037-B", "windows-1252" }) {
+      assertNotNull(FixedCharsets.anyFromName(n), n);
+    }
+    assertNull(FixedCharsets.anyFromName("NOPE"));
+    assertNull(FixedCharsets.anyFromName(null));
+    // fromName resta la regola single-byte
+    assertNull(FixedCharsets.fromName("UTF-8"));
+  }
+
+  @Test public void fixedValueNormalizesTheFixedRecordCharset() {
+    // gia' biunivoci: restano com'e'
+    assertEquals(Charset.forName("ISO-8859-1"), FixedCharsets.fixedValue("latin1"));
+    assertEquals(Charset.forName("IBM1047"), FixedCharsets.fixedValue("IBM1047"));
+    assertEquals(Charset.forName("IBM037-B"), FixedCharsets.fixedValue("IBM037-B"));
+    // base EBCDIC gruppo A: diventa la variante -B
+    assertEquals(Charset.forName("IBM037-B"), FixedCharsets.fixedValue("IBM037"));
+    assertEquals(Charset.forName("IBM273-B"), FixedCharsets.fixedValue("IBM273"));
+    assertEquals(Charset.forName("IBM037-B"), FixedCharsets.fixedValue("ibm037b"));
+    // non biunivoci senza variante: rifiutati per i record fissi
+    assertNull(FixedCharsets.fixedValue("windows-1252"));
+    assertNull(FixedCharsets.fixedValue("US-ASCII"));
+    assertNull(FixedCharsets.fixedValue("IBM420"));
+    // multibyte e nomi sconosciuti: rifiutati
+    assertNull(FixedCharsets.fixedValue("UTF-8"));
+    assertNull(FixedCharsets.fixedValue("NOPE"));
+    assertNull(FixedCharsets.fixedValue(null));
   }
 
   @Test public void multibyteAndUnknownNamesAreRefused() {

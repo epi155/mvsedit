@@ -4,6 +4,7 @@ import mvsedit.model.Buffer;
 import mvsedit.model.Line;
 import mvsedit.model.ScrollMode;
 import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 public class ScrollCsrTest {

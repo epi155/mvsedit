@@ -2,6 +2,7 @@ package mvsedit.edit;
 
 import mvsedit.highlight.Language;
 import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**

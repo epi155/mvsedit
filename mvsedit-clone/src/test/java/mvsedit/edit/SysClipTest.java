@@ -1,6 +1,7 @@
 package mvsedit.edit;
 
 import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** System clipboard bridge never breaks headless/sandboxed runs. */

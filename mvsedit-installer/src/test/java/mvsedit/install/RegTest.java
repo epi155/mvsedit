@@ -1,13 +1,13 @@
 package mvsedit.install;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import org.junit.jupiter.api.Test;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * The reg.exe invocation is built by hand: these tests pin down the command
@@ -92,8 +92,7 @@ class RegTest {
     assertEquals(key, crtTokens(line.substring(1, line.length() - 1)).get(2));
   }
 
-  @Test void metacharactersOfAnEscapedQuoteRegionAreCaretEscaped() {
-    // The backslash-escaped quotes of the command value toggle cmd's quote
+  @Test void metacharactersOfAnEscapedQuoteRegionAreCaretEscaped() {    // The backslash-escaped quotes of the command value toggle cmd's quote
     // state, so this & sits outside a quoted region for cmd: it needs a caret,
     // and reg.exe must still receive the plain path.
     String bat = "C:\\a&b\\mvsedit.bat";
@@ -103,6 +102,22 @@ class RegTest {
     assertTrue(line.contains("a^&b"), line);
     List<String> argv = crtTokens(line.substring(1, line.length() - 1).replace("^", ""));
     assertEquals(data, argv.get(argv.size() - 2));
+  }
+
+  @Test void parseValuesReadsNamesAndKeepsEmptyData() {
+    String out = "\r\n"
+        + "HKEY_CURRENT_USER\\...\\FileExts\\.cbl\\OpenWithList\r\n"
+        + "    MRUList    REG_SZ    ba\r\n"
+        + "    a    REG_SZ    mvsedit.bat\r\n"
+        + "    b    REG_SZ    notepad.exe\r\n"
+        + "    (Default)    REG_SZ    ignored\r\n"
+        + "    empty    REG_SZ    \r\n";
+    Map<String, String> v = Reg.parseValues(out);
+    assertEquals("ba", v.get("MRUList"));
+    assertEquals("mvsedit.bat", v.get("a"));
+    assertEquals("notepad.exe", v.get("b"));
+    assertEquals("", v.get("empty"));
+    assertFalse(v.containsKey("(Default)"));
   }
 
   /**

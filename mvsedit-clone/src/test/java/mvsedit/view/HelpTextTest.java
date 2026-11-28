@@ -1,7 +1,9 @@
 package mvsedit.view;
 
-import java.util.Locale;
 import org.junit.jupiter.api.Test;
+
+import java.util.Locale;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 public class HelpTextTest {
@@ -16,8 +18,19 @@ public class HelpTextTest {
     assertTrue(b.contains("Ctrl+Z"));
     assertTrue(b.contains("Ctrl+Shift+Z"));
     assertTrue(b.contains("Ctrl+C"));
+    assertTrue(b.contains("Ctrl+T"));
+    assertTrue(b.contains("Ctrl+W"));
+    assertTrue(b.contains("F9"));
     assertTrue(b.contains("Esc"));
-    assertTrue(b.contains("unsaved changes"));
+  }
+
+  /** The keyboard page explains the tab bar and the modified name. */
+  @Test public void bodyExplainsTabsAndModifiedFiles() {
+    String b = HelpText.body(EN);
+    assertTrue(b.contains("tab"), b);
+    assertTrue(b.contains("red"), b);
+    assertTrue(b.contains("undo"), b);
+    assertTrue(b.contains("ISPF/PDF Editor"), b);
   }
 
   /** The keyboard page is keys only: line and primary commands have their own. */

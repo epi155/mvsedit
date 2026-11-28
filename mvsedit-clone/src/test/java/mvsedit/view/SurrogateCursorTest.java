@@ -2,9 +2,12 @@ package mvsedit.view;
 
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
-import java.awt.event.MouseEvent;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import java.awt.event.MouseEvent;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /**
  * A UTF-8 4-byte character (a surrogate pair in Java) is one character and one

@@ -2,7 +2,9 @@ package mvsedit;
 
 import mvsedit.model.Buffer;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /** L'avvio senza argomenti e il buffer vuoto (la riga di comando sta in AppCliTest). */
 public class AppTest {

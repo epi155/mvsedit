@@ -1,6 +1,7 @@
 package mvsedit.io;
 
 import mvsedit.model.Buffer;
+
 import java.io.IOException;
 import java.nio.file.Path;
 

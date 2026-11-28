@@ -1,81 +1,78 @@
 package mvsedit.control;
 
+import mvsedit.charset.CharsetContext;
+import mvsedit.charset.CharsetSelection;
 import mvsedit.cobol.CobolTree;
+import mvsedit.edit.*;
 import mvsedit.highlight.Language;
 import mvsedit.highlight.LanguageDetect;
 import mvsedit.highlight.LanguagePref;
 import mvsedit.i18n.Messages;
-import mvsedit.edit.ClipStore;
-import mvsedit.edit.RectBlock;
-import mvsedit.edit.RectMark;
-import mvsedit.edit.SysClip;
-import mvsedit.edit.WordNav;
 import mvsedit.io.Adapters;
-import mvsedit.io.FreeTextAdapter;
 import mvsedit.io.FixedRecordAdapter;
+import mvsedit.io.FreeTextAdapter;
 import mvsedit.io.SaveListener;
 import mvsedit.io.view.ViewSession;
-import mvsedit.model.Buffer;
-import mvsedit.charset.CharsetContext;
-import mvsedit.charset.CharsetSelection;
-import mvsedit.model.HexEdit;
-import mvsedit.model.Line;
-import mvsedit.model.ScrollMode;
-import mvsedit.model.ScrollPref;
-import mvsedit.prefix.ClipPaste;
-import mvsedit.prefix.GapCommands;
-import mvsedit.prefix.InsertPending;
-import mvsedit.prefix.PendingCopyMove;
-import mvsedit.prefix.PrefixEngine;
-import mvsedit.prefix.TextEntry;
+import mvsedit.model.*;
+import mvsedit.prefix.*;
 import mvsedit.primary.PrimaryEngine;
 import mvsedit.primary.PrimaryParser;
-import mvsedit.primary.ScanPump;
 import mvsedit.primary.ResetSpec;
+import mvsedit.primary.ScanPump;
 import mvsedit.scroll.ScrollEngine;
-import mvsedit.view.CmdRow;
-import mvsedit.view.Antialias;
-import mvsedit.view.AppIcon;
-import mvsedit.view.EditFrame;
-import mvsedit.view.EditPanel;
-import mvsedit.view.HelpText;
-import mvsedit.view.SaveProgress;
-import mvsedit.view.HexView;
-import mvsedit.view.KbdMode;
-import mvsedit.view.MarkerRules;
-import mvsedit.view.RowFlags;
-import mvsedit.view.ScreenGeometry;
-import mvsedit.view.ScreenGrid;
-import mvsedit.view.TextColumns;
-import mvsedit.view.TreeWindow;
-import mvsedit.view.VisibleLines;
-import mvsedit.view.WindowPlace;
-import java.awt.AWTEvent;
-import java.awt.EventQueue;
-import java.awt.FileDialog;
-import java.awt.RenderingHints;
-import java.awt.Toolkit;
+import mvsedit.scroll.WheelScroll;
+import mvsedit.view.*;
+
+import javax.swing.*;
+import java.awt.*;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
 import java.io.IOException;
+import java.nio.charset.Charset;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashMap;
+import java.util.*;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import javax.swing.*;
 
 /** Keyboard-centric dispatcher: grid editing, Enter execution, PF-keys. */
 public class EditController {
   /** Valore di ritorno interno: l'utente ha annullato il popup di apertura. */
   private static final String OPEN_CANCELLED = "\u0000cancelled";
-  private final Buffer buf;
+
+  /**
+   * Stato che vive per tab. In fase 3 ce n'e' uno solo, ma tutto cio' che
+   * dipende dal file sta gia' qui: buffer, pannello, file, lock della tastiera,
+   * motore FIND/CHANGE e charset. Gli alias del controller puntano al tab
+   * attivo e vengono salvati/caricati da {@link #switchTab(Tab)}.
+   */
+  static final class Tab {
+    Buffer buffer;
+    Path file;
+    EditPanel panel;
+    boolean busy;
+    boolean viewAnnounced;
+    boolean diskAnnounced;
+    boolean disposed;
+    KeyboardLock lock;
+    boolean escArmed;
+    boolean findHighlightOff;
+    PrimaryEngine primaryEngine;
+    String charsetFind = "ISO-8859-1";
+    String charsetSave = "UTF-8";
+    String charsetFindExtra;
+    String charsetSaveExtra;
+    String pendingMessage;
+    boolean pendingError;
+  }
+
   private final EditFrame frame;
-  private final EditPanel panel;
+  private final List<Tab> tabs = new ArrayList<>();
+  private Tab active;
+  /** Alias del tab attivo (salvati nel Tab quando si cambia tab). */
+  private Buffer buf;
+  private EditPanel panel;
+  private PrimaryEngine primaryEngine;
+  private KeyboardLock lock;
   private final PrefixEngine prefixEngine = new PrefixEngine();
-  private final PrimaryEngine primaryEngine = new PrimaryEngine();
   private final ScrollEngine scrollEngine = new ScrollEngine();
   private Path file;
   private List<String> rectClip = new ArrayList<>(); // rectangular clipboard (data cells)
@@ -85,16 +82,20 @@ public class EditController {
   private String rulerFoldMessage = ""; // =COLS> line command consumed by the last Enter
   private String bndsFoldMessage = ""; // =BNDS> line command consumed by the last Enter
   private final CommandHistory history = new CommandHistory(); // RETRIEVE / F12 stack
-  private final KeyboardLock lock = new KeyboardLock();
   private boolean escArmed = false;
   /** RESET FIND turned the highlight off; a fresh FIND/CHANGE turns it on again. */
   private boolean findHighlightOff = false;
   private final CtrlTap ctrlTap = new CtrlTap();
   private KbdMode kbdMode = KbdMode.PC;
+  private SelectionMode selectionMode = SelectionMode.BLOCK;
   private boolean kbdDirty = false; // save on exit only if switched here (no cross-window clobber)
   private Antialias antialias = Antialias.HRGB;
   private String charsetFind = "ISO-8859-1"; // Settings > Charset Hex (nome canonico)
+  /** Voce temporanea (--charset / Open Special) fuori dalla lista Charset Hex, mai salvata. */
+  private String charsetFindExtra;
   private String charsetSave = "UTF-8";      // Settings > Charset File (nome canonico)
+  /** Voce temporanea di Open Special fuori dalla lista Charset File (mai salvata). */
+  private String charsetSaveExtra;
   /** VIEW: indice in costruzione, terminale bloccato (progresso in barra di stato). */
   private boolean busy;
   /** VIEW: la finestra ha gia' annunciato "pronta" (i listener possono arrivare due volte). */
@@ -103,25 +104,40 @@ public class EditController {
   private boolean diskAnnounced;
   /** La finestra e' stata chiusa: i callback del worker VIEW non devono toccarla. */
   private boolean disposed;
+  /** Chiusura dell'intera finestra: i callback di ogni tab devono fermarsi. */
+  private boolean shuttingDown;
 
   public EditController(Buffer buf, Path file) {
     this(buf, file, ScreenGeometry.load());
   }
 
   public EditController(Buffer buf, Path file, ScreenGeometry geom) {
-    this.buf = buf;
-    this.file = file;
+    this(buf, file, geom, null, null);
+  }
+
+  /** Con i charset forzati dalla riga di comando (null = preferenze). */
+  public EditController(Buffer buf, Path file, Charset openingFile, Charset openingHex) {
+    this(buf, file, ScreenGeometry.load(), openingFile, openingHex);
+  }
+
+  public EditController(Buffer buf, Path file, ScreenGeometry geom, Charset openingFile,
+                        Charset openingHex) {
     this.frame = new EditFrame(buf, geom);
-    this.panel = frame.getEditPanel();
+    Tab first = newTab(buf, file, frame.getEditPanel());
+    tabs.add(first);
+    switchTab(first);
     wire();
     Language start = buf.getLanguageOverride();
     if (start == null || start == Language.AUTO) start = LanguagePref.load();
     applyLanguage(start);
     kbdMode = KbdMode.load();
     frame.setKeymap(kbdMode);
+    selectionMode = SelectionMode.load();
+    frame.setSelectionMode(selectionMode);
+    for (EditPanel p : frame.getPanels()) p.setSelectionMode(selectionMode);
     antialias = Antialias.load();
     frame.setAntialias(antialias);
-    panel.setAntialias(antialias);
+    for (EditPanel p : frame.getPanels()) p.setAntialias(antialias);
     applyChromeAntialias(antialias);
     CharsetSelection hex = CharsetSelection.load(CharsetContext.HEX);
     charsetFind = hex.active();
@@ -130,16 +146,186 @@ public class EditController {
     panel.setHexCharset(hex.activeCharset()); // HX/HXX rows use the same charset
     charsetSave = CharsetSelection.load(CharsetContext.FILE).active();
     frame.setCharsetSave(charsetSave);
+    applyOpeningCharset(openingFile, openingHex);
+    active.charsetFind = charsetFind;
+    active.charsetSave = charsetSave;
+    syncTabBar(); // la barra nasce con il primo tab (autorita' al controller)
     frame.setCmdRow("", ScrollPref.load());
     if (buf.isFixedLrecl()) {
       // un fixed resta sul charset di lettura: la status bar non diventa rossa
       // per un Charset File diverso (il modo e' fissato da --lrecl)
       if (!buf.getOpenNote().isEmpty()) say(buf.getOpenNote(), false);
+    } else if (!buf.getOpenNote().isEmpty()) {
+      say(buf.getOpenNote(), false);
     } else if (!buf.getReadCharset().equalsIgnoreCase(charsetSave)) {
       say("Read as " + buf.getReadCharset() + " (not valid " + charsetSave + ")", false);
     }
     if (buf.isView()) attachView();
     else if (buf.isDiskEdit()) attachDisk();
+  }
+
+  /** Nuovo tab con il suo lock e il suo motore FIND/CHANGE gia' configurati. */
+  private Tab newTab(Buffer b, Path f, EditPanel p) {
+    Tab t = new Tab();
+    t.buffer = b;
+    t.file = f;
+    t.panel = p;
+    t.lock = new KeyboardLock();
+    t.primaryEngine = new PrimaryEngine();
+    t.primaryEngine.setProgress(msg -> {
+      frame.setStatus(msg, false);
+      frame.flushStatus();
+    });
+    t.primaryEngine.setPump(this::pumpScanEvents);
+    // il "File modified" e' del tab, non della finestra: un tab in background
+    // non deve scrivere il messaggio del tab attivo
+    b.setOnBecameDirty(() -> { if (t == active) say("File modified", false); });
+    attachPanel(t);
+    return t;
+  }
+
+  /** Etichetta del tab: nome del dataset, {@code noname} quando non c'e' file. */
+  private static String tabName(Buffer b) {
+    String n = b == null ? null : b.getDatasetName();
+    if (n == null || n.trim().isEmpty() || "UNNAMED".equals(n)) return TabLabel.NONAME;
+    return TabLabel.of(n);
+  }
+
+  /** Voce della barra per un tab: etichetta gia' troncata, path e dirty. */
+  private static TabModel.TabItem tabItem(Tab t) {
+    String path = t.file == null ? null : t.file.toString();
+    return new TabModel.TabItem(tabName(t.buffer), path,
+        t.buffer != null && t.buffer.isDirty());
+  }
+
+  /** Riallinea struttura e tab attivo della barra all'elenco del controller. */
+  private void syncTabBar() {
+    List<TabModel.TabItem> items = new ArrayList<>();
+    for (Tab t : tabs) items.add(tabItem(t));
+    frame.syncTabs(items, tabs.indexOf(active));
+  }
+
+  /** Attiva il tab all'indice dato; nessun effetto se non esiste o e' gia' attivo. */
+  private void activateTab(int index) {
+    if (index < 0 || index >= tabs.size()) return;
+    Tab t = tabs.get(index);
+    if (t == active) return;
+    switchTab(t);
+    panel.requestFocusInWindow();
+  }
+
+  /** F9: tab successivo, ciclico. */
+  private void tabNext() {
+    if (tabs.size() < 2) return;
+    int i = tabs.indexOf(active);
+    activateTab((i + 1) % tabs.size());
+  }
+
+  /** Shift+F9: tab precedente, ciclico. */
+  private void tabPrev() {
+    if (tabs.size() < 2) return;
+    int i = tabs.indexOf(active);
+    activateTab((i - 1 + tabs.size()) % tabs.size());
+  }
+
+
+  /** Salva gli alias correnti nel tab che sta per essere lasciato. */
+  private void saveActive() {
+    if (active == null) return;
+    active.buffer = buf;
+    active.file = file;
+    active.panel = panel;
+    active.busy = busy;
+    active.viewAnnounced = viewAnnounced;
+    active.diskAnnounced = diskAnnounced;
+    active.disposed = disposed;
+    active.lock = lock;
+    active.escArmed = escArmed;
+    active.findHighlightOff = findHighlightOff;
+    active.primaryEngine = primaryEngine;
+    active.charsetFind = charsetFind;
+    active.charsetSave = charsetSave;
+    active.charsetFindExtra = charsetFindExtra;
+    active.charsetSaveExtra = charsetSaveExtra;
+  }
+
+  /** Rende {@code t} il tab attivo: carica gli alias e mostra il suo pannello. */
+  private void switchTab(Tab t) {
+    if (t == null) return;
+    if (active != null && active != t) saveActive();
+    active = t;
+    buf = t.buffer;
+    file = t.file;
+    panel = t.panel;
+    primaryEngine = t.primaryEngine;
+    lock = t.lock;
+    busy = t.busy;
+    viewAnnounced = t.viewAnnounced;
+    diskAnnounced = t.diskAnnounced;
+    disposed = t.disposed;
+    escArmed = t.escArmed;
+    findHighlightOff = t.findHighlightOff;
+    charsetFind = t.charsetFind;
+    charsetSave = t.charsetSave;
+    charsetFindExtra = t.charsetFindExtra;
+    charsetSaveExtra = t.charsetSaveExtra;
+    int idx = tabs.indexOf(t);
+    if (idx >= 0) frame.selectTab(idx);
+    frame.showPanel(t.panel);
+    // menu e barra di stato si riallineano ai charset del tab
+    frame.setCharsetFind(charsetFind);
+    frame.setCharsetSave(charsetSave);
+    frame.setCharsetFindExtra(charsetFindExtra);
+    frame.setCharsetSaveExtra(charsetSaveExtra);
+    java.nio.charset.Charset hex = charsetForName(charsetFind, CharsetSelection.hexCharset());
+    primaryEngine.setCharset(hex);
+    panel.setHexCharset(hex);
+    frame.refreshHeader(t.buffer);
+    // un indice VIEW/disk finito mentre il tab era in background non ha
+    // annunciato nulla (i callback ignorano i tab non attivi): completare qui.
+    // Alla costruzione la barra non ha ancora i tab: ci pensa attachView/attachDisk.
+    if (idx >= 0 && frame.getTabs().size() > idx) {
+      if (t.buffer.isView() && !t.viewAnnounced) {
+        ViewSession s = t.buffer.getView();
+        if (s != null && s.isReady()) viewReady();
+      } else if (t.buffer.isDiskEdit() && !t.diskAnnounced) {
+        mvsedit.io.disk.DiskEditSession s = t.buffer.getDisk();
+        if (s != null && s.isReady()) diskReady();
+      }
+    }
+  }
+
+  /** Charset dal nome salvato, con fallback esplicito se il nome non e' valido. */
+  static java.nio.charset.Charset charsetForName(String name, java.nio.charset.Charset fallback) {
+    try {
+      return name == null || name.isEmpty() ? fallback : java.nio.charset.Charset.forName(name);
+    } catch (RuntimeException e) {
+      return fallback;
+    }
+  }
+
+  /**
+   * Charset File del tab attivo, usato dal salvataggio testo (mai la
+   * preferenza globale: un tab puo' averne uno diverso). Nome non valido =
+   * UTF-8, cosi' il salvataggio non si blocca su una preferenza rotta.
+   */
+  static java.nio.charset.Charset saveCharset(String name) {
+    return charsetForName(name, java.nio.charset.StandardCharsets.UTF_8);
+  }
+
+  /** Key listener e callback del cursore legati a un pannello (uno per tab). */
+  private void attachPanel(Tab t) {
+    EditPanel p = t.panel;
+    p.setOnCursorMoved(() -> {
+      if (t == active) frame.refreshHeader(t.buffer);
+    });
+    p.setOnWheel(rotation -> { if (t == active) wheelScroll(rotation); });
+    p.setSelectionMode(selectionMode);
+    p.addKeyListener(new KeyAdapter() {
+      @Override public void keyPressed(KeyEvent e) { if (t == active) onKeyPressed(e); }
+      @Override public void keyTyped(KeyEvent e) { if (t == active) onKeyTyped(e); }
+    });
+    p.setFocusTraversalKeysEnabled(false);
   }
 
   /**
@@ -149,13 +335,40 @@ public class EditController {
    * radio attivo; barra di stato, nibble delle righe hex e {@code FIND X'..'}
    * usano lo stesso charset.
    */
-  public void setOpeningCharset(java.nio.charset.Charset cs) {
-    if (cs == null) return;
-    charsetFind = cs.name();
-    frame.setCharsetFind(charsetFind);
-    frame.setCharsetFindExtra(charsetFind);
-    primaryEngine.setCharset(cs);
-    panel.setHexCharset(cs);
+  /**
+   * Applica i charset forzati dalla riga di comando al primo tab.
+   *
+   * <p>Testo: {@code openingFile} e' il charset di <i>Charset File</i> (lettura
+   * e scrittura), {@code openingHex} e' null e Hex resta la preferenza. Fixed:
+   * entrambi sono il charset effettivo dei record, quindi Hex viene allineato.
+   * Se un nome non e' nella lista salvata diventa una voce temporanea
+   * selezionata, mai persistita.
+   */
+  private void applyOpeningCharset(Charset openingFile, Charset openingHex) {
+    if (openingFile != null) {
+      charsetSave = openingFile.name();
+      charsetSaveExtra = CharsetSelection.load(CharsetContext.FILE).contains(charsetSave)
+          ? null : charsetSave;
+      frame.setCharsetSave(charsetSave);
+      frame.setCharsetSaveExtra(charsetSaveExtra);
+      if (active != null) {
+        active.charsetSave = charsetSave;
+        active.charsetSaveExtra = charsetSaveExtra;
+      }
+    }
+    if (openingHex != null) {
+      charsetFind = openingHex.name();
+      charsetFindExtra = CharsetSelection.load(CharsetContext.HEX).contains(charsetFind)
+          ? null : charsetFind;
+      frame.setCharsetFind(charsetFind);
+      frame.setCharsetFindExtra(charsetFindExtra);
+      primaryEngine.setCharset(openingHex);
+      panel.setHexCharset(openingHex);
+      if (active != null) {
+        active.charsetFind = charsetFind;
+        active.charsetFindExtra = charsetFindExtra;
+      }
+    }
   }
 
   /**
@@ -166,6 +379,7 @@ public class EditController {
   private void attachView() {
     ViewSession session = buf.getView();
     if (session == null) return;
+    final Tab t = active;
     viewAnnounced = false;
     if (session.isReady()) { viewReady(); return; }
     busy = true;
@@ -173,18 +387,20 @@ public class EditController {
     session.addListener(new ViewSession.Listener() {
       @Override public void progress(long read, long total) {
         SwingUtilities.invokeLater(() -> {
-          if (disposed || !buf.isView()) return;
+          if (t.disposed || shuttingDown || t != active || !t.buffer.isView()) return;
           int pct = total <= 0 ? 99 : (int) Math.min(99, read * 100 / total);
           frame.setStatus("VIEW: indexing " + pct + "%", false);
         });
       }
       @Override public void ready() {
         // dal worker: il resto della UI vive sull'EDT
-        SwingUtilities.invokeLater(() -> { if (!disposed) viewReady(); });
+        SwingUtilities.invokeLater(() -> {
+          if (!t.disposed && !shuttingDown && t == active) viewReady();
+        });
       }
       @Override public void failed(Throwable error) {
         SwingUtilities.invokeLater(() -> {
-          if (disposed) return;
+          if (t.disposed || shuttingDown || t != active) return;
           busy = false;
           String msg = "VIEW open failed: " + describeError(error);
           say(msg, true);
@@ -202,6 +418,7 @@ public class EditController {
   private void attachDisk() {
     mvsedit.io.disk.DiskEditSession session = buf.getDisk();
     if (session == null) return;
+    final Tab t = active;
     diskAnnounced = false;
     if (session.isReady()) { diskReady(); return; }
     busy = true;
@@ -209,17 +426,19 @@ public class EditController {
     session.addListener(new ViewSession.Listener() {
       @Override public void progress(long read, long total) {
         SwingUtilities.invokeLater(() -> {
-          if (disposed || !buf.isDiskEdit()) return;
+          if (t.disposed || shuttingDown || t != active || !t.buffer.isDiskEdit()) return;
           int pct = total <= 0 ? 99 : (int) Math.min(99, read * 100 / total);
           frame.setStatus("EDIT: indexing " + pct + "%", false);
         });
       }
       @Override public void ready() {
-        SwingUtilities.invokeLater(() -> { if (!disposed) diskReady(); });
+        SwingUtilities.invokeLater(() -> {
+          if (!t.disposed && !shuttingDown && t == active) diskReady();
+        });
       }
       @Override public void failed(Throwable error) {
         SwingUtilities.invokeLater(() -> {
-          if (disposed) return;
+          if (t.disposed || shuttingDown || t != active) return;
           busy = false;
           String msg = "EDIT open failed: " + describeError(error);
           say(msg, true);
@@ -486,8 +705,12 @@ public class EditController {
 
   /** Central shutdown: persist screen+font+language+scroll+window, stop timers, dispose, terminate the JVM. */
   private void shutdown() {
+    shuttingDown = true;
+    for (Tab t : tabs) {
+      t.disposed = true;
+      try { t.buffer.closeView(); } catch (Exception ignored) { /* best effort */ }
+    }
     disposed = true;
-    try { buf.closeView(); } catch (Exception ignored) { /* best effort */ }
     try { frame.getGeometry().save(); } catch (Exception ignored) { /* prefs best-effort */ }
     try { frame.getFontSpec().save(); } catch (Exception ignored) { /* prefs best-effort */ }
     try { LanguagePref.save(frame.getLanguage()); } catch (Exception ignored) { /* prefs best-effort */ }
@@ -499,7 +722,7 @@ public class EditController {
       java.awt.Point p = frame.getLocation();
       WindowPlace.saveWin(p.x, p.y, id);
     } catch (Exception ignored) { /* prefs best-effort */ }
-    panel.stopBlink();
+    for (EditPanel p : frame.getPanels()) p.stopBlink();
     frame.dispose();
     System.exit(0);
   }
@@ -536,7 +759,7 @@ public class EditController {
     if (node == null)
       return new Handled(false, "Label '" + root + "' not found in the PROCEDURE DIVISION");
     String title = label.isEmpty() ? programTitle(p) : label;
-    TreeWindow.show(node, title, interactive, this::gotoSourceLine);
+    TreeWindow.show(node, title, interactive, this::gotoSourceLine, panel.getFontSpec());
     return new Handled(true, c.verb + " " + title);
   }
 
@@ -576,7 +799,7 @@ public class EditController {
       if (!gapErr.isEmpty()) { say(gapErr, true); frame.setStatus(gapErr, true); return gapErr; }
       if (clipVerb.equals("PASTE")) foldMarkers();
       ClipResult res = runClip(cmd, clipVerb);
-      panel.getPrefixEdits().clear();
+      if (res.ok) panel.getPrefixEdits().clear();
       repositionFindMark();
       frame.refreshHeader(buf);
       panel.repaint();
@@ -1094,14 +1317,19 @@ public class EditController {
       panel.requestFocusInWindow();
       return;
     }
-    if (verb.equals("PASTE")) foldMarkers(); // A/B targets on Top/Bottom of Data apply to PASTE
+    // A/B targets on Top/Bottom of Data are folded inside runClip, after the
+    // pending block has been closed: the marker edits stay put when PASTE fails.
     ClipResult res = runClip(cmd, verb);
-    panel.getPrefixEdits().clear();
-    panel.getPlaceEdits().clear(); // CUT/PASTE consume every pending line command
-    panel.setTopMarkEdit(""); panel.setBotMarkEdit("");
+    if (res.ok) {
+      // solo un comando riuscito consuma le marche: su errore restano per la correzione
+      panel.getPrefixEdits().clear();
+      panel.getPlaceEdits().clear(); // CUT/PASTE consume every pending line command
+      panel.setTopMarkEdit(""); panel.setBotMarkEdit("");
+    }
     resyncHiddenCursor();
     frame.setCmdRow("", frame.getScrollText());
-    caretToCommand();
+    if (res.ok && res.cursorRow >= 0) syncGridCursor(res.cursorRow, 0);
+    else caretToCommand();
     repositionFindMark();
     frame.refreshHeader(buf);
     panel.repaint();
@@ -1109,7 +1337,7 @@ public class EditController {
     frame.setStatus(res.message, !res.ok); // keep the error colour (say would be reset)
   }
 
-  private static final class ClipResult { boolean ok; String message = ""; }
+  private static final class ClipResult { boolean ok; String message = ""; int cursorRow = -1; }
 
   /** Core CUT/PASTE: reads the pending marks from the panel and mutates the buffer. */
   private ClipResult runClip(String cmd, String verb) {
@@ -1122,39 +1350,29 @@ public class EditController {
       return res;
     }
     PrimaryParser.Cmd p = PrimaryParser.parse(cmd);
-    if (p.args.size() > 1) { res.ok = false; res.message = verb + " accepts a single buffer name"; return res; }
-    String name = ClipStore.normalize(p.args.isEmpty() ? "" : p.args.get(0));
-    if (!ClipStore.valid(name)) { res.ok = false; res.message = "Invalid buffer name '" + p.args.get(0) + "'"; return res; }
-    Map<Integer, String> marks = new HashMap<>(panel.getPrefixEdits());
+    // Un blocco pendente (I[n]/TS/TE) va chiuso prima: le righe si spostano,
+    // quindi le marche vengono riancorate alle Line e solo dopo riconvertite.
+    Map<Integer, String> marks = PrefixEngine.closePendingAndRemap(
+        buf, new HashMap<>(panel.getPrefixEdits()));
+    // A on Top of Data / B on Bottom of Data are paste targets too: fold them
+    // only now, on the consolidated buffer, so their sentinel index is right.
+    if (verb.equals("PASTE"))
+      PrefixEngine.foldMarkerTargets(marks, panel.getTopMarkEdit(), panel.getBotMarkEdit(), buf.size());
+    panel.getPrefixEdits().clear();
+    // i sentinelli di bordo non sono righe: restano fuori dal campo di prefisso
+    for (Map.Entry<Integer, String> e : marks.entrySet())
+      if (e.getKey() != null && e.getKey() >= 0 && e.getKey() < buf.size())
+        panel.getPrefixEdits().put(e.getKey(), e.getValue());
     try {
       ClipStore store = ClipStore.defaultStore();
-      if (verb.equals("CUT")) {
-        PrefixEngine.CutSource src = PrefixEngine.cutSource(marks);
-        if (!src.ok) { res.ok = false; res.message = src.message; return res; }
-        List<String> texts = new ArrayList<>();
-        for (int r : src.rows) if (r >= 0 && r < buf.size()) texts.add(buf.text(r));
-        if (texts.isEmpty()) { res.ok = false; res.message = "CUT: nothing to copy"; return res; }
-        store.save(name, texts);
-        // in VIEW CUT copia soltanto: le righe non si possono togliere
-        boolean move = src.move && buf.isEdit();
-        if (move) {
-          buf.snapshot();
-          List<Integer> rows = new ArrayList<>(src.rows);
-          rows.sort(Comparator.reverseOrder());
-          for (int r : rows) if (r >= 0 && r < buf.size()) buf.getLines().remove(r);
-          buf.touch();
-          buf.clamp();
-        }
-        res.ok = true;
-        res.message = texts.size() + (texts.size() == 1 ? " line " : " lines ")
-            + (move ? "moved" : "copied") + " to buffer " + name;
-      } else {
-        List<String> clip = store.load(name);
-        ClipPaste.Result pr = ClipPaste.apply(buf, clip, marks);
-        res.ok = pr.ok;
-        res.message = pr.ok ? pr.message + " from buffer " + name : pr.message;
-      }
-    } catch (Exception ex) {
+      ClipService.Result sr = verb.equals("CUT")
+          ? ClipService.cut(buf, CutSpec.parse(p.args), marks, store)
+          : ClipService.paste(buf, PasteSpec.parse(p.args), marks, store);
+      res.ok = sr.ok;
+      res.message = sr.message;
+      res.cursorRow = sr.cursorRow;
+      if (res.ok && res.cursorRow >= 0) buf.setCursorRow(res.cursorRow);
+    } catch (RuntimeException ex) {
       res.ok = false;
       res.message = "Clipboard error: " + ex.getMessage();
     }
@@ -1164,20 +1382,6 @@ public class EditController {
   private void wire() {
     JTextField cmdRow = frame.getCmdRowField();
     frame.setOnCmdViolation(() -> keyboardLock("protected field"));
-
-    // FIND/CHANGE su file enormi: la barra di stato si aggiorna durante la
-    // scansione (animazione + percentuale). Il ciclo gira sull'EDT, quindi il
-    // ridisegno va forzato: un Timer non scatterebbe fino a fine comando.
-    primaryEngine.setProgress(msg -> {
-      frame.setStatus(msg, false);
-      frame.flushStatus();
-    });
-
-    // Esc durante FIND/CHANGE su file enormi: la scansione gira sull'EDT, quindi
-    // ogni 1000 righe svuota la coda eventi senza dispatch (niente comandi
-    // rientranti): consuma Esc = interruzione, scarta i tasti digitati nel
-    // frattempo, rimette in coda gli altri eventi per dopo la scansione.
-    primaryEngine.setPump(this::pumpScanEvents);
 
     // Enter anywhere on the command row executes (via bindChrome below).
     // 3270 chrome keys: arrows move the cursor, never the text. Enter on the
@@ -1189,8 +1393,6 @@ public class EditController {
     frame.getCmdRowField().addFocusListener(new java.awt.event.FocusAdapter() {
       @Override public void focusLost(java.awt.event.FocusEvent e) { completeScrollField(); }
     });
-    bindChrome(frame.getTitleField(), () -> execPendingPrefixes());
-    lockTyping(frame.getTitleField());
 
     // PF-keys global (on frame root)
     bindPF(frame.getRootPane(), KeyEvent.VK_F1, () -> help());
@@ -1199,6 +1401,9 @@ public class EditController {
     bindPF(frame.getRootPane(), KeyEvent.VK_F6, () -> rchange());
     bindPF(frame.getRootPane(), KeyEvent.VK_F7, () -> pfScroll(true, false));
     bindPF(frame.getRootPane(), KeyEvent.VK_F8, () -> pfScroll(false, false));
+    bindPF(frame.getRootPane(), KeyEvent.VK_F9, () -> tabNext());
+    bindPF(frame.getRootPane(), KeyEvent.VK_F9, java.awt.event.InputEvent.SHIFT_DOWN_MASK,
+        () -> tabPrev());
     bindPF(frame.getRootPane(), KeyEvent.VK_F10, () -> pfScroll(true, true));
     bindPF(frame.getRootPane(), KeyEvent.VK_F11, () -> pfScroll(false, true));
     bindPF(frame.getRootPane(), KeyEvent.VK_F12, () -> retrieve());
@@ -1207,9 +1412,11 @@ public class EditController {
     frame.setOnSave(() -> { if (!checkLocked()) reportSave(doSave()); });
     frame.setOnOpen(() -> { if (!checkLocked()) doOpen(); });
     frame.setOnNewWindow(() -> { if (!checkLocked()) doNewWindow(); });
+    frame.setOnNewTab(this::doNewTab);
     frame.setOnOpenOther(() -> { if (!checkLocked()) doOpenOther(); });
+    frame.setOnOpenSpecial(() -> { if (!checkLocked()) doOpenSpecial(); });
     // a file dropped from the file manager opens like "Open...": here when the
-    // buffer is empty, in a new window when a file is already open
+    // buffer is empty, in a new tab when a file is already open
     frame.setOnFileDrop(p -> { if (!checkLocked()) openPath(p); });
     frame.setOnSaveAs(() -> { if (!checkLocked()) reportSave(doSaveAs()); });
     frame.setOnEnd(() -> { if (!checkLocked()) end(); });
@@ -1224,16 +1431,21 @@ public class EditController {
     bindCtrl(KeyEvent.VK_W, () -> cancel());             // = File > Cancel
     bindCtrl(KeyEvent.VK_S, () -> reportSave(doSave())); // = File > Save
     bindCtrl(KeyEvent.VK_N, () -> doNewWindow());         // = File > New Window
+    bindCtrl(KeyEvent.VK_T, () -> doNewTab());            // = File > New Tab
     bindCtrl(KeyEvent.VK_O, () -> doOpenOther());         // = File > Open
     bindCtrl(KeyEvent.VK_Q, () -> quitAndSave());         // = File > Quit
+    // barra tab: click, x di chiusura e cella + passano dalle stesse guardie
+    mvsedit.view.TabBar tb = frame.getTabBar();
+    tb.setOnSelect(i -> { if (!checkLocked()) activateTab(i); });
+    tb.setOnClose(i -> { if (!checkLocked()) closeTabWithSave(i); });
+    tb.setOnNew(this::doNewTab);
     // Edit menu: same actions as the Ctrl shortcuts
     frame.setOnUndo(() -> { if (!checkLocked()) doUndo(); panel.requestFocusInWindow(); });
     frame.setOnRedo(() -> { if (!checkLocked()) doRedo(); panel.requestFocusInWindow(); });
     frame.setOnCut(() -> { if (!checkLocked()) rectCut(); panel.requestFocusInWindow(); });
     frame.setOnCopy(() -> { if (!checkLocked()) rectCopy(); panel.requestFocusInWindow(); });
     frame.setOnPaste(() -> { if (!checkLocked()) rectPaste(); panel.requestFocusInWindow(); });
-    // first edit of a clean buffer posts a transient message (later messages overwrite it)
-    buf.setOnBecameDirty(() -> say("File modified", false));
+    frame.setOnSelectAll(() -> { if (!checkLocked()) selectAll(); panel.requestFocusInWindow(); });
     frame.setOnCloseRequest(() -> attemptClose());
     frame.setOnGeometry(g -> { if (checkLocked()) return; frame.applyGeometry(g); panel.requestFocusInWindow(); });
     frame.setOnLanguage(l -> {
@@ -1251,17 +1463,23 @@ public class EditController {
       kbdDirty = true;
       panel.requestFocusInWindow();
     });
+    frame.setOnSelectionMode(m -> {
+      SelectionMode.save(m);
+      setSelectionMode(m);
+      panel.requestFocusInWindow();
+    });
     frame.setOnAntialias(a -> {
       Antialias.save(a);
       antialias = a;
       frame.setAntialias(a);
-      panel.setAntialias(a);
+      for (EditPanel p : frame.getPanels()) p.setAntialias(a);
       applyChromeAntialias(a);
       panel.requestFocusInWindow();
     });
     frame.setOnCharsetFind(c -> {
       CharsetSelection.saveActive(CharsetContext.HEX, c); // flushed at once: across windows the last change wins
       charsetFind = c;
+      if (active != null) active.charsetFind = c;
       frame.setCharsetFind(c);
       java.nio.charset.Charset cs = java.nio.charset.Charset.forName(c);
       primaryEngine.setCharset(cs);          // the next FIND/RFIND decodes X'..' with it
@@ -1285,6 +1503,7 @@ public class EditController {
     frame.setOnCharsetSave(c -> {
       CharsetSelection.saveActive(CharsetContext.FILE, c); // never reloads the open file (as agreed)
       charsetSave = c;
+      if (active != null) active.charsetSave = c;
       frame.setCharsetSave(c);
       frame.refreshHeader(buf);             // recolours the read-charset tag
       if (buf.isFixedLrecl()) {
@@ -1304,7 +1523,7 @@ public class EditController {
       if (kbdMode != KbdMode.HOST) return false;
       if (e.getKeyCode() != KeyEvent.VK_CONTROL) return false;
       java.awt.Component o = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
-      if (o != frame.getCmdRowField() && o != frame.getTitleField() && o != panel) return false;
+      if (o != frame.getCmdRowField() && o != panel) return false;
       if (e.getID() == KeyEvent.KEY_PRESSED) {
         CtrlTap.Out out = ctrlTap.press(CtrlTap.sideOf(e), lock.isLocked());
         if (out == CtrlTap.Out.RESET_NOW) { handleEscape(); return true; }
@@ -1315,12 +1534,6 @@ public class EditController {
       return false;
     });
 
-    panel.setOnCursorMoved(() -> frame.refreshHeader(buf)); // the status line follows the mouse
-    panel.addKeyListener(new KeyAdapter() {
-      @Override public void keyPressed(KeyEvent e) { onKeyPressed(e); }
-      @Override public void keyTyped(KeyEvent e) { onKeyTyped(e); }
-    });
-    panel.setFocusTraversalKeysEnabled(false);
   }
 
   /** Apply the AA mode to the Swing chrome: client property on content pane + menu bar
@@ -1344,8 +1557,14 @@ public class EditController {
   }
 
   private void bindPF(JComponent c, int vk, Runnable r) {
-    c.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(KeyStroke.getKeyStroke(vk, 0), "pf" + vk);
-    c.getActionMap().put("pf" + vk, new AbstractAction() {
+    bindPF(c, vk, 0, r);
+  }
+
+  /** PF key with an extra modifier mask (Shift+F9 = previous tab). */
+  private void bindPF(JComponent c, int vk, int modifiers, Runnable r) {
+    c.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
+        .put(KeyStroke.getKeyStroke(vk, modifiers), "pf" + vk + "_" + modifiers);
+    c.getActionMap().put("pf" + vk + "_" + modifiers, new AbstractAction() {
       @Override public void actionPerformed(java.awt.event.ActionEvent e) {
         if (checkLocked()) return;
         // A PF key confirms the chrome fields too: a partial Scroll value is
@@ -1626,10 +1845,35 @@ public class EditController {
       int oldCell = TextColumns.cellOfColumn(t, oldLeft);
       int newCell = TextColumns.cellOfColumn(t, buf.getLeftCol());
       panel.setGridCol(TextColumns.charColumn(t, Math.max(0, newCell + (cursorCell - oldCell))));
-      RectMark sel = panel.getSelection();
-      if (sel != null) panel.setSelection(sel.withCaret(panel.getGridRow(), panel.getGridCol()));
+      // La selezione rettangolare e' ancorata alle celle del FILE: lo scroll
+      // non la tocca (non la deforma e non la cancella). Il suo caret non
+      // coincide piu' con il cursore; il prossimo Shift+freccia ne inizia una
+      // nuova (selStart/startsNewSelection).
     }
     frame.refreshHeader(buf); panel.repaint();
+  }
+
+  /**
+   * Rotellina del mouse: sposta il testo di {@link WheelScroll#rows} righe dati
+   * (3 per scatto), come un F7/F8 «fino». Non sposta il cursore: usa lo stesso
+   * {@link #keepScreenPos} dei tasti di scroll. Quantita' fissa, indipendente
+   * dal campo {@code Scroll ===>}; solo verticale. A tastiera bloccata non
+   * scorre, come ogni altro input.
+   */
+  private void wheelScroll(int rotation) {
+    int rows = WheelScroll.rows(rotation);
+    if (rows == 0) return;
+    if (lock.isLocked()) {
+      say("Keyboard locked - press Reset (Esc)", true);
+      return;
+    }
+    ScrollMode m = ScrollMode.parseStrict(String.valueOf(Math.abs(rows)));
+    int oldTop = buf.getTopLine(), oldLeft = buf.getLeftCol();
+    buf.setCursorOnData(panel.isCursorOnData());
+    if (rows < 0) scrollEngine.up(buf, m, pageLines());
+    else scrollEngine.down(buf, m, pageLines());
+    keepScreenPos(oldTop, oldLeft);
+    afterNav("");
   }
 
   private void pageScroll(boolean up) {
@@ -1690,13 +1934,12 @@ public class EditController {
     AppIcon.message(frame, title, body, JOptionPane.INFORMATION_MESSAGE);
   }
   /**
-   * END/F3 (and the window X): a clean buffer closes at once. A modified one
-   * asks whether to save before exiting, with <em>Yes</em> as the default
-   * button: Yes saves (Save As when the file has no name yet) and exits,
-   * No exits discarding the changes, Esc/closed keeps the editor open. A
-   * failed or cancelled save leaves the editor open.
+   * END/F3: with one tab it closes the window as before. With several tabs it
+   * closes the ACTIVE tab: a clean one at once, a modified one asks whether to
+   * save (Yes saves, No discards, Esc/closed stays).
    */
   private void end() {
+    if (tabs.size() > 1) { closeTabWithSave(tabs.indexOf(active)); return; }
     if (endNeedsConfirm(buf.isDirty())) {
       int r = AppIcon.confirm(frame,
           endDialogTitle(),
@@ -1713,16 +1956,107 @@ public class EditController {
     }
     shutdown();
   }
-  /** Window X button: same rule as F3/END. */
-  private void attemptClose() { end(); }
 
   /**
-   * Ctrl+W / menu Cancel / the CANCEL command: exit discarding the buffer,
-   * confirming only when the file was modified.
+   * Window X button: closes the whole application (like Quit), with one popup
+   * per modified tab in tab order.
+   */
+  private void attemptClose() { quitAndSave(); }
+
+  /**
+   * Chiude il tab all'indice dato chiedendo, se modificato, se salvarlo. Usato
+   * da END/F3, dalla {@code x} della barra e dalla chiusura del tab attivo.
+   * Sul tab in background porta prima il tab in primo piano (i dialoghi di
+   * salvataggio lavorano sul tab attivo).
+   */
+  private void closeTabWithSave(int index) {
+    if (index < 0 || index >= tabs.size()) return;
+    if (tabs.size() <= 1) { end(); return; }
+    Tab t = tabs.get(index);
+    // I dialoghi di salvataggio lavorano sul tab attivo: si porta davanti il
+    // tab da chiudere, ma se non era quello attivo si torna a quello di prima
+    // (chiudere A con C attivo deve lasciare C attivo, non B).
+    Tab previous = active;
+    boolean restore = t != active;
+    if (restore) switchTab(t);
+    if (endNeedsConfirm(buf.isDirty())) {
+      int r = AppIcon.confirm(frame,
+          endDialogTitle(),
+          endDialogMessage(),
+          JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE, true);
+      if (r == JOptionPane.YES_OPTION) {
+        SaveResult res = doSave();
+        if (!res.ok) { reportSave(res); restoreTab(restore ? previous : null); return; }
+        if (buf.isDirty()) { restoreTab(restore ? previous : null); return; }
+      } else if (r != JOptionPane.NO_OPTION) {
+        restoreTab(restore ? previous : null);
+        return;
+      }
+    }
+    closeTab(tabs.indexOf(t), restore ? previous : null);
+  }
+
+  /** Torna al tab attivo di prima dopo un salvataggio annullato o fallito. */
+  private void restoreTab(Tab previous) {
+    if (previous != null && previous != active && tabs.contains(previous)) switchTab(previous);
+    panel.requestFocusInWindow();
+  }
+
+  /**
+   * Rimuove un tab (mai l'ultimo: quello chiude l'app). Il pannello esce dal
+   * CardLayout, la sessione VIEW/disk viene chiusa e, se era l'attivo, si
+   * passa al precedente (o al primo).
+   */
+  private void closeTab(int index) { closeTab(index, null); }
+
+  /**
+   * Rimuove un tab (mai l'ultimo: quello chiude l'app). Il pannello esce dal
+   * CardLayout, la sessione VIEW/disk viene chiusa e, se era l'attivo, si
+   * passa al precedente (o al primo). {@code restore} e' il tab da riattivare
+   * quando si e' chiuso un tab in background (null = usa la regola normale).
+   */
+  private void closeTab(int index, Tab restore) {
+    if (index < 0 || index >= tabs.size()) return;
+    if (tabs.size() <= 1) { end(); return; }
+    Tab t = tabs.get(index);
+    boolean wasActive = t == active;
+    if (wasActive) saveActive();
+    t.disposed = true;
+    try { t.buffer.closeView(); } catch (Exception ignored) { /* best effort */ }
+    t.panel.stopBlink();
+    tabs.remove(index);
+    frame.removeTabItem(index);
+    frame.removePanel(t.panel);
+    if (restore != null && restore != t && tabs.contains(restore)) {
+      switchTab(restore);
+      panel.requestFocusInWindow();
+    } else if (wasActive && !tabs.isEmpty()) {
+      switchTab(tabs.get(Math.min(index, tabs.size() - 1)));
+      panel.requestFocusInWindow();
+    } else {
+      syncTabBar();
+    }
+  }
+
+  /**
+   * Ctrl+W / menu Cancel / the CANCEL command. With one tab it exits
+   * discarding the buffer (confirming only when modified); with several tabs
+   * it closes the active tab the same way.
    *
-   * @return true when the editor was closed, false when the user refused
+   * @return true when the tab (or the editor) was closed, false when refused
    */
   private boolean cancel() {
+    if (tabs.size() > 1) {
+      if (cancelNeedsConfirm(buf.isDirty())) {
+        int r = AppIcon.confirm(frame,
+            cancelDialogTitle(),
+            cancelDialogMessage(),
+            JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE, true);
+        if (r != JOptionPane.YES_OPTION) return false;
+      }
+      closeTab(tabs.indexOf(active));
+      return true;
+    }
     if (cancelNeedsConfirm(buf.isDirty())) {
       int r = AppIcon.confirm(frame,
           cancelDialogTitle(),
@@ -1735,25 +2069,29 @@ public class EditController {
   }
 
   /**
-   * Ctrl+Q / menu Quit: quit the editor, asking what to do with the work when
-   * the file was modified. A clean buffer closes at once; a modified one shows
-   * a three-button popup: Salva (save and exit), Scarta (exit without saving)
-   * or Annulla (stay in the editor). The opposite of Ctrl+W, which closes
-   * discarding the changes.
+   * Ctrl+Q / menu Quit / window X: quit the application, asking what to do
+   * with every modified tab in tab order (Save / Discard / Cancel). A clean
+   * tab is skipped; Cancel at any point stays in the editor (saving the tabs
+   * already accepted). The opposite of Ctrl+W, which discards.
    */
   private void quitAndSave() {
-    if (!quitNeedsSave(buf.isDirty())) { shutdown(); return; } // nothing to lose: just exit
-    int option = AppIcon.choose(frame,
-        quitDialogTitle(),
-        quitMessage(buf.getDatasetName()),
-        JOptionPane.WARNING_MESSAGE,
-        quitSave(), quitDiscard(), quitCancel());
-    QuitChoice choice = quitChoice(option);
-    if (choice == QuitChoice.CANCEL) { panel.requestFocusInWindow(); return; }
-    if (choice == QuitChoice.SAVE) {
-      SaveResult res = doSave();
-      if (!res.ok) { reportSave(res); return; } // the save failed: stay in the editor
-      if (buf.isDirty()) return; // the save was cancelled (Save As): stay
+    List<Tab> order = new ArrayList<>(tabs);
+    for (Tab t : order) {
+      if (!tabs.contains(t)) continue;
+      if (t != active) switchTab(t);
+      if (!quitNeedsSave(buf.isDirty())) continue;
+      int option = AppIcon.choose(frame,
+          quitDialogTitle(),
+          quitMessage(tabName(buf)),
+          JOptionPane.WARNING_MESSAGE,
+          quitSave(), quitDiscard(), quitCancel());
+      QuitChoice choice = quitChoice(option);
+      if (choice == QuitChoice.CANCEL) { panel.requestFocusInWindow(); return; }
+      if (choice == QuitChoice.SAVE) {
+        SaveResult res = doSave();
+        if (!res.ok) { reportSave(res); return; } // the save failed: stay
+        if (buf.isDirty()) return; // the save was cancelled (Save As): stay
+      }
     }
     shutdown();
   }
@@ -1816,6 +2154,15 @@ public class EditController {
     kbdMode = k == null ? KbdMode.PC : k;
     frame.setKeymap(kbdMode); // keep frame field + menu check in sync (shutdown reads it back)
     ctrlTap.reset();
+  }
+
+  /** Settings &gt; Selection: converte anche la selezione attiva (stessi estremi). */
+  public SelectionMode getSelectionMode() { return selectionMode; }
+
+  public void setSelectionMode(SelectionMode m) {
+    selectionMode = m == null ? SelectionMode.BLOCK : m;
+    for (EditPanel p : frame.getPanels()) p.setSelectionMode(selectionMode);
+    frame.setSelectionMode(selectionMode); // menu radio in sync
   }
 
   /**
@@ -2052,6 +2399,7 @@ public class EditController {
           frame.flushStatus();
         };
         buf.getDisk().saveFixed(file, progress);
+        buf.setDirty(false); // salvataggio riuscito: lo stato corrente e' pulito
         frame.refreshHeader(buf);
         return new SaveResult(true, "Saved " + file.getFileName()
             + " (FIXED " + buf.getLrecl() + " bytes, disk)");
@@ -2081,7 +2429,7 @@ public class EditController {
         frame.setStatus(sp.message(done), false);
         frame.flushStatus();
       };
-      new FreeTextAdapter().save(buf, file, progress);
+      new FreeTextAdapter(saveCharset(charsetSave)).save(buf, file, progress);
       frame.refreshHeader(buf);
       return new SaveResult(true, "Saved " + file.getFileName());
     } catch (IOException ex) {
@@ -2128,22 +2476,50 @@ public class EditController {
    * @return null on success, the error text otherwise
    */
   private String openInThisWindow(Path p) {
+    return openInThisWindow(p, null);
+  }
+
+  /**
+   * Loads a file into THIS window (the buffer on screen is replaced). Con
+   * {@code special} diverso da null l'apertura usa le scelte di <i>Open
+   * Special</i> (charset esatto, record fissi, View) e applica al tab il
+   * charset scelto, con l'eventuale voce temporanea nei menu.
+   *
+   * @return null on success, the error text otherwise
+   */
+  private String openInThisWindow(Path p, OpenSpecialOptions special) {
     try {
-      Buffer nb = OpenPrompt.open(p, null, false, false, frame);
+      long used = memoryUsedByOtherTabs(active);
+      int openTabs = Math.max(1, tabs.size());
+      Buffer nb = openBuffer(p, special, used, openTabs);
       if (nb == null) return OPEN_CANCELLED; // Cancel nel popup: buffer invariato
       buf.adopt(nb); // righe in EDIT, sessione VIEW adottata (stessa istanza di buffer)
-      // Replace/Open aprono sempre in modo testo: niente stato fixed ereditato,
-      // e i due charset tornano alle preferenze (l'eventuale --charset era
-      // della sola riga di comando della finestra).
-      CharsetSelection hex = CharsetSelection.load(CharsetContext.HEX);
-      charsetFind = hex.active();
-      frame.setCharsetFind(charsetFind);
-      frame.setCharsetFindExtra(null);
-      primaryEngine.setCharset(hex.activeCharset());
-      panel.setHexCharset(hex.activeCharset());
-      charsetSave = CharsetSelection.load(CharsetContext.FILE).active();
-      frame.setCharsetSave(charsetSave);
+      if (special == null) {
+        // Replace/Open aprono sempre in modo testo: niente stato fixed ereditato,
+        // e i due charset tornano alle preferenze (l'eventuale --charset era
+        // della sola riga di comando della finestra).
+        CharsetSelection hex = CharsetSelection.load(CharsetContext.HEX);
+        charsetFind = hex.active();
+        frame.setCharsetFind(charsetFind);
+        frame.setCharsetFindExtra(null);
+        primaryEngine.setCharset(hex.activeCharset());
+        panel.setHexCharset(hex.activeCharset());
+        charsetSave = CharsetSelection.load(CharsetContext.FILE).active();
+        frame.setCharsetSave(charsetSave);
+        charsetFindExtra = null;
+        charsetSaveExtra = null;
+        frame.setCharsetSaveExtra(null);
+      } else {
+        applyOpenSpecialCharset(special);
+      }
       file = p;
+      if (active != null) {
+        active.file = file;
+        active.charsetFind = charsetFind;
+        active.charsetFindExtra = charsetFindExtra;
+        active.charsetSave = charsetSave;
+        active.charsetSaveExtra = charsetSaveExtra;
+      }
       panel.clearMarkers();
       panel.getPrefixEdits().clear();
       panel.getPlaceEdits().clear();
@@ -2158,18 +2534,75 @@ public class EditController {
       frame.refreshHeader(buf);
       panel.repaint();
       panel.requestFocusInWindow();
-      return openNote("Opened " + p.getFileName());
+      syncTabBar(); // Replace cambia nome e path del tab (etichetta e tooltip)
+      return openNote("Opened " + p.getFileName(), special);
     } catch (IOException ex) {
       return "Open failed: " + ex.getMessage();
     }
   }
 
   /**
+   * Apre il buffer secondo la politica standard o quella di <i>Open Special</i>.
+   * Le protezioni per i file enormi restano le stesse in entrambi i casi.
+   */
+  private Buffer openBuffer(Path p, OpenSpecialOptions special, long used, int openTabs)
+      throws IOException {
+    if (special == null)
+      return OpenPrompt.open(p, null, false, false, frame, used, openTabs);
+    if (special.fixed)
+      return OpenPrompt.openFixed(p, special.charsetValue(), special.lrecl,
+          special.view, false, frame, used, openTabs);
+    return OpenPrompt.open(p, special.charsetValue(), special.view, false, frame, used,
+        openTabs);
+  }
+
+  /**
+   * Applica al tab il charset scelto in <i>Open Special</i>. Testuale: vale per
+   * lettura e scrittura e non tocca <i>Charset Hex</i>. Fixed: lettura e
+   * scrittura sono lo stesso charset biunivoco, allineato anche in <i>Charset
+   * Hex</i>. Se il charset non e' nella lista salvata diventa una voce
+   * temporanea selezionata, mai salvata.
+   */
+  private void applyOpenSpecialCharset(OpenSpecialOptions special) {
+    String name = special.charset;
+    if (special.fixed) {
+      String read = buf.getReadCharset();
+      if (read != null && !read.isEmpty()) name = read; // lettura = scrittura
+    }
+    CharsetSelection fileSel = CharsetSelection.load(CharsetContext.FILE);
+    charsetSave = name;
+    charsetSaveExtra = containsName(fileSel.names(), name) ? null : name;
+    frame.setCharsetSave(charsetSave);
+    frame.setCharsetSaveExtra(charsetSaveExtra);
+    if (!special.fixed) return; // la codifica Hex resta indipendente per il testo
+
+    CharsetSelection hex = CharsetSelection.load(CharsetContext.HEX);
+    charsetFind = name;
+    charsetFindExtra = containsName(hex.names(), name) ? null : name;
+    frame.setCharsetFind(charsetFind);
+    frame.setCharsetFindExtra(charsetFindExtra);
+    java.nio.charset.Charset cs = java.nio.charset.Charset.forName(name);
+    primaryEngine.setCharset(cs);
+    panel.setHexCharset(cs);
+    if (buf.getProfile().hexEdit == HexEdit.RW && mvsedit.view.HexView.isMultibyte(cs)) {
+      buf.getProfile().hexEdit = HexEdit.RO;
+      say(mvsedit.view.HexView.MSG_MULTIBYTE, true);
+    }
+  }
+
+  private static boolean containsName(java.util.List<String> names, String name) {
+    if (names == null || name == null) return false;
+    for (String n : names) if (n.equalsIgnoreCase(name)) return true;
+    return false;
+  }
+
+
+  /**
    * Where does File &gt; Open... put the file? A window that shows no file at
    * all (the argument-less launch: only the Top/Bottom of Data markers) takes
-   * the file itself, instead of leaving an empty window behind and opening
+   * the file itself, instead of leaving an empty tab behind and opening
    * another one. Any other window keeps its content and the file goes to a new
-   * window.
+   * tab.
    *
    * @param hasFile true when the window already shows a file
    * @param lineCount number of data lines on screen
@@ -2179,8 +2612,8 @@ public class EditController {
   }
 
   /**
-   * Same rule, with the unsaved changes: a window with pending edits is never
-   * overwritten - the file goes to a new window instead.
+   * Same rule, with the unsaved changes: a tab with pending edits is never
+   * overwritten - the file goes to a new tab instead.
    *
    * @param dirty true when the buffer has unsaved changes
    */
@@ -2190,8 +2623,15 @@ public class EditController {
 
   /** Open message; flags an encoding fallback (the file was not valid in Charset File). */
   private String openNote(String base) {
+    return openNote(base, null);
+  }
+
+  /** Come {@link #openNote(String)} con l'eventuale avviso di <i>Open Special</i>. */
+  private String openNote(String base, OpenSpecialOptions special) {
     String want = charsetSave, got = buf.getReadCharset();
-    return want.equalsIgnoreCase(got) ? base : base + " - read as " + got + " (not valid " + want + ")";
+    String note = want.equalsIgnoreCase(got) ? base : base + " - read as " + got + " (not valid " + want + ")";
+    if (special != null && !special.warning.isEmpty()) note = note + " - " + special.warning;
+    return note;
   }
 
   /** File &gt; New Window: independent process with an empty buffer (no file argument). */
@@ -2208,7 +2648,7 @@ public class EditController {
 
   /** Open (menu "Open..."): pick a file. A window that shows no file at all
    *  takes it here (an empty terminal would stay empty otherwise); any other
-   *  window keeps its content and the file goes to an independent process. */
+   *  window opens it in a new tab. */
   private void doOpenOther() {
     FileDialog d = new FileDialog(frame, Messages.get("file.dialog.open"), FileDialog.LOAD);
     d.setDirectory(startDir());
@@ -2219,10 +2659,55 @@ public class EditController {
   }
 
   /**
-   * Opens a file with the "Open..." rule: THIS window when it shows no file at
-   * all (and nothing unsaved), otherwise an independent new window, which keeps
-   * the content on screen. Shared by the menu and by a file dropped from the
-   * file manager, so a drop behaves exactly like "Open...".
+   * File &gt; Open Special: un file chooser con View, Fixed, charset e LRECL.
+   * La combo unisce i charset di <i>Charset File</i> e quelli presenti solo in
+   * <i>Charset Hex</i>; il default e' l'attivo di <i>Charset File</i>.
+   */
+  private void doOpenSpecial() {
+    CharsetSelection fileSel = CharsetSelection.load(CharsetContext.FILE);
+    CharsetSelection hexSel = CharsetSelection.load(CharsetContext.HEX);
+    OpenSpecialDialog.Result r = OpenSpecialDialog.show(frame, startDir(), fileSel.active(),
+        fileSel.names(), hexSel.names());
+    if (r == null) return;
+    openPathSpecial(r.file, r.options);
+  }
+
+  /**
+   * Apre un file scelto con <i>Open Special</i> con la stessa regola di
+   * <i>Open...</i>: tab corrente se vuoto e pulito, altrimenti nuovo tab.
+   */
+  private void openPathSpecial(Path p, OpenSpecialOptions options) {
+    if (openInCurrentWindow(file != null, buf.size(), buf.isDirty())) {
+      String err = openInThisWindow(p, options);
+      if (OPEN_CANCELLED.equals(err)) return;
+      say(err, err != null);
+      return;
+    }
+    String err = openInNewTab(p, options);
+    if (OPEN_CANCELLED.equals(err)) return;
+    say(err, err != null);
+  }
+
+  /**
+   * Memoria heap stimata degli altri tab ({@code Buffer.memoryBytes()}), tolto
+   * quello indicato (il tab che una Replace sta per sostituire). Serve a
+   * decidere se un nuovo file sta ancora nel budget EDIT condiviso: senza
+   * questo conto ogni tab userebbe il 55% dell'heap per conto suo.
+   */
+  private long memoryUsedByOtherTabs(Tab exclude) {
+    long n = 0;
+    for (Tab t : tabs) {
+      if (t.disposed || t == exclude || t.buffer == null) continue;
+      n += t.buffer.memoryBytes();
+    }
+    return n;
+  }
+
+  /**
+   * Opens a file with the "Open..." rule: THIS tab when the window shows no
+   * file at all (and nothing unsaved), otherwise a NEW tab in the same window.
+   * Shared by the menu and by a file dropped from the file manager, so a drop
+   * behaves exactly like "Open...".
    */
   private void openPath(Path p) {
     if (openInCurrentWindow(file != null, buf.size(), buf.isDirty())) {
@@ -2231,14 +2716,89 @@ public class EditController {
       say(err, err != null);
       return;
     }
-    Integer ax = null, ay = null;
+    String err = openInNewTab(p);
+    if (OPEN_CANCELLED.equals(err)) return;
+    say(err, err != null);
+  }
+
+  /**
+   * Crea un tab con un buffer gia' pronto: pannello nel CardLayout, stato per
+   * tab, voce nella barra, poi lo attiva. I charset partono dalle preferenze
+   * globali, come un'apertura; la lingua la imposta il chiamante.
+   */
+  private Tab addTab(Buffer nb, Path p) {
+    EditPanel np = new EditPanel(nb);
+    frame.addPanel(np);
+    Tab t = newTab(nb, p, np);
+    t.charsetFind = CharsetSelection.load(CharsetContext.HEX).active();
+    t.charsetSave = CharsetSelection.load(CharsetContext.FILE).active();
+    t.charsetFindExtra = null;
+    t.charsetSaveExtra = null;
+    tabs.add(t);
+    frame.addTabItem(tabItem(t));
+    switchTab(t);
+    frame.refreshHeader(buf);
+    panel.repaint();
+    return t;
+  }
+
+  /**
+   * Carica un file in un NUOVO tab del terminale corrente (Open/DnD quando il
+   * tab attivo non e' vuoto). Cancel nel popup = nessun tab aggiunto.
+   *
+   * @return null on success, the error text otherwise
+   */
+  private String openInNewTab(Path p) {
+    return openInNewTab(p, null);
+  }
+
+  /**
+   * Carica un file in un NUOVO tab del terminale corrente (Open/DnD quando il
+   * tab attivo non e' vuoto). Cancel nel popup = nessun tab aggiunto.
+   *
+   * @return null on success, the error text otherwise
+   */
+  private String openInNewTab(Path p, OpenSpecialOptions special) {
     try {
-      java.awt.Point here = frame.getLocation();
-      ax = here.x + NewWindow.CASCADE_PX;
-      ay = here.y + NewWindow.CASCADE_PX;
-    } catch (Exception ignored) { /* plain restore in the child */ }
-    String err = NewWindow.spawn(p, ax, ay);
-    say(err == null ? "Opened " + p.getFileName() + " in new window" : "New window failed: " + err, err != null);
+      long used = memoryUsedByOtherTabs(null);
+      int openTabs = tabs.size() + 1;
+      Buffer nb = openBuffer(p, special, used, openTabs);
+      if (nb == null) return OPEN_CANCELLED;
+      addTab(nb, p);
+      if (special != null) {
+        applyOpenSpecialCharset(special);
+        if (active != null) {
+          active.charsetFind = charsetFind;
+          active.charsetFindExtra = charsetFindExtra;
+          active.charsetSave = charsetSave;
+          active.charsetSaveExtra = charsetSaveExtra;
+        }
+      }
+      applyLanguage(nb.getLanguageOverride());
+      if (nb.isView()) { busy = false; attachView(); }
+      else if (nb.isDiskEdit()) { busy = false; attachDisk(); }
+      frame.refreshHeader(buf);
+      panel.repaint();
+      panel.requestFocusInWindow();
+      return openNote("Opened " + p.getFileName(), special);
+    } catch (IOException ex) {
+      return "Open failed: " + ex.getMessage();
+    }
+  }
+
+  /**
+   * File &gt; New Tab / Ctrl+T / la cella {@code +}: un tab vuoto in coda,
+   * attivo e con il focus sulla griglia. La guardia e' la stessa di ogni voce
+   * di menu ({@link #checkLocked()}): con la tastiera bloccata non fa nulla.
+   */
+  private void doNewTab() {
+    if (checkLocked()) return;
+    Buffer nb = new Buffer();
+    nb.setDatasetName("");
+    addTab(nb, null);
+    applyLanguage(LanguagePref.load());
+    frame.refreshHeader(buf);
+    panel.requestFocusInWindow();
   }
 
   /** Save As: new target path, same format as buffer. Cancelling writes nothing
@@ -2256,6 +2816,8 @@ public class EditController {
     if (d.getFile() == null || d.getFile().isEmpty()) return new SaveResult(true, "");
     file = Path.of(d.getDirectory(), d.getFile());
     buf.setDatasetName(file.getFileName().toString());
+    if (active != null) active.file = file;
+    syncTabBar(); // nuovo nome e path anche nel tab (tooltip)
     return doSave();
   }
 
@@ -2276,6 +2838,7 @@ public class EditController {
         case KeyEvent.VK_C: rectCopy(); e.consume(); return;
         case KeyEvent.VK_X: rectCut(); e.consume(); return;
         case KeyEvent.VK_V: rectPaste(); e.consume(); return;
+        case KeyEvent.VK_A: selectAll(); e.consume(); return;
         case KeyEvent.VK_Z: if (e.isShiftDown()) doRedo(); else doUndo(); e.consume(); return;
         // Ctrl+Home/Ctrl+End: inizio/fine del testo della riga del cursore
         case KeyEvent.VK_HOME: lineEdge(true, e.isShiftDown()); e.consume(); return;
@@ -3239,7 +3802,6 @@ public class EditController {
     return new ScreenCursor.View(buf.getTopLine(), pageLines(), buf.dataWidth(), buf.size(),
         buf.getLeftCol(), Math.max(10, panel.visibleCols()),
         win.showTop, win.showBottom,
-        frame.getTitleField().getText().length(),
         frame.getGeometry().cols(), belowCap, flags, firstVis, lastVis, gapRows,
         buf.getProfile().hexMode,
         buf.isEdit() ? buf.getProfile().hexEdit : HexEdit.RO); // VIEW: the nibble rows stay protected
@@ -3248,7 +3810,6 @@ public class EditController {
   private ScreenCursor cursorFromUI() {
     java.awt.Component o = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
     if (o == frame.getCmdRowField()) return ScreenCursor.atCommand(frame.getCmdRowField().getCaretPosition());
-    if (o == frame.getTitleField()) return ScreenCursor.atTitle(frame.getTitleField().getCaretPosition());
     int maxMarker = ScreenGrid.DATA_X0 + buf.dataWidth();
     if (panel.getBelowBottom() > 0) return ScreenCursor.atBelow(panel.getBelowBottom(), Math.min(panel.getMarkerCol(), maxMarker));
     if (panel.isOnRuler()) {
@@ -3301,7 +3862,6 @@ public class EditController {
 
   private void applyCursor(ScreenCursor c) {
     switch (c.getArea()) {
-      case TITLE: focusCaret(frame.getTitleField(), c.getCol()); break;
       case COMMAND: focusCaret(frame.getCmdRowField(), c.getCol()); break;
       case TOPMARK:
         panel.setInPrefix(false); panel.setOnTopMarker(true, c.getCol()); panel.requestFocusInWindow(); break;
@@ -3345,8 +3905,8 @@ public class EditController {
       }
         panel.requestFocusInWindow(); break;
     }
-    // rectangular selection follows the caret while inside data cells
-    RectMark sel = panel.getSelection();
+    // selection follows the caret while inside data cells (block or flow)
+    Selection sel = panel.getSelection();
     if (sel != null) {
       if (!panel.isOnTopMarker() && !panel.isOnBottomMarker() && !panel.isOnRuler()
           && !panel.isOnPlace() && !panel.isOnBnds() && !panel.isOnTabs() && !panel.isOnMask() && panel.getBelowBottom() <= 0 && !panel.isInPrefix())
@@ -3363,8 +3923,19 @@ public class EditController {
       panel.clearSelection();
       return;
     }
-    if (panel.getSelection() == null)
-      panel.setSelection(RectMark.start(panel.getGridRow(), panel.getGridCol()));
+    if (startsNewSelection(panel.getSelection(), panel.getGridRow(), panel.getGridCol()))
+      panel.setSelection(selectionMode.start(panel.getGridRow(), panel.getGridCol()));
+  }
+
+  /**
+   * True quando Shift+freccia deve iniziare una selezione nuova invece di
+   * estendere quella presente. Dopo uno scroll la selezione resta ancorata al
+   * file mentre il cursore e' passato su altre celle: il suo caret non e' piu'
+   * sul cursore, quindi estendere l'ancora vecchia produrrebbe un salto.
+   * Finche' non si scorre, caret e cursore coincidono e l'estensione continua.
+   */
+  static boolean startsNewSelection(Selection sel, int row, int col) {
+    return sel == null || !sel.caretAt(row, col);
   }
 
   /**
@@ -3406,7 +3977,7 @@ public class EditController {
     panel.setInPrefix(false);
     panel.setGridRow(row);
     panel.setGridCol(col);
-    RectMark sel = panel.getSelection();
+    Selection sel = panel.getSelection();
     if (sel != null) panel.setSelection(sel.withCaret(row, col));
     frame.refreshHeader(buf);
     panel.repaint();
@@ -3462,26 +4033,81 @@ public class EditController {
     frame.setStatus(msg);
   }
 
+  /**
+   * Ctrl+A / Edit &gt; Select All: the whole file, columns beyond the terminal
+   * width included. Text files drop the trailing spaces of every row; fixed
+   * records keep the full LRECL rectangle. A selection over
+   * {@link RectBlock#MAX_SELECTION_BYTES} is refused (it could never fit the
+   * cut/paste buffers); a VIEW can be selected and copied, only cut/paste are
+   * refused.
+   */
+  private void selectAll() {
+    if (buf.size() == 0) { say("Empty file - nothing to select", true); return; }
+    Selection m = SelectionBlock.selectAll(buf, selectionMode.isText());
+    if (m == null) { say("Selection too large", true); return; }
+    panel.clearFindMark();
+    panel.setSelection(m);
+    panel.repaint();
+  }
+
   private void rectCopy() {
     if (!rectReady()) return;
     boolean excludeFormal = panel.isNullsOn();
-    rectClip = RectBlock.copy(buf, panel.getSelection(), excludeFormal);
+    rectClip = SelectionBlock.copy(buf, panel.getSelection(), excludeFormal);
     SysClip.write(RectBlock.toText(rectClip)); // system first, internal kept as fallback
-    int[] n = panel.getSelection().normalized();
-    say("Copied " + (n[2] - n[0] + 1) + "x" + (n[3] - n[1] + 1), false);
+    Selection sel = panel.getSelection();
+    if (sel.isBlock()) {
+      int[] n = sel.bounds();
+      say("Copied " + (n[2] - n[0] + 1) + "x" + (n[3] - n[1] + 1), false);
+    } else {
+      say("Copied " + (sel.lastRow() - sel.firstRow() + 1) + " line(s)", false);
+    }
   }
 
   private void rectCut() {
     if (denyIfView("CUT")) return;
     if (!rectReady()) return;
     boolean excludeFormal = panel.isNullsOn();
-    rectClip = RectBlock.copy(buf, panel.getSelection(), excludeFormal);
+    rectClip = SelectionBlock.copy(buf, panel.getSelection(), excludeFormal);
     SysClip.write(RectBlock.toText(rectClip));
-    RectBlock.cut(buf, panel.getSelection(), excludeFormal);
+    SelectionBlock.cut(buf, panel.getSelection(), excludeFormal);
     panel.clearSelection();
     frame.refreshHeader(buf);
     panel.repaint();
     say("Cut - UNDO to restore", false);
+  }
+
+  /**
+   * Eliminazione vera della selezione (DELETE/Backspace): il Block fa scorrere
+   * a sinistra la coda di ogni riga, il Text unisce le righe. Il taglio
+   * (Ctrl+X) resta l'operazione ISPF che svuota le celle senza spostare nulla.
+   *
+   * @return true quando il tasto e' stato gestito (anche un rifiuto)
+   */
+  private boolean deleteSelection() {
+    Selection sel = panel.getSelection();
+    if (sel == null) return false;
+    if (!buf.isEdit()) { keyboardLock("read-only VIEW"); return true; }
+    int[] b = sel.bounds();
+    DeleteResult r = SelectionBlock.delete(buf, sel);
+    if (!r.ok) {
+      // rifiutata (es. unione oltre LRECL): la selezione resta per correggere
+      say(r.message, true);
+      frame.setStatus(r.message, true);
+      panel.repaint();
+      return true;
+    }
+    panel.clearSelection();
+    frame.refreshHeader(buf);
+    if (r.row >= 0) syncGridCursor(r.row, r.col);
+    repositionFindMark();
+    panel.repaint();
+    if (r.row < 0) return true; // nothing selected: key consumed, no message
+    String what = sel.isBlock()
+        ? (b[2] - b[0] + 1) + "x" + (b[3] - b[1] + 1)
+        : (b[2] - b[0] + 1) + " line(s)";
+    say("Deleted " + what + " - UNDO to restore", false);
+    return true;
   }
 
   private void rectPaste() {
@@ -3548,7 +4174,6 @@ public class EditController {
   private void arrowLeft() { ScreenCursor c = cursorFromUI(); c.left(cursorView()); applyCursor(c); }
   private void arrowRight() { ScreenCursor c = cursorFromUI(); c.right(cursorView()); applyCursor(c); }
   private void backspace() {
-    panel.clearSelection();
     if (panel.getBelowBottom() > 0) { keyboardLock("protected position"); return; }
     if (panel.isOnTabs()) { eraseTabsMark(-1); return; }
     if (panel.isOnMask()) { eraseMaskChar(-1); return; }
@@ -3584,6 +4209,11 @@ public class EditController {
       panel.setPrefixTyping(true); // still typing: the cell keeps its place
       panel.repaint(); return;
     }
+    // Una selezione attiva si elimina davvero (Block: coda a sinistra,
+    // Text: righe unite); senza selezione resta la cancellazione di un carattere.
+    Selection sel = panel.getSelection();
+    if (sel != null && !sel.isSingleCell() && deleteSelection()) return;
+    panel.clearSelection();
     // VIEW: le celle dati sono protette (il prefisso, sopra, resta scrivibile)
     if (!buf.isEdit()) { keyboardLock("read-only VIEW"); return; }
     int row = panel.getGridRow(), col = panel.getGridCol();
@@ -3719,7 +4349,6 @@ public class EditController {
     }
   }
   private void deleteAt() {
-    panel.clearSelection();
     if (panel.getBelowBottom() > 0) { keyboardLock("protected position"); return; }
     if (panel.isOnTabs()) { eraseTabsMark(0); return; }
     if (panel.isOnMask()) { eraseMaskChar(0); return; }
@@ -3746,6 +4375,11 @@ public class EditController {
       panel.setPrefixTyping(true); // still typing: the cell keeps its place
       panel.repaint(); return;
     }
+    // Una selezione attiva si elimina davvero (Block: coda a sinistra,
+    // Text: righe unite); senza selezione resta la cancellazione di un carattere.
+    Selection sel = panel.getSelection();
+    if (sel != null && !sel.isSingleCell() && deleteSelection()) return;
+    panel.clearSelection();
     if (!buf.isEdit()) { keyboardLock("read-only VIEW"); return; }
     int row = panel.getGridRow(), col = panel.getGridCol();
     if (row < 0 || row >= buf.size()) return;

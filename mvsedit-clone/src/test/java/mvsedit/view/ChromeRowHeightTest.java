@@ -1,10 +1,12 @@
 package mvsedit.view;
 
-import java.awt.Dimension;
-import javax.swing.JLabel;
-import javax.swing.JPanel;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import javax.swing.*;
+import java.awt.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ChromeRowHeightTest {
   private JPanel row(String text, int size) {

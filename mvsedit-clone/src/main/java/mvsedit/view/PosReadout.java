@@ -12,12 +12,12 @@ import java.util.Locale;
  * leggibile a colpo d'occhio.
  *
  * <p>Le aree del terminale che non sono testo del file mostrano il trattino
- * (em dash, U+2014): la riga di stato superiore, la riga di comando, i marker
- * Top/Bottom of Data, le righe vuote sotto Bottom, le righe virtuali
- * ({@code =COLS>}, {@code =BNDS>}) e la riga dei messaggi "N Line(s) not
- * Displayed". Nel prefisso e sul separatore la riga e' definita ma la colonna
- * no ({@code R/—}); sul testo sono definite entrambe ({@code R/C}). Il tappo
- * (colonna 1) non e' indirizzabile: il cursore non ci arriva mai.
+ * (em dash, U+2014): la riga di comando, i marker Top/Bottom of Data, le righe
+ * vuote sotto Bottom, le righe virtuali ({@code =COLS>}, {@code =BNDS>}) e la
+ * riga dei messaggi "N Line(s) not Displayed". Nel prefisso e sul separatore la
+ * riga e' definita ma la colonna no ({@code R/—}); sul testo sono definite
+ * entrambe ({@code R/C}). Il tappo (colonna 1) non e' indirizzabile: il cursore
+ * non ci arriva mai.
  *
  * <p>Puro e testabile headless.
  */
@@ -29,8 +29,6 @@ public final class PosReadout {
 
   /** Le aree del terminale in cui puo' stare il cursore. */
   public enum Area {
-    /** Riga di stato superiore (titolo). */
-    TITLE,
     /** Riga di comando. */
     COMMAND,
     /** Top of Data, Bottom of Data e righe vuote sotto Bottom. */

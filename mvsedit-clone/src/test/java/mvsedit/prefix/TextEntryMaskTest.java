@@ -3,6 +3,7 @@ package mvsedit.prefix;
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
 import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**

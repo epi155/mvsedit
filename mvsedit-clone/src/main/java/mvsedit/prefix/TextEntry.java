@@ -2,6 +2,7 @@ package mvsedit.prefix;
 
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
+
 import java.util.ArrayList;
 import java.util.List;
 

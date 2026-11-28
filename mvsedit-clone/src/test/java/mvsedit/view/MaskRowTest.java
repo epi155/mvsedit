@@ -2,7 +2,8 @@ package mvsedit.view;
 
 import mvsedit.model.Mask;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * The virtual =MASK> row (MASK line command): the mask draft on the data

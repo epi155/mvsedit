@@ -4,6 +4,7 @@ import mvsedit.model.Buffer;
 import mvsedit.model.Line;
 import mvsedit.model.TabStops;
 import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** ISPF insert sequences: single-I continuation and I[n] batch finalization. */

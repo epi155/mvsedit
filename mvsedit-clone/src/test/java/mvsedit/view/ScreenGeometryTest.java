@@ -1,15 +1,17 @@
 package mvsedit.view;
 
-import java.util.prefs.Preferences;
 import org.junit.jupiter.api.Test;
+
+import java.util.prefs.Preferences;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 public class ScreenGeometryTest {
   @Test public void dataLinesAccounting() {
-    assertEquals(20, ScreenGeometry.MODEL_80x24.dataLines()); // 24-2-2
-    assertEquals(28, ScreenGeometry.MODEL_80x32.dataLines());
-    assertEquals(39, ScreenGeometry.MODEL_80x43.dataLines());
-    assertEquals(23, ScreenGeometry.MODEL_132x27.dataLines());
+    assertEquals(21, ScreenGeometry.MODEL_80x24.dataLines()); // 24-1-2
+    assertEquals(29, ScreenGeometry.MODEL_80x32.dataLines());
+    assertEquals(40, ScreenGeometry.MODEL_80x43.dataLines());
+    assertEquals(24, ScreenGeometry.MODEL_132x27.dataLines());
     assertEquals(72, ScreenGeometry.MODEL_80x24.dataCols());  // 80 - (tappo + 6 prefix + separatore)
     assertEquals(124, ScreenGeometry.MODEL_132x27.dataCols()); // 132 - 8
     for (ScreenGeometry g : ScreenGeometry.presets())
@@ -47,9 +49,9 @@ public class ScreenGeometryTest {
   }
 
   @Test public void aCustomGeometryMustStayInsideTheSupportedRange() {
-    assertEquals(8, ScreenGeometry.of(40, 12).dataLines());  // 12-2-2
+    assertEquals(9, ScreenGeometry.of(40, 12).dataLines());  // 12-1-2
     assertEquals(32, ScreenGeometry.of(40, 12).dataCols());  // 40-8
-    assertEquals(60, ScreenGeometry.of(255, 64).dataLines()); // 64-2-2
+    assertEquals(61, ScreenGeometry.of(255, 64).dataLines()); // 64-1-2
     assertEquals(247, ScreenGeometry.of(255, 64).dataCols()); // 255-8
     assertNull(ScreenGeometry.of(39, 24));
     assertNull(ScreenGeometry.of(256, 24));

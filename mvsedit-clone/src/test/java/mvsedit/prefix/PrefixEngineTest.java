@@ -2,9 +2,11 @@ package mvsedit.prefix;
 
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
+import org.junit.jupiter.api.Test;
+
 import java.util.HashMap;
 import java.util.Map;
-import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 public class PrefixEngineTest {
@@ -704,6 +706,17 @@ public class PrefixEngineTest {
     assertTrue(s.ok, s.message);
     assertFalse(s.move);
     assertEquals(java.util.List.of(1), s.rows);
+  }
+  @Test public void cutSourceRejectsMoreThanOneGroup() {
+    Map<Integer,String> m = new HashMap<>(); m.put(0, "C"); m.put(2, "C");
+    PrefixEngine.CutSource s = PrefixEngine.cutSource(m);
+    assertFalse(s.ok);
+    assertTrue(s.message.contains("one block"), s.message);
+    Map<Integer,String> mixed = new HashMap<>(); mixed.put(0, "C"); mixed.put(1, "M");
+    assertFalse(PrefixEngine.cutSource(mixed).ok);
+    Map<Integer,String> three = new HashMap<>();
+    three.put(0, "CC"); three.put(1, "CC"); three.put(2, "CC");
+    assertFalse(PrefixEngine.cutSource(three).ok);
   }
   @Test public void cutSourceRejectsForeignMarks() {
     Map<Integer,String> m = new HashMap<>(); m.put(0, "CC"); m.put(1, "CC"); m.put(2, "D");

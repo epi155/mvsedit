@@ -1,10 +1,12 @@
 package mvsedit.view;
 
-import java.awt.Component;
-import javax.swing.JPanel;
-import javax.swing.JTextField;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import javax.swing.*;
+import java.awt.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The numeric input of the LRECL popup: ten digits accepted, ten columns wide,

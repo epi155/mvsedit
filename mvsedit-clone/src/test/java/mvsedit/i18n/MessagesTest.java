@@ -1,10 +1,12 @@
 package mvsedit.i18n;
 
+import org.junit.jupiter.api.Test;
+
 import java.util.Locale;
 import java.util.ResourceBundle;
 import java.util.TreeSet;
-import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /** The popup bundles: English base, Italian translation, same keys. */
 public class MessagesTest {

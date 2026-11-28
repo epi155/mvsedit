@@ -27,7 +27,7 @@ MAIN_CLASS="$(unzip -p "$JAR" META-INF/MANIFEST.MF 2>/dev/null | sed -n 's/^Main
 unzip -l "$JAR" 2>/dev/null | grep -q "mvsedit/App.class" \
   || fail "mvsedit/App.class mancante: la regola -keep delle regole R8 non e' stata applicata"
 # risorse di produzione (sample.txt e' solo per i test: src/test/resources)
-for res in help.txt mvsedit.properties mvsedit_it.properties ispf-e-128.png; do
+for res in help.txt mvsedit.properties mvsedit_it.properties ispf-e-128.png cobol-keywords.txt; do
   unzip -l "$JAR" 2>/dev/null | grep -q " $res\$" || fail "risorsa mancante: $res"
 done
 if unzip -l "$JAR" 2>/dev/null | grep -q " sample.txt\$"; then

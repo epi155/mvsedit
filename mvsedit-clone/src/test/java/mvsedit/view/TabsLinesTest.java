@@ -3,6 +3,7 @@ package mvsedit.view;
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
 import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** The virtual =TABS> row woven above its data line, after the ruler and =BNDS>. */

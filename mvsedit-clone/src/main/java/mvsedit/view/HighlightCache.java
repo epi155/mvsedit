@@ -1,17 +1,9 @@
 package mvsedit.view;
 
-import mvsedit.highlight.BlockState;
-import mvsedit.highlight.Highlighter;
-import mvsedit.highlight.Highlighters;
-import mvsedit.highlight.Language;
-import mvsedit.highlight.Token;
+import mvsedit.highlight.*;
 import mvsedit.model.Buffer;
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.TreeMap;
+
+import java.util.*;
 
 /**
  * Cache delle righe lessate, con lo stato dell'highlighter che segue ognuna di

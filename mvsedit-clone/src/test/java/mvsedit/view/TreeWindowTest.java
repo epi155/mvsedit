@@ -1,11 +1,12 @@
 package mvsedit.view;
 
 import mvsedit.cobol.CobolTree;
-import java.awt.Rectangle;
-import javax.swing.JMenuItem;
-import javax.swing.JTree;
-import javax.swing.tree.TreePath;
 import org.junit.jupiter.api.Test;
+
+import javax.swing.*;
+import javax.swing.tree.TreePath;
+import java.awt.*;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** The JTREE window: the tree starts closed, the menu opens/closes a subtree. */
@@ -178,5 +179,28 @@ public class TreeWindowTest {
   @Test public void theLineOfTheLabelIsNeverShown() {
     JTree t = TreeWindow.buildTree(treeWithLines());
     assertEquals("A", String.valueOf(t.getModel().getRoot()), "only the label is displayed");
+  }
+
+  @Test public void treeColumnsFollowTheDeepestRenderedLine() {
+    assertEquals(9, TreeWindow.columns(tree(), false), "the widest TREE line");
+    assertEquals(7, TreeWindow.columns(tree(), true), "depth * indent + label");
+    assertEquals(21, TreeWindow.columns(callTree(), true), "the call text is the widest node");
+    assertEquals(0, TreeWindow.columns(null, true));
+  }
+
+  @Test public void windowWidthIsClampedToTheContent() {
+    assertEquals(TreeWindow.MIN_WIDTH, TreeWindow.windowWidth(0, 7));
+    assertEquals(398, TreeWindow.windowWidth(50, 7));
+    assertEquals(TreeWindow.MAX_WIDTH, TreeWindow.windowWidth(500, 7));
+    assertEquals(TreeWindow.MIN_WIDTH, TreeWindow.windowWidth(-3, -1));
+  }
+
+  @Test public void theTreeUsesTheTerminalFamilyAtTheMenuSize() {
+    FontSpec spec = new FontSpec("Monospaced", 26);
+    JTree t = TreeWindow.buildTree(tree(), null, spec);
+    assertEquals("Monospaced", t.getFont().getFamily());
+    assertEquals(23, t.getFont().getSize(), "menu size, below the terminal grid");
+    assertEquals(10, TreeWindow.buildTree(tree(), null, new FontSpec("Monospaced", 12))
+        .getFont().getSize(), "never below 10 px");
   }
 }

@@ -1,6 +1,7 @@
 package mvsedit.view;
 
 import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 public class FontsTest {
@@ -13,6 +14,17 @@ public class FontsTest {
     assertNotNull(Fonts.command());
     assertNotNull(Fonts.status());
     assertEquals(18, Fonts.grid().getSize());
+    assertNotNull(Fonts.tree());
+    assertEquals(new FontSpec(Fonts.pickMono(), FontSpec.DEFAULT_SIZE).treeSize(),
+        Fonts.tree().getSize());
+  }
+
+  @Test public void theTreeFontFollowsTheEditorSpec() {
+    FontSpec spec = new FontSpec("DejaVu Sans Mono", 20);
+    java.awt.Font f = Fonts.tree(spec);
+    assertEquals("DejaVu Sans Mono", f.getFamily());
+    assertEquals(17, f.getSize());
+    assertEquals(10, Fonts.tree(new FontSpec("DejaVu Sans Mono", 12)).getSize());
   }
 
   @Test public void advanceCheck() {

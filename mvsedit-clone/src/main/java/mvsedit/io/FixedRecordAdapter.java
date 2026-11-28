@@ -2,6 +2,7 @@ package mvsedit.io;
 
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
+
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;

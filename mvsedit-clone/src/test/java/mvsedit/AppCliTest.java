@@ -1,20 +1,25 @@
 package mvsedit;
 
-import java.nio.charset.Charset;
 import mvsedit.view.ScreenGeometry;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * La riga di comando (parse puro, senza display): {@code --charset} e
  * {@code --lrecl} valgono in qualsiasi posizione rispetto al file, un
- * {@code --lrecl} non valido e' un errore d'uso, e i charset ammessi sono i
- * single-byte della lista Charset Find (UTF-8 escluso, {@code latin1} sinonimo
- * di ISO-8859-1). Un {@code --lrecl} valido forza la VIEW.
+ * {@code --lrecl} non valido e' un errore d'uso.
+ *
+ * <p>Testo: {@code --charset} vale il catalogo <i>Charset File</i> (UTF-8 e
+ * multibyte compresi, EBCDIC escluso) e imposta lettura e scrittura del tab.
+ * Fixed ({@code --lrecl}): single-byte, con un base EBCDIC del gruppo A
+ * normalizzato alla variante {@code -B}; un non biunivoco apre in VIEW.
  */
 public class AppCliTest {
   private static App.Cli ok(String... args) {
@@ -64,18 +69,18 @@ public class AppCliTest {
 
   @Test public void fixedWithoutCharsetUsesLatin1AndEdit() {
     App.Cli c = ok("--lrecl", "80", "f.dat");
-    assertNull(c.charset); // il Charset Hex resta la preferenza
+    assertNull(c.charset); // nessun override: ISO-8859-1 e' il default dei record
     assertTrue(c.fixedPlan.edit);
     assertEquals(StandardCharsets.ISO_8859_1, c.fixedPlan.readCharset);
     assertEquals("", c.fixedPlan.notice);
   }
 
-  @Test public void fixedViewForcesTheOriginalCharset() {
+  @Test public void fixedViewUsesTheBijectiveVariant() {
     App.Cli c = ok("--lrecl", "80", "--view", "--charset", "IBM037", "f.dat");
     assertTrue(c.view);
     assertFalse(c.fixedPlan.edit);
-    assertEquals(Charset.forName("IBM037"), c.fixedPlan.readCharset);
-    assertEquals("", c.fixedPlan.notice);
+    assertEquals(Charset.forName("IBM037-B"), c.fixedPlan.readCharset);
+    assertTrue(c.fixedPlan.notice.contains("IBM037-B"), c.fixedPlan.notice);
   }
 
   @Test public void fixedNonBijectiveCharsetFallsBackToView() {
@@ -94,39 +99,38 @@ public class AppCliTest {
     }
   }
 
-  @Test public void charsetAloneIsAccepted() {
-    App.Cli c = ok("--charset", "IBM1047", "f.dat");
-    assertEquals(Charset.forName("IBM1047"), c.charset);
-    assertEquals(0, c.lrecl);
-    assertFalse(c.view);
-  }
-
-  @Test public void charsetNamesAndTheLatin1Synonym() {
-    assertEquals(StandardCharsets.ISO_8859_1, ok("--charset", "latin1", "f").charset);
-    assertEquals(StandardCharsets.ISO_8859_1, ok("--charset", "Latin-1", "f").charset);
-    assertEquals(StandardCharsets.ISO_8859_1, ok("--charset", "iso-8859-1", "f").charset);
-    assertEquals(Charset.forName("IBM037"), ok("--charset", "ibm037", "f").charset);
-    assertEquals(Charset.forName("IBM280"), ok("--charset", "IBM280", "f").charset);
-    assertEquals(Charset.forName("IBM1047"), ok("--charset", "IBM1047", "f").charset);
-  }
-
-  @Test public void anySingleByteCharsetIsAccepted() {
-    // non solo i charset gia' scelti nel menu Charset Hex
+  @Test public void textAcceptsTheWholeCharsetFileCatalog() {
+    assertEquals(Charset.forName("UTF-8"), ok("--charset", "UTF-8", "f").charset);
+    assertEquals(Charset.forName("UTF-8"), ok("--charset", "utf8", "f").charset);
+    assertEquals(Charset.forName("GB18030"), ok("--charset", "GB18030", "f").charset);
     assertEquals(Charset.forName("KOI8-R"), ok("--charset", "KOI8-R", "f").charset);
     assertEquals(Charset.forName("IBM850"), ok("--charset", "IBM850", "f").charset);
     assertEquals(Charset.forName("windows-1252"), ok("--charset", "windows-1252", "f").charset);
-    assertEquals(Charset.forName("IBM500"), ok("--charset", "IBM500", "f").charset);
     assertEquals(Charset.forName("US-ASCII"), ok("--charset", "US-ASCII", "f").charset);
     assertEquals(Charset.forName("x-MacRoman"), ok("--charset", "x-MacRoman", "f").charset);
   }
 
-  @Test public void multibyteAndUnknownCharsetsAreRefused() {
-    assertTrue(err("--charset", "UTF-8", "f").contains("UTF-8"));
-    assertTrue(err("--charset", "utf8", "f").contains("utf8"));
-    assertTrue(err("--charset", "UTF-16", "f").contains("UTF-16"));
-    assertTrue(err("--charset", "GB18030", "f").contains("GB18030"));
-    assertTrue(err("--charset", "NOPE", "f").contains("NOPE"));
+  @Test public void textRejectsEbcdicCharsets() {
+    for (String n : new String[] { "IBM037", "IBM280", "IBM1047", "IBM500", "IBM037-B" }) {
+      String e = err("--charset", n, "f");
+      assertTrue(e.contains(n), n + ": " + e);
+      assertTrue(e.contains("text"), e);
+    }
+  }
+
+  @Test public void textRejectsCharsetsOutsideTheCharsetFileCatalog() {
+    for (String n : new String[] { "UTF-16", "UTF-32", "ISO-2022-JP", "NOPE" }) {
+      assertTrue(err("--charset", n, "f").contains(n), n);
+    }
     assertTrue(err("f", "--charset").contains("--charset"));
+  }
+
+  @Test public void fixedRejectsMultibyteCharsets() {
+    for (String n : new String[] { "UTF-8", "UTF-16", "GB18030" }) {
+      String e = err("--charset", n, "--lrecl", "80", "f");
+      assertTrue(e.contains(n), n + ": " + e);
+      assertTrue(e.contains("single-byte"), e);
+    }
   }
 
   @Test public void lreclMustBeAPositiveInteger() {

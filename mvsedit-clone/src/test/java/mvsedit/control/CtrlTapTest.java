@@ -1,11 +1,14 @@
 package mvsedit.control;
 
-import java.awt.event.KeyEvent;
-import javax.swing.JPanel;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import javax.swing.*;
+import java.awt.event.KeyEvent;
+
 import static mvsedit.control.CtrlTap.Out.*;
-import static mvsedit.control.CtrlTap.Side.*;
+import static mvsedit.control.CtrlTap.Side.LEFT;
+import static mvsedit.control.CtrlTap.Side.RIGHT;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 public class CtrlTapTest {
   private KeyEvent key(int id, int location) {

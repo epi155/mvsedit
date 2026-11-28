@@ -2,11 +2,13 @@ package mvsedit.prefix;
 
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
+import org.junit.jupiter.api.Test;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 public class ClipPasteTest {
@@ -119,5 +121,45 @@ public class ClipPasteTest {
     assertEquals(4, b.size());
     assertTrue(b.line(0).getText().startsWith("X"));       // top
     assertTrue(b.line(3).getText().startsWith("X"));       // bottom
+  }
+
+  @Test public void fixedInsertTruncatesByCodePoint() {
+    Buffer b = buf("A");
+    b.setFixedLrecl(3);
+    ClipPaste.Result r = ClipPaste.apply(b, clip("ABCDE", "\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00X"),
+        marks(0, "A"));
+    assertTrue(r.ok, r.message);
+    assertEquals("A", b.text(0));
+    assertEquals("ABC", b.text(1));
+    assertEquals("\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00", b.text(2));
+    assertEquals(2, r.truncated);
+    assertTrue(r.message.contains("(2 truncated)"), r.message);
+  }
+
+  @Test public void fixedOverlayStillRefusedWhenItWouldExceedLrecl() {
+    Buffer b = buf("AB");
+    b.setFixedLrecl(3);
+    ClipPaste.Result r = ClipPaste.apply(b, clip("XYZW"), marks(0, "O"));
+    assertFalse(r.ok);
+    assertTrue(r.message.contains("FIXED"), r.message);
+    assertEquals("AB", b.text(0));
+  }
+
+  @Test public void insertAtPositionTruncatesFixedAndReportsFirstRow() {
+    Buffer b = buf("A", "B");
+    b.setFixedLrecl(2);
+    ClipPaste.Result r = ClipPaste.insertAt(b, clip("LONG"), 1);
+    assertTrue(r.ok, r.message);
+    assertEquals(List.of("A", "LO", "B"), List.of(b.text(0), b.text(1), b.text(2)));
+    assertEquals(1, r.firstRow);
+    assertEquals(1, r.truncated);
+  }
+
+  @Test public void insertAtClampsPosition() {
+    Buffer b = buf("A");
+    ClipPaste.Result r = ClipPaste.insertAt(b, clip("X", "Y"), 99);
+    assertTrue(r.ok, r.message);
+    assertEquals(3, b.size());
+    assertEquals(1, r.firstRow);
   }
 }

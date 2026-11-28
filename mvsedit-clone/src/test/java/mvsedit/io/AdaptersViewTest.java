@@ -1,11 +1,13 @@
 package mvsedit.io;
 
 import mvsedit.model.Buffer;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Apertura: EDIT per i file che ci stanno, VIEW quando e' forzata o il file e' enorme. */
@@ -50,6 +52,21 @@ public class AdaptersViewTest {
       assertFalse(b.isViewIndexing(), "indice non pronto");
       assertEquals(2_000, b.size());
       assertEquals("row 0", b.text(0));
+    } finally {
+      b.closeView();
+    }
+  }
+
+  @Test public void otherTabsPushASmallFileToView() throws Exception {
+    Path p = dir.resolve("small-but-no-budget.txt");
+    Files.writeString(p, "a\nb\nc\n", StandardCharsets.UTF_8);
+    // la memoria massima e' tutta occupata dagli altri tab: niente EDIT
+    Buffer b = Adapters.loadAsync(p, StandardCharsets.UTF_8, false,
+        Runtime.getRuntime().maxMemory(), 4L * 1024 * 1024);
+    try {
+      assertTrue(b.isView());
+      assertEquals(4L * 1024 * 1024, b.getView().memoryBytes(),
+          "il budget di cache passato arriva alla sessione VIEW");
     } finally {
       b.closeView();
     }

@@ -1,8 +1,10 @@
 package mvsedit.view;
 
+import org.junit.jupiter.api.Test;
+
 import java.util.Arrays;
 import java.util.List;
-import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** The menu bar: the empty "Menu" and "Utilities" entries are gone. */
@@ -46,7 +48,7 @@ public class MenuBarTest {
 
   @Test public void theSettingsEntriesKeepTheirOrder() {
     assertArrayEquals(new String[] { "Keyboard", "Screen", "Fonts", "Antialias",
-        "Charset Hex", "Charset File" }, EditFrame.settingsItemNames());
+        "Selection", "Charset Hex", "Charset File" }, EditFrame.settingsItemNames());
   }
 
   @Test public void altSOpensSettingsAndItsEntriesHaveLetters() {
@@ -54,7 +56,7 @@ public class MenuBarTest {
     char[] m = EditFrame.settingsItemMnemonics();
     String[] n = EditFrame.settingsItemNames();
     assertEquals(n.length, m.length, "one mnemonic slot per entry");
-    assertArrayEquals(new char[] { 'K', 'S', 'O', 'A', 'H', 'F' }, m);
+    assertArrayEquals(new char[] { 'K', 'S', 'O', 'A', 'L', 'H', 'F' }, m);
     java.util.Set<Character> seen = new java.util.HashSet<>();
     for (char c : m) assertTrue(seen.add(c), "duplicate mnemonic '" + c + "'");
   }

@@ -1,7 +1,9 @@
 package mvsedit.charset;
 
-import java.util.List;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** La lista in modifica del popup: aggiunte, rimozioni e protezione dell'attivo. */

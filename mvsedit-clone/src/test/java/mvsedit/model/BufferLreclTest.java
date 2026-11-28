@@ -1,7 +1,8 @@
 package mvsedit.model;
 
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /** The record width (LRECL): the maximum number of characters per line. On a
  *  mainframe it is a file attribute; here it is scanned when the file is

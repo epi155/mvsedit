@@ -1,10 +1,12 @@
 package mvsedit.view;
 
+import org.junit.jupiter.api.Test;
+
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -17,12 +19,19 @@ public class EditMenuTest {
     assertTrue(n.indexOf("Undo (Ctrl+Z)") < n.indexOf("Redo (Ctrl+Shift+Z)"));
     assertTrue(n.indexOf("Cut (Ctrl+X)") < n.indexOf("Copy (Ctrl+C)"));
     assertTrue(n.indexOf("Copy (Ctrl+C)") < n.indexOf("Paste (Ctrl+V)"));
+    assertTrue(n.indexOf("Paste (Ctrl+V)") < n.indexOf("Select All (Ctrl+A)"));
   }
 
   @Test public void theSeparatorIsBetweenRedoAndCut() {
     String[] n = EditFrame.editItemNames();
     assertNull(n[2], "the separator comes after Redo");
     assertEquals("Cut (Ctrl+X)", n[3]);
+  }
+
+  @Test public void thereIsASeparatorBeforeSelectAll() {
+    String[] n = EditFrame.editItemNames();
+    assertNull(n[6], "a separator before Select All");
+    assertEquals("Select All (Ctrl+A)", n[7]);
   }
 
   @Test public void altEOpensTheEditMenu() {
@@ -40,6 +49,8 @@ public class EditMenuTest {
     assertEquals('T', m[3]); // Cut
     assertEquals('C', m[4]); // Copy
     assertEquals('P', m[5]); // Paste
+    assertEquals(0, m[6]);   // the separator has none
+    assertEquals('A', m[7]); // Select All
   }
 
   @Test public void theMnemonicLettersAreUnique() {

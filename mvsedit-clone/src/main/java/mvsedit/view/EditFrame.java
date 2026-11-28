@@ -1,28 +1,37 @@
 package mvsedit.view;
 
-import mvsedit.highlight.Language;
-import mvsedit.i18n.Messages;
-import mvsedit.model.Buffer;
 import mvsedit.charset.CharsetCatalog;
 import mvsedit.charset.CharsetContext;
 import mvsedit.charset.CharsetSelection;
+import mvsedit.highlight.Language;
+import mvsedit.i18n.Messages;
+import mvsedit.model.Buffer;
+
+import javax.swing.*;
 import java.awt.*;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
-import javax.swing.*;
 
-/** 3270-styled frame: real menubar, title line, command/scroll fields, data panel, status bar. */
+/** 3270-styled frame: real menubar, tab bar, command/scroll fields, data panel, status bar. */
 public class EditFrame extends JFrame {
   private final JTextField cmdRowField = new JTextField();
-  private final TitleField titleField = new TitleField();
+  private final TabBar tabBar = new TabBar();
+  private final TabModel tabs = new TabModel();
   private final JLabel statusMsg = new JLabel(" ");
   private final CmdRowFilter cmdRowFilter;
   private final JLabel statusRight = new JLabel(" ");
   private final JLabel modeLabel = new JLabel("R");
-  private final EditPanel editPanel;
+  private final CardLayout cards = new CardLayout();
+  private final JPanel cardsPanel = new JPanel(cards);
+  private final List<EditPanel> panels = new ArrayList<>();
+  private final java.util.Map<EditPanel, String> cardNames = new java.util.IdentityHashMap<>();
+  // Chiavi monotone del CardLayout: mai riusate dopo una chiusura, altrimenti
+  // il pannello nuovo sovrascrive la card di un tab ancora aperto.
+  private final CardKeySequence cardKeys = new CardKeySequence();
+  private EditPanel editPanel; // pannello attivo (CardLayout)
   private final JPanel headPanel = new JPanel(new BorderLayout());
   private final JPanel cmdPanel = new JPanel(new BorderLayout());
   private final JPanel statusPanel = new JPanel(new BorderLayout());
@@ -30,11 +39,14 @@ public class EditFrame extends JFrame {
   private FontSpec fontSpec;
   private Language language = Language.AUTO; // menu override shown; AUTO = detect
   private KbdMode kbdMode = KbdMode.PC; // menu override shown
+  private SelectionMode selectionMode = SelectionMode.BLOCK; // Settings > Selection
   private Antialias antialias = Antialias.HRGB; // text AA mode shown (Settings > Antialias)
   private String charsetFind = "ISO-8859-1"; // Settings > Charset Hex (nome canonico)
   /** Charset di apertura (--charset) fuori lista: voce in piu', mai salvata. */
   private String charsetFindExtra;
   private String charsetSave = "UTF-8";      // Settings > Charset File (nome canonico)
+  /** Charset scelto da Open Special fuori lista: voce in piu', mai salvata. */
+  private String charsetSaveExtra;
   /** Charset the current file was read with (bold, left end of the status bar). */
   private final JLabel statusCharset = new JLabel(" ");
   /** Record width (LRECL): the maximum number of characters per line. */
@@ -44,8 +56,10 @@ public class EditFrame extends JFrame {
   // controller callbacks (no-op defaults keep the frame usable standalone)
   private Runnable onSave = () -> {};
   private Runnable onNewWindow = () -> {};
+  private Runnable onNewTab = () -> {};      // empty tab in THIS window
   private Runnable onOpen = () -> {};       // menu "Replace...": load in THIS window
-  private Runnable onOpenOther = () -> {};  // menu "Open...": load in a NEW window
+  private Runnable onOpenOther = () -> {};  // menu "Open...": new tab (or empty window)
+  private Runnable onOpenSpecial = () -> {}; // File > Open Special...
   private Runnable onQuit = () -> {};       // menu "Quit": save, discard or stay
   private Runnable onSaveAs = () -> {};
   private Runnable onEnd = () -> {};
@@ -58,6 +72,7 @@ public class EditFrame extends JFrame {
   private Runnable onCut = () -> {};
   private Runnable onCopy = () -> {};
   private Runnable onPaste = () -> {};
+  private Runnable onSelectAll = () -> {};
   private Runnable onCloseRequest = () -> {}; // window X: close like F3/END (never loses work)
   private Consumer<ScreenGeometry> onGeometry = g -> {};
   private Consumer<FontSpec> onFont = f -> {};
@@ -65,9 +80,19 @@ public class EditFrame extends JFrame {
   /** A file dropped from the file manager: it opens like "Open...". */
   private Consumer<java.nio.file.Path> onFileDrop = p -> {};
   private Consumer<KbdMode> onKeymap = k -> {};
+  private Consumer<SelectionMode> onSelectionMode = m -> {};
   private Consumer<Antialias> onAntialias = a -> {};
   private Consumer<String> onCharsetFind = c -> {};
   private Consumer<String> onCharsetSave = c -> {};
+
+  /** Ultimo campo del terminale con il focus: il readout segue l'evento, non
+   *  {@code getFocusOwner()} (requestFocusInWindow e' asincrono). */
+  private final java.awt.event.FocusAdapter focusTrack = new java.awt.event.FocusAdapter() {
+    @Override public void focusGained(java.awt.event.FocusEvent e) {
+      lastFocus = e.getComponent();
+      if (lastHeader != null) refreshHeader(lastHeader);
+    }
+  };
 
   public EditFrame(Buffer buf) {
     this(buf, ScreenGeometry.MODEL_80x24, FontSpec.load());
@@ -78,7 +103,7 @@ public class EditFrame extends JFrame {
   }
 
   public EditFrame(Buffer buf, ScreenGeometry initial, FontSpec font) {
-    super("ISPF/PDF Editor - clone");
+    super("ISPF/PDF Editor");
     this.geometry = initial == null ? ScreenGeometry.MODEL_80x24 : initial;
     this.fontSpec = font == null ? FontSpec.load() : font;
     AppIcon.apply(this); // the ISPF screen as the application icon
@@ -96,8 +121,7 @@ public class EditFrame extends JFrame {
 
     JPanel head = headPanel;
     head.setBackground(Color.BLACK);
-    styleChromeField(titleField, new Color(0, 255, 150));
-    head.add(titleField, BorderLayout.CENTER);
+    head.add(tabBar, BorderLayout.CENTER);
 
     JPanel cmd = cmdPanel;
     cmd.setBackground(Color.BLACK);
@@ -119,20 +143,13 @@ public class EditFrame extends JFrame {
     topWrap.add(cmd, BorderLayout.SOUTH);
 
     center.add(topWrap, BorderLayout.NORTH);
-    editPanel = new EditPanel(buf);
-    center.add(editPanel, BorderLayout.CENTER);
-    // Il cursore logico vive in uno dei tre campi: il focus passa in modo
+    cardsPanel.setBackground(Color.BLACK);
+    center.add(cardsPanel, BorderLayout.CENTER);
+    editPanel = addPanel(new EditPanel(buf));
+    // Il cursore logico vive nella riga di comando o nel pannello: il focus passa in modo
     // asincrono (requestFocusInWindow), quindi l'indicatore riga/colonna segue
     // l'evento di focus invece di leggere getFocusOwner() troppo presto.
-    java.awt.event.FocusAdapter focusTrack = new java.awt.event.FocusAdapter() {
-      @Override public void focusGained(java.awt.event.FocusEvent e) {
-        lastFocus = e.getComponent();
-        if (lastHeader != null) refreshHeader(lastHeader); // readout coerente col campo
-      }
-    };
-    titleField.addFocusListener(focusTrack);
     cmdRowField.addFocusListener(focusTrack);
-    editPanel.addFocusListener(focusTrack);
 
     JPanel status = statusPanel;
     status.setBackground(Color.BLACK);
@@ -168,6 +185,7 @@ public class EditFrame extends JFrame {
     installFileDrop();
     applyFont(this.fontSpec);
     setLocationRelativeTo(null);
+    tabBar.setPlusEnabled(true); // la cella + crea un tab vuoto (fase 5)
     refreshHeader(buf);
   }
 
@@ -353,23 +371,25 @@ public class EditFrame extends JFrame {
 
   /**
    * The File menu entries, in order (null = separator). Headless-testable.
-   * The three opening entries come first: {@code Replace...} loads the chosen
-   * file in THIS window (the file on screen is lost), {@code Open...} loads it
-   * in a new independent window, {@code New Window} opens an empty one.
+   * The opening entries come first: {@code Replace...} loads the chosen file
+   * in THIS tab (the file on screen is lost), {@code Open...} opens it in a
+   * new tab (or reuses an empty window), {@code New Tab} opens an empty one,
+   * {@code New Window} starts an independent process.
    */
   static String[] fileItemNames() {
     return new String[] {
-        "New Window (Ctrl+N)", "Replace...", "Open... (Ctrl+O)", null,
+        "New Window (Ctrl+N)", "New Tab (Ctrl+T)", "Replace...", "Open... (Ctrl+O)",
+        "Open Special...", null,
         "Save (Ctrl+S)", "Save As...", "End (F3)", "Cancel (Ctrl+W)", "Quit (Ctrl+Q)" };
   }
 
   /**
    * The mnemonic of each File entry (the letter that picks it when the menu is
-   * open): N, R, O, S, A, E, C, Q. The separator has none (0). Headless-
+   * open): N, T, R, O, P, S, A, E, C, Q. The separator has none (0). Headless-
    * testable: the array has one slot per entry of {@link #fileItemNames()}.
    */
   static char[] fileItemMnemonics() {
-    return new char[] { 'N', 'R', 'O', 0, 'S', 'A', 'E', 'C', 'Q' };
+    return new char[] { 'N', 'T', 'R', 'O', 'P', 0, 'S', 'A', 'E', 'C', 'Q' };
   }
 
   /**
@@ -391,7 +411,8 @@ public class EditFrame extends JFrame {
     // controller after the frame is built, so the field must be read when the
     // menu item is pressed, not when this array is built.
     Runnable[] actions = {
-        () -> onNewWindow.run(), () -> onOpen.run(), () -> onOpenOther.run(), null,
+        () -> onNewWindow.run(), () -> onNewTab.run(), () -> onOpen.run(),
+        () -> onOpenOther.run(), () -> onOpenSpecial.run(), null,
         () -> onSave.run(), () -> onSaveAs.run(), () -> onEnd.run(), () -> onCancel.run(),
         () -> onQuit.run() };
     return items(fileItemNames(), actions, fileItemMnemonics());
@@ -423,18 +444,20 @@ public class EditFrame extends JFrame {
   static String[] editItemNames() {
     return new String[] {
         "Undo (Ctrl+Z)", "Redo (Ctrl+Shift+Z)", null,
-        "Cut (Ctrl+X)", "Copy (Ctrl+C)", "Paste (Ctrl+V)" };
+        "Cut (Ctrl+X)", "Copy (Ctrl+C)", "Paste (Ctrl+V)", null,
+        "Select All (Ctrl+A)" };
   }
 
-  /** The mnemonic of each Edit entry: U, R, T, C, P (the separator has none). */
+  /** The mnemonic of each Edit entry: U, R, T, C, P, A (the separators have none). */
   static char[] editItemMnemonics() {
-    return new char[] { 'U', 'R', 0, 'T', 'C', 'P' };
+    return new char[] { 'U', 'R', 0, 'T', 'C', 'P', 0, 'A' };
   }
 
   private JMenuItem[] editItems() {
     Runnable[] actions = {
         () -> onUndo.run(), () -> onRedo.run(), null,
-        () -> onCut.run(), () -> onCopy.run(), () -> onPaste.run() };
+        () -> onCut.run(), () -> onCopy.run(), () -> onPaste.run(), null,
+        () -> onSelectAll.run() };
     return items(editItemNames(), actions, editItemMnemonics());
   }
 
@@ -488,20 +511,21 @@ public class EditFrame extends JFrame {
    * Fonts, Antialias, Charset Hex, Charset File.
    */
   static String[] settingsItemNames() {
-    return new String[] { "Keyboard", "Screen", "Fonts", "Antialias",
+    return new String[] { "Keyboard", "Screen", "Fonts", "Antialias", "Selection",
         "Charset Hex", "Charset File" };
   }
 
-  /** The mnemonic of each Settings entry: K, S, O, A, H, F. */
+  /** The mnemonic of each Settings entry: K, S, O, A, L, H, F. */
   static char[] settingsItemMnemonics() {
-    return new char[] { 'K', 'S', 'O', 'A', 'H', 'F' };
+    return new char[] { 'K', 'S', 'O', 'A', 'L', 'H', 'F' };
   }
 
-  /** Settings menu: Keyboard, Screen, Fonts, Antialias and the two charsets. */
+  /** Settings menu: Keyboard, Screen, Fonts, Antialias, Selection, charsets. */
   private JMenu settingsMenu() {
     JMenu m = new JMenu("Settings");
     JComponent[] entries = {
         keyboardSubmenu(), screenMenu(), fontItem(), antialiasSubmenu(),
+        selectionSubmenu(),
         charsetSubmenu(CharsetContext.HEX), charsetSubmenu(CharsetContext.FILE) };
     char[] mnemonics = settingsItemMnemonics();
     for (int i = 0; i < entries.length; i++) {
@@ -527,21 +551,23 @@ public class EditFrame extends JFrame {
   /**
    * (Ri)empie il sotto-menu dalle preferenze correnti (usato anche dopo Select).
    *
-   * <p>In <i>Charset Hex</i> puo' comparire una voce in piu': il charset con cui
-   * il file e' stato aperto ({@code --charset}) quando non e' fra quelli scelti.
-   * E' temporanea (vive quanto la finestra) e non viene mai salvata.</p>
+   * <p>Può comparire una voce in più, temporanea e mai salvata: in
+   * <i>Charset Hex</i> il charset di apertura ({@code --charset}), in
+   * <i>Charset File</i> quello scelto con <i>Open Special</i>.</p>
    */
   private void fillCharsetSubmenu(JMenu m, CharsetContext ctx) {
     m.removeAll();
     CharsetSelection sel = CharsetSelection.load(ctx);
     String cur = ctx == CharsetContext.HEX ? charsetFind : charsetSave;
-    String extra = ctx == CharsetContext.HEX ? charsetFindExtra : null;
+    String extra = ctx == CharsetContext.HEX ? charsetFindExtra : charsetSaveExtra;
     ButtonGroup g = new ButtonGroup();
     for (String name : charsetMenuNames(sel.names(), extra)) {
       JRadioButtonMenuItem it = new JRadioButtonMenuItem(name, name.equalsIgnoreCase(cur));
       it.setFont(menuFont());
-      if (name.equals(extra) && !sel.contains(name)) {
-        it.setToolTipText("Opening charset (--charset): applies to this window, not saved");
+      if (name.equalsIgnoreCase(extra) && !sel.contains(name)) {
+        it.setToolTipText(ctx == CharsetContext.HEX
+            ? "Opening charset (--charset): applies to this window, not saved"
+            : "Opening charset (Open Special): applies to this tab, not saved");
       } else {
         String desc = CharsetCatalog.describe(name);
         if (!desc.isEmpty()) it.setToolTipText(desc);
@@ -585,12 +611,15 @@ public class EditFrame extends JFrame {
     if (after == null) return; // Annulla
     after.save();
     String cur = ctx == CharsetContext.HEX ? charsetFind : charsetSave;
-    // il charset di apertura non fa parte della lista salvata: se non e' piu'
-    // l'attivo la voce temporanea sparisce dal menu; se lo e' resta, perche' e'
-    // il charset con cui il file e' stato letto
-    if (ctx == CharsetContext.HEX && charsetFindExtra != null
-        && !charsetFindExtra.equalsIgnoreCase(cur)) charsetFindExtra = null;
-    if (!after.contains(cur) && !cur.equalsIgnoreCase(charsetFindExtra)) {
+    String extra = ctx == CharsetContext.HEX ? charsetFindExtra : charsetSaveExtra;
+    // La voce temporanea non fa parte della lista salvata: se non e' piu'
+    // l'attiva sparisce dal menu; se lo e' resta, perche' e' il charset con cui
+    // il file e' stato letto (o scelto con Open Special).
+    if (extra != null && !extra.equalsIgnoreCase(cur)) {
+      if (ctx == CharsetContext.HEX) charsetFindExtra = null;
+      else charsetSaveExtra = null;
+    }
+    if (!after.contains(cur) && !cur.equalsIgnoreCase(extra)) {
       String first = after.names().get(0);
       if (ctx == CharsetContext.HEX) onCharsetFind.accept(first);
       else onCharsetSave.accept(first);
@@ -630,6 +659,24 @@ public class EditFrame extends JFrame {
       JRadioButtonMenuItem it = new JRadioButtonMenuItem(a.label(), a == antialias);
       it.setFont(menuFont());
       it.addActionListener(e -> onAntialias.accept(a));
+      g.add(it);
+      m.add(it);
+    }
+    return m;
+  }
+
+  /** Text selection mode: Block (rectangle) or Text (stream). */
+  private JMenu selectionSubmenu() {
+    JMenu m = new JMenu("Selection");
+    m.setFont(menuFont());
+    ButtonGroup g = new ButtonGroup();
+    for (SelectionMode k : SelectionMode.values()) {
+      JRadioButtonMenuItem it = new JRadioButtonMenuItem(k.label(), k == selectionMode);
+      it.setFont(menuFont());
+      it.setToolTipText(k == SelectionMode.BLOCK
+          ? "Rectangular block: the same columns on every selected row"
+          : "Text stream: from the anchor to the caret, first and last row partial");
+      it.addActionListener(e -> onSelectionMode.accept(k));
       g.add(it);
       m.add(it);
     }
@@ -691,14 +738,14 @@ public class EditFrame extends JFrame {
     this.geometry = g;
     cmdRowFilter.setCols(g.cols());
     setCmdRow(cmd, scroll);
-    editPanel.setGeometry(g.cols(), g.dataLines());
-    // The title row is a full-width 3270 row too: it must be REBUILT for the new
-    // column count, otherwise it keeps the old width (and its "Columns" indicator
-    // points past the end of the record). A JTextField caches its preferred size,
-    // so the field is revalidated to let the new (shorter/longer) text take effect.
-    rebuildTitle();
+    // la geometria e' della finestra, non del tab: ogni pannello nel
+    // CardLayout deve adottarla, altrimenti tornando su un tab aperto prima
+    // del cambio si rivede la vecchia dimensione
+    for (EditPanel p : panels) p.setGeometry(g.cols(), g.dataLines());
+    refreshTabBar(); // tab + Columns follow the new width
     int ch = Math.max(1, editPanel.cellHeight());
-    // title/command are 3270 rows (exactly one grid cell); emulator menubar/statusbar keep natural height outside the count
+    // command row is a 3270 row (exactly one grid cell); the tab bar and the
+    // emulator menubar/statusbar keep natural height outside the count
     forceRowHeight(headPanel, ch);
     forceRowHeight(cmdPanel, ch);
     resetRowHeight(getJMenuBar());
@@ -713,15 +760,34 @@ public class EditFrame extends JFrame {
     if (lastHeader != null) refreshHeader(lastHeader); // Columns indicator follows the new width
   }
 
-  /** Rewrite the title row for the current geometry (dataset, dirty star, Columns). */
-  private void rebuildTitle() {
+  /** Etichetta del tab per un buffer senza file ({@code noname}). */
+  private static String tabName(Buffer b) {
+    String n = b == null ? null : b.getDatasetName();
+    if (n == null || n.trim().isEmpty() || "UNNAMED".equals(n)) return TabLabel.NONAME;
+    return TabLabel.of(n);
+  }
+
+  /** Aggiorna il tab attivo (nome, icona dirty), l'indicatore Columns e il
+   *  titolo della finestra. */
+  private void refreshTabBar() {
     Buffer b = lastHeader;
     if (b == null) return;
-    TitleLine.Title t = TitleLine.build(b.getDatasetName(), b.isDirty(), b.isView(),
-        b.getLeftCol(), b.dataWidth(), geometry.cols(), Math.max(10, editPanel.visibleCols()));
-    TitleLine.setPreservingCaret(titleField, t.text);
-    titleField.setStar(t.star);
-    titleField.revalidate(); // the field cached the preferred size of the old text
+    setTitle(WindowTitle.of(b.getDatasetName()));
+    if (tabBar.getTabs().size() != tabs.size()) tabBar.setTabs(tabs.items(), tabs.active());
+    int act = tabs.active();
+    if (act >= 0) {
+      TabModel.TabItem cur = tabs.get(act);
+      String name = tabName(b);
+      // a ogni movimento del cursore refreshHeader passa di qui: cambiare solo
+      // il tab attivo e solo quando nome o '*' cambiano davvero
+      if (!name.equals(cur.name) || cur.dirty != b.isDirty()) {
+        tabs.setDirty(act, b.isDirty());
+        tabs.setLabel(act, name, cur.path);
+        tabBar.updateTab(act, tabs.get(act));
+      }
+    }
+    tabBar.setColumns(ColumnsIndicator.text(b.getLeftCol(), b.dataWidth(),
+        Math.max(10, editPanel.visibleCols())));
   }
 
   /**
@@ -761,14 +827,14 @@ public class EditFrame extends JFrame {
   /** Apply a new font everywhere and resize the window to the same char grid. */
   public void applyFont(FontSpec spec) {
     this.fontSpec = spec;
-    titleField.setFont(Fonts.grid(spec));
+    tabBar.setFont(menuFont()); // tab classici: famiglia e dimensione del menu
     cmdRowField.setFont(Fonts.grid(spec));
     statusMsg.setFont(Fonts.status(spec));
     statusRight.setFont(Fonts.status(spec));
     statusCharset.setFont(Fonts.status(spec).deriveFont(java.awt.Font.BOLD));
     statusLrecl.setFont(Fonts.status(spec));
     modeLabel.setFont(Fonts.status(spec));
-    editPanel.setFontSpec(spec);
+    for (EditPanel p : panels) p.setFontSpec(spec);
     styleMenuBar(getJMenuBar()); // re-fits every bar entry with the new font
     // route through applyGeometry so the panel always has a geometry before pack()
     applyGeometry(this.geometry);
@@ -782,6 +848,7 @@ public class EditFrame extends JFrame {
     if (settings != null) {
       selectRadio(findMenu(settings, "Screen"), geometry.label());
       selectRadio(findMenu(settings, "Keyboard"), kbdMode.label());
+      selectRadio(findMenu(settings, "Selection"), selectionMode.label());
       selectRadio(findMenu(settings, "Antialias"), antialias.label());
       selectRadio(findMenu(settings, "Charset Hex"), charsetFind);
       selectRadio(findMenu(settings, "Charset File"), charsetSave);
@@ -822,8 +889,84 @@ public class EditFrame extends JFrame {
   public ScreenGeometry getGeometry() { return geometry; }
   public FontSpec getFontSpec() { return fontSpec; }
   public JTextField getCmdRowField() { return cmdRowField; }
-  public JTextField getTitleField() { return titleField; }
+  public TabBar getTabBar() { return tabBar; }
+  public TabModel getTabs() { return tabs; }
   public EditPanel getEditPanel() { return editPanel; }
+
+  /** Pannelli ospitati nel CardLayout (uno per tab). */
+  public List<EditPanel> getPanels() { return java.util.Collections.unmodifiableList(panels); }
+
+  /**
+   * Aggiunge un pannello al CardLayout senza mostrarlo. Geometria, font e
+   * antialias sono quelli correnti della finestra; il controller gli attacca
+   * key listener e callback del tab.
+   */
+  public EditPanel addPanel(EditPanel p) {
+    if (p == null || panels.contains(p)) return p;
+    panels.add(p);
+    String key = cardKeys.next();
+    cardNames.put(p, key);
+    p.setFontSpec(fontSpec);
+    p.setAntialias(antialias);
+    if (geometry != null) p.setGeometry(geometry.cols(), geometry.dataLines());
+    p.addFocusListener(focusTrack);
+    cardsPanel.add(p, key);
+    if (editPanel == null) editPanel = p;
+    return p;
+  }
+
+  /** Mostra il pannello del tab attivo; gli altri restano nel CardLayout. */
+  public void showPanel(EditPanel p) {
+    if (p == null || !panels.contains(p)) return;
+    // difesa: il pannello deve sempre seguire la geometria della finestra,
+    // anche se e' stato costruito/ospitato in un altro momento
+    if (geometry != null) p.setGeometry(geometry.cols(), geometry.dataLines());
+    editPanel = p;
+    cards.show(cardsPanel, cardNames.get(p));
+    // header, status e tab bar li aggiorna il controller con il buffer del tab
+  }
+
+  /** Rimuove il pannello di un tab chiuso dal CardLayout. */
+  public void removePanel(EditPanel p) {
+    if (p == null) return;
+    String key = cardNames.remove(p);
+    if (key == null || !panels.remove(p)) return;
+    cardsPanel.remove(p);
+    if (editPanel == p) editPanel = panels.isEmpty() ? null : panels.get(0);
+  }
+
+  /**
+   * Sincronizza la barra con l'elenco dei tab del controller (che e'
+   * l'autorita'): struttura e tab attivo in un colpo solo.
+   */
+  public void syncTabs(List<TabModel.TabItem> items, int activeIndex) {
+    tabs.setAll(items, activeIndex);
+    tabBar.setTabs(tabs.items(), tabs.active());
+    tabBar.scrollToActive();
+  }
+
+  /** Aggiunge un tab in coda alla barra senza attivarlo. */
+  public void addTabItem(TabModel.TabItem item) {
+    if (item == null) return;
+    tabs.add(item);
+    tabBar.setTabs(tabs.items(), tabs.active());
+  }
+
+  /** Rimuove un tab dalla barra (il modello rifiuta l'ultimo). */
+  public void removeTabItem(int index) {
+    if (tabs.remove(index) != null) tabBar.setTabs(tabs.items(), tabs.active());
+  }
+
+  /** Attiva un tab della barra e lo porta in vista. */
+  public void selectTab(int index) {
+    if (!tabs.select(index)) return;
+    tabBar.setTabs(tabs.items(), tabs.active());
+    tabBar.scrollToActive();
+  }
+
+  /** Porta in vista il tab attivo (dopo F9/Shift+F9). */
+  public void scrollToActiveTab() { tabBar.scrollToActive(); }
+
   public CmdRowFilter getCmdRowFilter() { return cmdRowFilter; }
   public void setOnCmdViolation(Runnable r) { cmdRowFilter.setOnViolation(r); }
 
@@ -840,6 +983,14 @@ public class EditFrame extends JFrame {
   public void setKeymap(KbdMode k) { this.kbdMode = k == null ? KbdMode.PC : k; refreshMenuSelection(); }
   public KbdMode getKeymap() { return kbdMode; }
   public void setOnKeymap(Consumer<KbdMode> c) { this.onKeymap = c; }
+
+  /** Settings &gt; Selection (Block/Text): menu check only, the controller applies it. */
+  public void setSelectionMode(SelectionMode m) {
+    this.selectionMode = m == null ? SelectionMode.BLOCK : m;
+    refreshMenuSelection();
+  }
+  public SelectionMode getSelectionMode() { return selectionMode; }
+  public void setOnSelectionMode(Consumer<SelectionMode> c) { this.onSelectionMode = c == null ? m -> {} : c; }
 
   /** Menu override shown; the frame does not itself repaint the grid (controller applies it). */
   public void setAntialias(Antialias a) { this.antialias = a == null ? Antialias.HRGB : a; refreshMenuSelection(); }
@@ -875,10 +1026,25 @@ public class EditFrame extends JFrame {
   public String getCharsetSave() { return charsetSave; }
   public void setOnCharsetSave(Consumer<String> c) { this.onCharsetSave = c; }
 
+  /**
+   * Voce in piu' nel sotto-menu <i>Charset File</i>: il charset scelto con
+   * <i>Open Special</i> quando non e' fra quelli salvati. Vive quanto il tab e
+   * non viene mai salvata; sparisce appena non e' piu' l'attiva.
+   */
+  public void setCharsetSaveExtra(String name) {
+    this.charsetSaveExtra = name == null || name.isEmpty() ? null : name;
+    rebuildCharsetSubmenu(CharsetContext.FILE);
+  }
+  public String getCharsetSaveExtra() { return charsetSaveExtra; }
+
   public void setOnSave(Runnable r) { this.onSave = r; }
   public void setOnNewWindow(Runnable r) { this.onNewWindow = r; }
+  /** Empty tab in this window ({@code File > New Tab}, Ctrl+T, the {@code +} cell). */
+  public void setOnNewTab(Runnable r) { this.onNewTab = r == null ? () -> {} : r; }
   public void setOnOpen(Runnable r) { this.onOpen = r; }
   public void setOnOpenOther(Runnable r) { this.onOpenOther = r; }
+  /** File &gt; Open Special: file chooser with View/Fixed/charset/LRECL. */
+  public void setOnOpenSpecial(Runnable r) { this.onOpenSpecial = r == null ? () -> {} : r; }
   /** A file dropped from the file manager (it opens like "Open..."). */
   public void setOnFileDrop(Consumer<java.nio.file.Path> c) {
     this.onFileDrop = c == null ? p -> {} : c;
@@ -894,6 +1060,7 @@ public class EditFrame extends JFrame {
   public void setOnCut(Runnable r) { this.onCut = r; }
   public void setOnCopy(Runnable r) { this.onCopy = r; }
   public void setOnPaste(Runnable r) { this.onPaste = r; }
+  public void setOnSelectAll(Runnable r) { this.onSelectAll = r; }
   public void setOnCloseRequest(Runnable r) { this.onCloseRequest = r; }
   public void setOnQuit(Runnable r) { this.onQuit = r; }
   public void setOnGeometry(Consumer<ScreenGeometry> c) { this.onGeometry = c; }
@@ -902,11 +1069,7 @@ public class EditFrame extends JFrame {
 
   public void refreshHeader(Buffer b) {
     this.lastHeader = b;
-    // full-width title row (caret columns == screen columns); rewrite preserves caret
-    TitleLine.Title t = TitleLine.build(b.getDatasetName(), b.isDirty(), b.isView(),
-        b.getLeftCol(), b.dataWidth(), geometry.cols(), Math.max(10, editPanel.visibleCols()));
-    TitleLine.setPreservingCaret(titleField, t.text);
-    titleField.setStar(t.star);
+    refreshTabBar();
     statusRight.setText(cursorPos(b));
     modeLabel.setText(editPanel.isInsertMode() ? "I" : "R");
     refreshReadCharset();
@@ -914,7 +1077,7 @@ public class EditFrame extends JFrame {
   }
 
   private Buffer lastHeader; // last buffer shown, for the charset tag refresh
-  /** Ultimo dei tre campi del terminale (titolo, comando, pannello) con il focus. */
+  /** Ultimo dei campi del terminale (comando o pannello) con il focus. */
   private java.awt.Component lastFocus;
 
   /** Record width (LRECL) shown on the right of the status bar. */
@@ -1001,9 +1164,8 @@ public class EditFrame extends JFrame {
 
   /** L'area del terminale in cui sta il cursore (per l'indicatore riga/colonna). */
   private PosReadout.Area readoutArea() {
-    // l'ultimo dei tre campi ad avere il focus: requestFocusInWindow e' asincrono,
+    // l'ultimo campo ad avere il focus: requestFocusInWindow e' asincrono,
     // getFocusOwner() sarebbe ancora il campo precedente al momento del refresh
-    if (lastFocus == titleField) return PosReadout.Area.TITLE;
     if (lastFocus == cmdRowField) return PosReadout.Area.COMMAND;
     if (editPanel.isOnTopMarker() || editPanel.isOnBottomMarker()
         || editPanel.getBelowBottom() > 0) return PosReadout.Area.MARKER;

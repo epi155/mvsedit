@@ -1,8 +1,11 @@
 package mvsedit.highlight;
 
-import java.util.List;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The C-like languages (C, C++, Java): keywords, strings, comments, numbers. */
 public class CLikeHighlighterTest {

@@ -1,6 +1,6 @@
 package mvsedit.primary;
 
-import java.awt.AWTEvent;
+import java.awt.*;
 import java.awt.event.KeyEvent;
 
 /**

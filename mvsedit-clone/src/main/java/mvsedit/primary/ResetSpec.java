@@ -1,6 +1,7 @@
 package mvsedit.primary;
 
 import mvsedit.model.Buffer;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;

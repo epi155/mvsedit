@@ -1,10 +1,10 @@
 package mvsedit.view;
 
-import java.util.function.BooleanSupplier;
 import javax.swing.text.AttributeSet;
 import javax.swing.text.BadLocationException;
 import javax.swing.text.DocumentFilter;
 import javax.swing.text.JTextComponent;
+import java.util.function.BooleanSupplier;
 
 /**
  * Keeps the command row at a fixed layout: labels never shift, total length

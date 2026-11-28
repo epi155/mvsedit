@@ -6,7 +6,8 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class InstallIntegrationIT {
   @Test
@@ -17,8 +18,19 @@ class InstallIntegrationIT {
     System.setProperty("user.home", home.toString());
     try {
       Path installDir = tmp.resolve("install");
+      Files.createDirectories(installDir);
+      Path old1 = installDir.resolve("mvsedit-clone-1.0.0-B1-SNAPSHOT.jar");
+      Path old2 = installDir.resolve("mvsedit-clone-1.0.0-B1.jar");
+      Path keep = installDir.resolve("user-note.txt");
+      Files.writeString(old1, "old");
+      Files.writeString(old2, "old");
+      Files.writeString(keep, "keep me");
       Installer.run(new String[]{"--dir", installDir.toString(), "--yes", "--console"});
       assertTrue(Files.exists(installDir.resolve("mvsedit-clone-1.0.0-B2-SNAPSHOT.jar")));
+      // le versioni precedenti non restano accanto alla nuova; gli altri file si'
+      assertFalse(Files.exists(old1), "vecchio jar B1-SNAPSHOT rimosso");
+      assertFalse(Files.exists(old2), "vecchio jar B1 rimosso");
+      assertTrue(Files.exists(keep), "i file dell'utente restano");
       assertTrue(Files.exists(installDir.resolve("ispf-e-128.png")));
       Path script = home.resolve(".local/bin/mvsedit");
       assertTrue(Files.exists(script));

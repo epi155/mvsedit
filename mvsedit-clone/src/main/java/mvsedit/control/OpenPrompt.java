@@ -1,15 +1,5 @@
 package mvsedit.control;
 
-import java.awt.Component;
-import java.awt.GraphicsEnvironment;
-import java.io.IOException;
-import java.nio.charset.Charset;
-import java.nio.file.Path;
-
-import javax.swing.JDialog;
-import javax.swing.JOptionPane;
-import javax.swing.SwingUtilities;
-
 import mvsedit.i18n.Messages;
 import mvsedit.io.Adapters;
 import mvsedit.io.FixedPolicy;
@@ -17,6 +7,12 @@ import mvsedit.io.disk.DiskSpace;
 import mvsedit.io.view.OpenPolicy;
 import mvsedit.model.Buffer;
 import mvsedit.view.WindowPlace;
+
+import javax.swing.*;
+import java.awt.*;
+import java.io.IOException;
+import java.nio.charset.Charset;
+import java.nio.file.Path;
 
 /**
  * Apertura di un file con la scelta a tre esiti:
@@ -59,8 +55,20 @@ public final class OpenPrompt {
    */
   public static Buffer open(Path p, Charset preferred, boolean forceView, boolean editLarge,
                             Component parent) throws IOException {
+    return open(p, preferred, forceView, editLarge, parent, 0, 1);
+  }
+
+  /**
+   * Come {@link #open(Path, Charset, boolean, boolean, Component)} ma con la
+   * memoria gia' occupata dagli altri tab ({@code usedBytes}, da
+   * {@code Buffer.memoryBytes()}) e il numero di tab aperti (per dividere il
+   * budget delle cache VIEW). Il primo file della finestra passa 0 e 1.
+   */
+  public static Buffer open(Path p, Charset preferred, boolean forceView, boolean editLarge,
+                            Component parent, long usedBytes, int openTabs) throws IOException {
+    long maxHeap = Runtime.getRuntime().maxMemory();
     if (!forceView) {
-      OpenPolicy.Decision d = OpenPolicy.decideFor(p, Runtime.getRuntime().maxMemory());
+      OpenPolicy.Decision d = OpenPolicy.decideFor(p, maxHeap, usedBytes);
       if (d.mode != OpenPolicy.Mode.EDIT) {
         DiskSpace.Plan plan = DiskSpace.check(p, swapDir());
         if (plan.possible) {
@@ -71,7 +79,8 @@ public final class OpenPrompt {
         }
       }
     }
-    return Adapters.loadAsync(p, preferred, forceView);
+    return Adapters.loadAsync(p, preferred, forceView, usedBytes,
+        OpenPolicy.viewCacheBytes(maxHeap, openTabs));
   }
 
   /**
@@ -83,17 +92,26 @@ public final class OpenPrompt {
    */
   public static Buffer openFixed(Path p, Charset preferred, int lrecl, boolean forceView,
                                  boolean editLarge, Component parent) throws IOException {
+    return openFixed(p, preferred, lrecl, forceView, editLarge, parent, 0, 1);
+  }
+
+  /** Come {@link #openFixed(Path, Charset, int, boolean, boolean, Component)} con i tab. */
+  public static Buffer openFixed(Path p, Charset preferred, int lrecl, boolean forceView,
+                                 boolean editLarge, Component parent, long usedBytes,
+                                 int openTabs) throws IOException {
+    long maxHeap = Runtime.getRuntime().maxMemory();
     Charset cs = preferred;
     FixedPolicy.Plan fp = FixedPolicy.choose(cs, forceView);
     if (fp.edit) {
-      OpenPolicy.Decision d = OpenPolicy.decideFixedFor(p, lrecl, Runtime.getRuntime().maxMemory());
+      OpenPolicy.Decision d = OpenPolicy.decideFixedFor(p, lrecl, maxHeap, usedBytes);
       if (d.mode == OpenPolicy.Mode.EDIT) {
         try {
           Buffer b = Adapters.loadFixedEdit(p, fp.readCharset, lrecl);
           if (!fp.notice.isEmpty()) b.setOpenNote(fp.notice);
           return b;
         } catch (OutOfMemoryError oom) {
-          Buffer b = Adapters.loadFixed(p, fp.originalCharset, lrecl);
+          Buffer b = Adapters.loadFixed(p, fp.readCharset, lrecl,
+              OpenPolicy.viewCacheBytes(maxHeap, openTabs));
           b.setOpenNote("Opened in VIEW: out of memory");
           return b;
         }
@@ -107,8 +125,9 @@ public final class OpenPrompt {
               plan.journalCap);
       }
     }
-    // VIEW: sempre con il charset originale, mai con la variante -B
-    Buffer b = Adapters.loadFixed(p, fp.originalCharset, lrecl);
+    // VIEW: lo stesso charset byte-fedele dell'EDIT (base EBCDIC -> -B)
+    Buffer b = Adapters.loadFixed(p, fp.readCharset, lrecl,
+        OpenPolicy.viewCacheBytes(maxHeap, openTabs));
     String note = fp.edit ? "Opened in VIEW: file too large for EDIT" : fp.notice;
     if (note != null && !note.isEmpty()) b.setOpenNote(note);
     return b;
