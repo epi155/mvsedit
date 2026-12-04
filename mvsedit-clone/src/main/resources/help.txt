@@ -85,18 +85,18 @@ SHORTCUTS
   Scrolling (keys or wheel) keeps the selection anchored to the file cells, and
   the next Shift+arrow starts a new one.
   Alt+F, Alt+E, Alt+S, Alt+L, Alt+H open the File/Edit/Settings/Language/Help
-  menus; the next letter picks the entry (Alt+S then K/S/O/A/H/F =
-  Keyboard/Screen/Fonts/Antialias/Charset Hex/Charset File).
+  menus; the next letter picks the entry (Alt+S then K/S/O/A/L/H/F =
+  Keyboard/Screen/Fonts/Antialias/Selection/Charset Hex/Charset File).
 
 MENUS
   File: New Window, New Tab, Replace..., Open..., Open Special..., Save,
         Save As..., End, Cancel, Quit
   Edit: Undo, Redo, Cut, Copy, Paste, Select All
   Settings: Keyboard (PC/HOST), Screen (3270 models and forced CxR sizes),
-            Fonts (font chooser), Antialias (Off/HRGB/GASP), Charset Hex,
-            Charset File
+            Fonts (font chooser), Antialias (Off/HRGB/GASP),
+            Selection (Block/Text), Charset Hex, Charset File
   Language: Auto, Off and the supported languages
-  Help: Keys (F1), Line commands, Primary commands
+  Help: Keys (F1), Line commands, Primary commands, Primary extensions, About
   File > New Window starts an independent process; New Tab (Ctrl+T) or the +
   cell opens an empty tab. Open... and a dropped file go to a new tab.
   Replace... loads a file in this tab (refused when the buffer has unsaved
@@ -134,6 +134,7 @@ LINE COMMANDS (six-cell prefix, then Enter)
   field and the =COLS>/=BNDS>/=TABS>/=MASK> rows.
   A blank prefix cell is not a command: it is dropped automatically.
   I[n] insert                 D[n] / DD..DD delete
+  (a lone DD waits for its second DD: the block also works across F7/F8/LOCATE)
   C[n] / CC..CC copy          M[n] / MM..MM move
   A[n] / B[n] after / before  O[n] / OO..OO overlay
   R[n] / RR[n] repeat         X / XX..XX exclude   S / SS..SS show
@@ -189,15 +190,19 @@ LINE COMMANDS (six-cell prefix, then Enter)
 
 PRIMARY COMMANDS (Command ===>, then Enter)
   FIND, CHANGE, EXCLUDE, FLIP, SHOW, HIDE, LOCATE, UP, DOWN, LEFT, RIGHT, TOP,
-  BOTTOM, RESET, DELETE/DEL, SORT, LABEL, CAPS, NUM, BOUNDS, LRECL, MODEL,
-  COLS, RENUM, HEX, NULLS, TABS, PROFILE, UNDO, REDO, SAVE, END, CANCEL,
-  CUT, PASTE, RETRIEVE, TREE, JTREE, HELP, HILITE.
-  Outside standard ISPF: TREE/JTREE (COBOL call tree), LRECL n (record width;
+  BOTTOM, RESET, DELETE/DEL, SORT, TRIM, LABEL, CAPS, NUM, BOUNDS, LRECL,
+  MODEL, START, EDIT, VIEW, COMPARE, COPY, CREATE, REPLACE, COLS, RENUM, HEX,
+  NULLS, TABS, PROFILE,
+  UNDO, REDO, SAVE, END, CANCEL, CUT, PASTE, RETRIEVE, TREE, JTREE, STRUCT,
+  STRUCTURE, HELP, HILITE.
+  Outside standard ISPF: TREE/JTREE (COBOL call tree), STRUCT/STRUCTURE (COBOL
+  record layout), TRIM (trailing blanks), LRECL n (record width;
   ISPF keeps it in the profile), MODEL n|CxR (screen size changed and stored),
-  HEX RW|RO (ISPF hex rows are always editable; here a new session starts RO)
-  and NULLS ON|OFF, which here shows the formal padding to LRECL as gray
-  bullets (display only, refused on fixed records); ISPF NULLS is about nulls
-  in the data.
+  START (new empty tab with a chosen format), REDO (ISPF has no redo; it
+  re-applies the last undone change like Ctrl+Shift+Z), HEX RW|RO (ISPF hex rows
+  are always editable; here a new session starts RO) and NULLS ON|OFF, which here
+  shows the formal padding to LRECL as gray bullets (display only, refused on
+  fixed records); ISPF NULLS is about nulls in the data.
 
 FIND
   FIND string [.labela .labelb] [NEXT|ALL|FIRST|LAST|PREV]
@@ -216,8 +221,9 @@ FIND
   Displayed" message rows; the line-number field of the line above each hidden
   run is underlined (the Top of Data marker when the run starts at the top).
   RESET HIDE redisplays the messages; HIDE never changes the excluded rows.
-  X/NX restrict to excluded/non-excluded rows. .ZFIRST/.ZLAST are the virtual
-  first/last data rows. Labels may be written with or without the dot.
+  X/NX restrict to excluded/non-excluded rows. .ZFIRST/.ZLAST (also .ZF/.ZL)
+  are the virtual first/last data rows. Labels may be written with or without
+  the dot.
   A long FIND/FIND ALL/CHANGE ALL/EXCLUDE ALL shows its progress in the status
   bar and can be stopped with Esc at the next 1000-row check: the rows already
   read stay (a partial CHANGE ALL keeps the replacements already made) and the
@@ -254,7 +260,16 @@ DELETE / SORT / FLIP
   SORT [.ZFIRST|.ZLAST] [labela labelb] [X|NX] [[A|D] start [end]] sorts the
   bounded part of the rows (up to five fields, stable, undoable). The collation
   uses the Charset Hex (single-byte), even with HEX OFF: ISO-8859-1 gives 0 < A,
-  IBM037 gives A < 0; unmappable characters sort after every byte.
+  IBM037 gives A < 0; unmappable characters sort after every byte. A range over
+  the memory budget in EDIT on disk is sorted with an encrypted external merge
+  (status: Sorted - too large for UNDO, Esc interrupts); in-memory tabs report
+  "rows too large for memory" and change nothing.
+  TRIM [labela labelb] [X|NX] removes the trailing blanks (0x20 only) from the
+  lines of the range (the whole file without operands). X/NX keep only the
+  excluded/not-excluded rows. One undo step; above 100,000 changed rows or
+  64 MiB of undo data the history is dropped (status: ... - too large for
+  UNDO). Esc stops it and keeps the work already done. Refused on fixed
+  records.
   FLIP [.labela [.labelb]] toggles exclusion; one label flips only that row.
 
 MODEL
@@ -263,17 +278,78 @@ MODEL
   x 12..64). Without an operand it reports the current size. The size is
   remembered; Settings > Screen shows at most one custom CxR entry.
 
+START
+  START [FB [n]] [charset] opens a new empty tab in this window. Without
+  operands it inherits charset, LRECL and FIXED from the current tab. V/VB: a
+  text tab with LRECL n (80 when omitted). F/FB: fixed records, LRECL n (80
+  when omitted) and not changeable later. B has no effect (mainframe file
+  syntax). A charset alone keeps the current format and LRECL. Text accepts
+  the Charset File charsets only (no EBCDIC/UTF-16/stateful); fixed requires a
+  single-byte one-to-one charset (IBM037 becomes IBM037-B). An inherited
+  charset is revalidated: START F in a UTF-8 tab is refused. Examples:
+  START, START V 80, START FB 1024 ibm1047.
+
+EDIT / VIEW
+  EDIT [path] [CHARSET name] opens a file in this window, as the nested ISPF
+  session (the session stack is the tab bar here). VIEW does the same in
+  read-only mode. Without a path (or with a directory) the Open Special panel
+  starts in the active tab's directory (the home for an empty tab); View is
+  preselected for VIEW. A relative path starts from the active tab's directory,
+  ~ and ~/... are expanded, and spaces need quotes: EDIT 'my dir/my file.txt'.
+  An explicit CHARSET is the tab's read/write charset and must be a text one
+  (no EBCDIC/UTF-16/stateful); without it the active tab's charset is inherited
+  when still valid for text, otherwise the active Charset File. A missing file
+  is a red message and no tab; an empty clean tab is replaced, otherwise a new
+  tab is added. A file already open for EDIT switches to its tab; VIEW prefers
+  an existing VIEW tab of the same file.
+
+COMPARE
+  COMPARE [path] shows a read-only diff between this tab and a file (the
+  nested ISPF COMPARE). Without a path the file chooser opens. The comparison
+  is homogeneous with the active tab: a text tab reads the file as text with
+  the tab's read charset; a fixed-record tab reads records of the same LRECL
+  (trailing 0x00 stripped). The window uses the terminal font and Esc closes.
+  A missing or unreadable file, or too many lines/bytes, is a status message.
+  COMPARE never changes the buffer or the file.
+
+COPY
+  COPY [path] [AFTER|BEFORE label] [CHARSET name] copies a file INTO this tab
+  (it is not a save). Without a path the file chooser opens; the path follows
+  the EDIT/VIEW rules (active tab's directory, ~, quotes for spaces). The
+  destination is AFTER/BEFORE a label (.ZF/.ZL included) or an A/B line
+  command; an empty tab needs no destination, otherwise one is required.
+  Without CHARSET the file is read with the tab's read charset. In a fixed
+  record tab a single source line longer than LRECL refuses the whole COPY
+  (nothing is truncated). COPY is refused in VIEW; Ctrl+Z undoes it as one
+  step.
+
+CREATE / REPLACE
+  CREATE [path] [labela labelb] [CHARSET name] writes the selected rows to a
+  file and fails when the file already exists; REPLACE does the same and
+  overwrites it (or creates it). The selection is the range of two labels, the
+  C/CC or M/MM marked rows, or the whole buffer when there is neither (like
+  CUT). C copies, M moves (the rows are removed only after a successful
+  write); a range and line commands together are an error. Without a path the
+  Save dialog opens. A missing directory is an error; the current file, a file
+  open for EDIT in another tab and a file open for EDIT in another window are
+  refused (name a new file, or use SAVE/SAVE AS). A text tab writes text lines
+  with CHARSET or its Charset File; a fixed-record tab writes LRECL-byte
+  records, and a row longer than LRECL fails the whole command. The write is
+  atomic (a temporary file then a rename), so a failure leaves the target
+  untouched. In VIEW C/CC, a label range or the whole buffer are allowed
+  (M/MM are refused).
+
 OTHER COMMANDS
   LOCATE .label / L .label goes to a label; LOCATE CHG / LOCATE ERR to flags.
   TOP/BOTTOM, UP/DOWN/LEFT/RIGHT accept MAX. RESET without operands clears
   the pending marks, the =COLS>/=BNDS>/=TABS>/=MASK> rows, the flags and shows
   the excluded rows (RESET ALL also removes the labels); the range limits the
-  row operations. LABEL,
-  RENUM, CAPS, PROFILE are display/profile helpers; NUM ON|OFF is accepted for
-  compatibility but has no effect (line numbers are always shown); PROFILE
-  reports CAPS, BOUNDS, TABS, NULLS, HEX display/edit (e.g. HEX OFF/RO) and
-  LRECL. TABS ON|OFF|STD|ALL
-  sets the tabs mode (STD/ALL only change the PROFILE report).
+  row operations. LABEL and PROFILE are profile helpers; CAPS ON|OFF uppercases
+  typed characters; RENUM is accepted but has no effect (free text has no
+  sequence area); NUM ON|OFF is accepted for compatibility but has no effect
+  (line numbers are always shown); PROFILE reports CAPS, BOUNDS, TABS, NULLS,
+  HEX display/edit (e.g. HEX OFF/RO) and LRECL. TABS ON|OFF|STD|ALL sets the
+  tabs mode (STD/ALL only change the PROFILE report).
   NULLS ON|OFF (session, default OFF) shows the formal padding as gray bullets
   • from the end of the text to LRECL; real trailing spaces stay spaces, HEX
   shows blanks instead of nibbles for the formal cells. NULLS ON is refused
@@ -283,8 +359,8 @@ OTHER COMMANDS
   rectangular and copies the cells past the text as real spaces.
   CUT [DEFAULT|name] [X|NX] [APPEND|REPLACE] copies to an internal named
   buffer (50 names plus DEFAULT, 8 MiB each): the C/CC/M/MM marked block
-  (M moves), a range (.ZFIRST .ZLAST, labela labelb, n1 n2) or, with no marks
-  and no range, the whole file (excluded rows included). X/NX keep only the
+  (M moves), a range (.ZFIRST .ZLAST / .ZF .ZL, labela labelb, n1 n2) or, with no
+  marks and no range, the whole file (excluded rows included). X/NX keep only the
   excluded/not-excluded rows; M removes only the rows actually copied.
   DISPLAY is not supported; ASCII/EBCDIC/UTF8/EDITSET are accepted and ignored;
   REPLACE is the default (APPEND adds). A successful CUT consumes the marks.
@@ -295,7 +371,8 @@ OTHER COMMANDS
   the default. The token after AFTER/BEFORE is the label, even if it is KEEP.
   OO checks the row count, O/OO fill only empty cells inside BOUNDS; on fixed
   records inserted rows are truncated to LRECL (reported as "K truncated")
-  while an overlay that would exceed it is refused.
+  while an overlay that would exceed it is refused. A fixed record is bytes:
+  its 0x0A/0x0D characters are data, not line breaks, and survive CUT/PASTE.
   Clipboards are session data: a clipboard is deleted when no live window can
   read it any more (at start-up and exit), and DELETE removes it explicitly.
   The bodies are encrypted on disk with a per-session key, so the text is not
@@ -307,7 +384,37 @@ OTHER COMMANDS
   TREE [label] / JTREE [label] open the PERFORM call tree of a COBOL program
   (the program must be recognised or set as COBOL). CALL and CICS LINK appear
   as external leaves. The window uses the terminal font at the menu size and
-  is only as wide as the deepest label plus its nesting.
+  is only as wide as the deepest label plus its nesting. Columns 1-6 and 73+
+  are ignored; column 7 is the indicator: blank = code, D/d = debug line
+  (still code), * or / = comment, - = continuation (skipped), any other
+  character = compilation error (the line is ignored). A free-format program
+  is read too (a line starting with * is a comment).
+  STRUCT [group-01] [labela labelb] / STRUCTURE (same) open the COBOL record
+  layout of a fixed-format copybook in a read-only window: level, name,
+  picture/clauses, type, start, end and the length of one occurrence. Only a
+  level-01 name is accepted (the first occurrence in the range); a name that
+  is not level 01 is refused. Without a name the file, or the labels, must
+  contain exactly one level-01 record, otherwise the name is required. The
+  labels only limit the search: the structure runs to the next level 01, level
+  77, SECTION/DIVISION or the end of the file. Columns 1-6 are ignored, column
+  7 is the indicator (blank = code, D/d = debug line, still code, * or / =
+  comment, - = continuation, any other character = compilation error and the
+  line is ignored), columns 8-72 are the
+  code and 73+ are ignored. A COPY inside the structure is refused (not
+  expanded); SYNC is ignored with a warning, 66/88 are not shown. OCCURS
+  appears in the clauses column and END reaches the last occurrence. PIC
+  repeat counts lose their non-significant leading zeros and a plain picture
+  uses the parenthesized form (9999999999999V99 and 9(00013)V9(00002) become
+  9(13)V9(2)); an edited picture keeps its symbols and separators
+  (9,999,999,999,999.99 is unchanged) but its counts are normalized too
+  (9(03),999 becomes 9(3),999). TYPE shows
+  File Manager codes: AN alphanumeric, ZD zoned decimal, BI binary, PD packed
+  decimal, FP floating point, DB DBCS, NA national, GR group, PT pointer,
+  IX index, ?? unsupported. COMP-3 is (digits+2)/2, COMP 2/4/8 bytes, COMP-1/2
+  4/8 (COMPUTATIONAL-1/2/3 are the aliases), NATIONAL, DISPLAY-1 and PIC G two
+  bytes per position. SIGN LEADING SEPARATE and SIGN TRAILING SEPARATE add the
+  sign byte (embedded overpunch adds none); BIT and OBJECT REFERENCE show ??
+  (not supported).
 
 HEXADECIMAL
   HX / HXX show the marked row/block in hex (toggle). HEX ON|VERT shows the
@@ -343,20 +450,21 @@ VIEW AND LARGE FILES
   A file too large for memory but not for the disk offers View (selected by
   default), Edit and Cancel: EDIT on disk keeps the original file untouched,
   stores only the changed rows in a journal and can be edited
-  and saved normally; FIND, CHANGE and SAVE are slower. Cancel (or Esc/close)
-  opens nothing. View and Edit stay English in every language, Cancel is
-  localized. --edit-large chooses EDIT without asking, --view still forces
-  VIEW. The journal is encrypted
+  and saved normally; FIND, CHANGE and SAVE are slower. Cancel opens nothing;
+  closing the window or Esc counts as View. View and Edit stay English in
+  every language, Cancel is localized. --edit-large chooses EDIT without
+  asking, --view still forces VIEW. The journal is encrypted
   (AES-128-GCM, random session key) and readable only by you (0600). Its
   directory is --swap-dir DIR or $MVSEDIT_SWAP_DIR (a real disk, not a ramdisk),
   default the system temporary directory, or ~/.mvsedit/swap when that is a
   ramdisk.
   Allowed: navigation and search, EXCLUDE/FLIP/SHOW, X/XX/S/SS, HEX, COLS,
-  BOUNDS, PROFILE, TABS, LRECL, NULLS, NUM, LABEL, HX/HXX, C/CC, CUT (copy only), RESET,
+  BOUNDS, PROFILE, TABS, LRECL, NULLS, NUM, LABEL, HX/HXX, C/CC, CUT (copy only),
+  CREATE/REPLACE (C/CC or a label range), STRUCT/STRUCTURE, RESET,
   RETRIEVE, HILITE, HELP, END, CANCEL.
-  Blocked: CHANGE/RCHANGE, DELETE, SORT, UNDO/REDO, CAPS, SAVE,
-  PASTE, rectangular CUT, typing in the data or on the =BNDS>/=TABS>/=MASK>
-  rows,
+  Blocked: CHANGE/RCHANGE, DELETE, SORT, TRIM, UNDO/REDO, CAPS, SAVE, COPY,
+  PASTE, CREATE/REPLACE with M/MM, typing in the data or on
+  the =BNDS>/=TABS>/=MASK> rows,
   M/MM, A/B/O/OO, I/In, D, R/RR,
   TE/TF/TS, UC/LC and the shifts. The attempt shows a red message and locks
   the keyboard; the prefix marks stay for correction.
@@ -394,7 +502,7 @@ FIXED-LENGTH RECORDS (--lrecl)
   records. Typing, CHANGE, paste or any growth past LRECL is refused (nothing
   is truncated); a character not encodable in the read charset fails the save.
   An empty file has 0 records; the first I/Enter creates one empty line, saved
-  as one record of LRECL zero bytes. NULLS ON is refused.
+  as one record of LRECL bytes, all 0x00. NULLS ON is refused.
   VIEW is unchanged: rows = ceil(size / LRECL), the last short record is
   displayed padded with the charset space byte, and LRECL is never recomputed
   (status shows FIXED n). Replace, drag & drop, Open and New Window always
@@ -447,6 +555,18 @@ FILES
   overwritten files keep their attributes (POSIX permissions, group and owner,
   Windows attributes and ACLs).
   A red dataset name in the tab bar means unsaved changes.
+  A file already open for EDIT in another tab of the same window is not opened
+  twice: the editor switches to that tab. VIEW tabs have no limit. A file open
+  for EDIT in another window is flagged by the per-user registry
+  (~/.mvsedit/open): Open Anyway / Cancel, default Cancel.
+  An open file is checked on disk every 2 seconds: if it changes or disappears
+  outside the editor, a dialog offers Reload (re-read the file, keeping the
+  cursor position, the format and the charsets), Compare (read-only unified
+  diff between editor and disk, then the dialog asks again), Keep (accept the
+  disk state, SAVE overwrites it; a later change asks again), Save As... and
+  Cancel (nothing is accepted, so SAVE asks again).
+  SAVE also re-checks the file before writing, so nothing is overwritten or
+  reloaded silently.
 
 LOCALIZATION
   Popup dialogs (confirmations, the LRECL field, the charset picker, the font
@@ -464,6 +584,12 @@ TITLE AND STATUS
   charset the file was read with, the message, I/R and the true file position
   of the cursor (row/column, 1-based). Outside the file text it shows -/-;
   in the prefix and on the separator only the row is known.
+
+ABOUT
+  This application aims to provide the same facilities as the mainframe
+  ISPF/PDF editor, adapted to a PC environment. The code was developed with
+  the AI model DeepSeek V4.1 Flash and the opencode harness.
+  Help > About shows the running version and the same credits.
 
 KNOWN DIFFERENCES FROM ISPF
   Hex rows start read-only (HEX RO) and are unlocked with HEX RW.

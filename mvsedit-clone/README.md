@@ -8,7 +8,7 @@ the hexadecimal display and the read-only mode for very large files.
 
 It works on ordinary local text files; it does not connect to a mainframe.
 
-![The editor with a COBOL source file open: line numbers, the =COLS>, =BNDS> and =TABS> service rows, the hexadecimal rows of an HX block and the status line](screenshot_mvsedit.png)
+![The editor with a COBOL source file open: line numbers, the =COLS>, =BNDS> and =TABS> service rows, the hexadecimal rows of an HX block and the status line](docs/screenshot_mvsedit.png)
 
 *The ISPF Edit panel: COBOL highlighting, the six-cell line-command prefix,
 the `=COLS>`/`=BNDS>`/`=TABS>` service rows and the hexadecimal rows of an `HX`
@@ -294,7 +294,7 @@ In the data area:
 | `Edit` | Undo, Redo, Cut, Copy, Paste, Select All |
 | `Settings` | Keyboard (`PC`/`HOST`), Screen (3270 models and forced `CxR` sizes), Fonts (monospaced fonts, live preview, size 12-26), Antialias (`Off`/`HRGB`/`GASP`), Selection (`Block`/`Text`), Charset Hex, Charset File |
 | `Language` | Auto, Off, and the supported languages |
-| `Help` | Keys (F1), Line commands, Primary commands |
+| `Help` | Keys (F1), Line commands, Primary commands, Primary extensions, About |
 
 `File > New Window` starts an independent process with an empty buffer.
 `File > New Tab` (`Ctrl+T`) opens an empty tab in the same window; a `+` cell
@@ -316,6 +316,25 @@ missing from the saved lists becomes a selected temporary entry for that tab,
 never saved. `End`, `Cancel` and the close icon
 of a tab close that tab; the last one closes the application.
 
+Opening a file that is already open for **EDIT** in another tab of the same
+window switches to that tab instead of starting a second editable copy; `VIEW`
+tabs are not limited, so the same file can be open read-only any number of
+times. A file already open for EDIT in **another window** (another process) is
+detected through the per-user registry under `~/.mvsedit/open`: the editor asks
+before opening a second editable copy (`Open Anyway` / `Cancel`, default
+`Cancel`). While a file is open the editor checks it on disk every two seconds:
+if it was changed or deleted outside the editor, a dialog offers `Reload`,
+`Compare`, `Keep`, `Save As...` and `Cancel`. `Reload` replaces the tab content
+with the file on disk, keeping the cursor position, the tab format
+(text/fixed/VIEW) and its charsets; `Compare` opens a read-only unified diff
+between the editor content and the file on disk (line numbers, added/removed
+counts, `Esc` closes) and then asks again — comparing never resolves the
+conflict by itself. `Keep` accepts the current disk state so that `SAVE` writes
+over it, but a further external change asks again; `Cancel` accepts nothing,
+so the conflict stays pending and the next `SAVE` asks again. Nothing is ever overwritten
+or reloaded silently: `SAVE` re-checks the file first, so a change the monitor
+missed still opens the dialog instead of destroying it.
+
 `Settings > Fonts` opens the system font chooser with the installed monospaced
 fonts and a live preview; `Apply` shows immediately, `OK` confirms, `Cancel`
 restores. Only the size follows the terminal font: the menu bar and the
@@ -327,7 +346,7 @@ drop-down menus keep the interface font and colours.
 ## Localization
 
 The popup dialogs — confirmations, the LRECL field, the charset picker, the
-font chooser, the three Help pages and the native file dialogs — are localized
+font chooser, the five Help pages and the native file dialogs — are localized
 through Java resource bundles. `mvsedit.properties` holds the English base text
 and `mvsedit_it.properties` the Italian translation; the language follows the
 JVM locale (`-Duser.language=it` for Italian), with English as the fallback.
@@ -386,6 +405,11 @@ Rules worth knowing:
 - `R[n]` repeats the row immediately after it; `RR[n]` repeats the block
   between the two `RR` marks after the last row. `R`/`RR` only repeat: they are
   not a source for `A`/`B`/`O` (as in ISPF, `CC`/`MM` do the copying/moving).
+- A lone `DD` waits for its second mark (like `CC`/`MM`): the first `Enter`
+  keeps it in the prefix area, so the block also works when the two marks are
+  screens apart (after `F7`/`F8`, `LOCATE`, `FIND`). Use `D` to delete a single
+  row; a block of millions of rows is removed in bulk, and when it is too large
+  for the undo history the status bar says `- too large for UNDO`.
 - `A` = after, `B` = before, `O` = overlay. `A[n]`/`B[n]` insert the whole
   block `n` times; `O[n]` overlays `n` receiving rows; `OO..OO` overlays the
   block between the marks. Overlay behaves like ISPF: only the **empty cells**
@@ -550,23 +574,87 @@ is remembered across sessions and the `Settings > Screen` submenu follows it:
 next to the four models it shows **one** custom entry (the current `CxR` size),
 which disappears as soon as a standard model is selected.
 
+`START [FB [n]] [charset]` opens a new empty tab in the current window (the
+same as `File > New Tab`, but with a chosen format). The syntax is
+`START ([FV]B? (n)?)? (charset)?`: without operands the new tab inherits the
+charset, the LRECL and the fixed-record format of the current tab. `V`/`VB`
+make a text tab with LRECL `n` (80 when omitted) and `F`/`FB` a fixed-record tab
+whose LRECL becomes a file attribute that cannot be changed later (80 when
+omitted); the `B` suffix has no effect (it comes from the mainframe file
+definition syntax). A charset alone keeps the format and the LRECL of the
+current tab. The explicit charset follows the rules of the format: for text it
+must be a `Charset File` charset (no EBCDIC, UTF-16 or stateful charsets), for
+fixed records it must be single-byte and one-to-one (a group-A EBCDIC base
+becomes its `-B` variant). The inherited charset is revalidated the same way, so
+`START F` inside a UTF-8 tab is refused with a red status message instead of
+opening a fixed tab with an unusable charset. Examples: `START`,
+`START V 80`, `START FB 1024 ibm1047`.
+
+`EDIT [path] [CHARSET name]` opens another file in this window, like the nested
+ISPF session (the tab bar is the session stack); `VIEW` does the same in
+read-only mode. Without a path, or with a directory, the `Open Special` panel
+starts there (the active tab's directory, the home when the tab is empty) and
+`View` is preselected for `VIEW`. A relative path starts from the active tab's
+directory, `~`/`~/...` expand to the home, and spaces need quotes:
+`EDIT 'my dir/my file.txt'`. The explicit charset is the tab's read/write
+charset and must be a text one (no EBCDIC, UTF-16 or stateful charsets);
+without it the active tab's charset is inherited when still valid for text,
+otherwise the active `Charset File`. A missing file is a red message and opens
+no tab; an empty clean tab is replaced, otherwise a new tab is added. A file
+already open for EDIT switches to its tab; `VIEW` prefers an existing `VIEW`
+tab of the same file (Open... still allows several read-only tabs).
+
+`COMPARE [path]` shows a read-only unified diff between the current tab and a
+file, using the tab's format and read charset: a text tab reads the file as
+text, a fixed-record tab reads records of the same LRECL (trailing `0x00`
+stripped). Without a path a file chooser opens. The window uses the terminal
+font, is selectable and closes with `Esc`; a missing or unreadable file, or one
+too large for a line-by-line diff, only produces a status message. `COMPARE`
+never changes the buffer or the file.
+
+`COPY [path] [AFTER|BEFORE label] [CHARSET name]` copies a file **into** the
+current tab, like the ISPF `COPY`: the destination is the labeled line or the
+`A`/`B` line commands, and an empty tab needs none. Without a path a file
+chooser opens. The file is read as text with the tab's read charset or the
+explicit `CHARSET`; in a fixed-record tab a single source line longer than the
+LRECL refuses the whole command (nothing is truncated). `COPY` is refused in
+VIEW and is a single undo step.
+
+`CREATE [path] [labela labelb] [CHARSET name]` writes the selected rows to a
+file and fails when the file already exists; `REPLACE` overwrites it (or
+creates it). The selection is the label range, the `C`/`CC` or `M`/`MM` marked
+rows, or the whole buffer when there is neither (like `CUT`); `M` moves the
+rows, which are removed only after a successful write. Without a path the Save
+dialog opens. The current file, a file open for EDIT in another tab and one
+open for EDIT in another window are refused (name another file, or use SAVE /
+SAVE AS). A text tab writes text lines with the tab's Charset File or the
+explicit `CHARSET`; a fixed-record tab writes LRECL-byte records and a row
+longer than LRECL refuses the whole command. The write is atomic, so a failure
+leaves the target untouched. In VIEW `C`/`CC`, a label range and the whole
+buffer are accepted (`M`/`MM` are refused).
+
 ## Primary commands
 
 Type on the `Command ===>` line and press `Enter`:
 
 `FIND`, `CHANGE`, `EXCLUDE`, `FLIP`, `SHOW`, `HIDE`, `LOCATE`, `UP`, `DOWN`,
-`LEFT`, `RIGHT`, `TOP`, `BOTTOM`, `RESET`, `DELETE`/`DEL`, `SORT`, `LABEL`,
-`CAPS`, `NUM`, `BOUNDS`, `LRECL`, `MODEL`, `COLS`, `RENUM`, `HEX`, `NULLS`,
+`LEFT`, `RIGHT`, `TOP`, `BOTTOM`, `RESET`, `DELETE`/`DEL`, `SORT`, `TRIM`,
+`LABEL`, `CAPS`, `NUM`, `BOUNDS`, `LRECL`, `MODEL`, `START`, `EDIT`, `VIEW`,
+`COMPARE`, `COPY`, `CREATE`, `REPLACE`, `COLS`, `RENUM`, `HEX`, `NULLS`,
 `TABS`, `PROFILE`, `UNDO`, `REDO`, `SAVE`, `END`, `CANCEL`, `CUT`, `PASTE`,
-`RETRIEVE`, `TREE`, `JTREE`, `HELP`, `HILITE`.
+`RETRIEVE`, `TREE`, `JTREE`, `STRUCT`, `STRUCTURE`, `HELP`, `HILITE`.
 
-`TREE`, `JTREE`, `LRECL` and `MODEL` are **clone extensions**, not ISPF primary
-commands; `HEX RW`/`HEX RO` and the `NULLS ON|OFF` meaning also differ from
-ISPF (see [Known limits and deliberate differences from
-ISPF](#known-limits-and-deliberate-differences-from-ispf)).
+The Help menu splits this reference in two pages: `Help > Primary commands`
+holds the ISPF commands and `Help > Primary extensions` the clone extensions
+and the deliberate differences.
 
-`COPY`, `MOVE`, `CREATE` and `REPLACE` are recognised but not applicable
-locally: use `C`/`M`/`R` with `A`/`B`.
+`TREE`, `JTREE`, `STRUCT`/`STRUCTURE`, `TRIM`, `LRECL`, `MODEL` and `START` are
+**clone extensions**, not ISPF primary commands; `HEX RW`/`HEX RO` and the
+`NULLS ON|OFF` meaning also differ from ISPF (see [Known limits and deliberate
+differences from ISPF](#known-limits-and-deliberate-differences-from-ispf)).
+
+`MOVE` is recognised but not applicable locally; `COPY`, `CREATE` and
+`REPLACE` are described above.
 
 ### FIND
 
@@ -758,7 +846,42 @@ field := [A|D] start_col [end_col]
   outside stay where they are. With the default bounds (1..LRECL) the whole
   rows swap, as on the mainframe.
 - Row flags (label, `==CHG>`, excluded) travel with the data.
-- The sort is stable and `UNDO` restores the order.
+- The sort is stable and `UNDO` restores the order. In a file opened in **EDIT
+  on disk** a range over the memory budget is sorted with an encrypted external
+  merge: the rows are read in blocks, written to temporary runs in the swap
+  directory and merged, and the piece table applies the resulting permutation
+  lazily (nothing is copied row by row). That path discards the undo history
+  and reports `Sorted - too large for UNDO`; `Esc` interrupts it (`Sort
+  interrupted`) and leaves the rows as they were. An in-memory tab over the
+  budget is still refused (`SORT: N rows too large for memory`) and changes
+  nothing.
+
+### TRIM
+
+```
+TRIM [labela labelb] [X | NX]
+```
+
+- Removes the trailing blanks (`0x20` only; tabs and other whitespace are not
+  blanks of the model) from the text of the selected rows. Without operands it
+  works on the whole file; a range is two labels (`.ZFIRST`/`.ZLAST` and
+  `.ZF`/`.ZL` included) or two 1-based line numbers, and the hyphenated forms
+  (`5-15`, `.A-.B`) are accepted. `X` limits it to the excluded rows, `NX` to
+  the others.
+- A row that is only blanks becomes empty; `NULLS ON` formal padding is not
+  part of the text and is never touched.
+- The whole command is one undo step. It first counts the rows that need a
+  change, so `TRIM` with nothing to do reports `No trailing blanks` and does
+  not open an undo step (a pending redo survives). Above 100,000 changed rows
+  or about 64 MiB of undo pre-images the history is dropped and the status
+  says `Trimmed N lines - too large for UNDO`.
+- The status bar shows the progress; `Esc` stops the command. An interruption
+  during the counting pass changes nothing (`Trim interrupted`), one during the
+  applying pass keeps the rows already trimmed
+  (`Trimmed N lines (interrupted)`).
+- Refused on fixed-record files (`TRIM is incompatible with fixed records`)
+  and in VIEW like the other editing commands. Row order and row flags are not
+  changed, so pending `I[n]`/`TS`/`TE` blocks stay valid.
 
 ### FLIP
 
@@ -790,7 +913,7 @@ error and nothing changes.
   and `SPECIAL` removes the `=COLS>`/`=BNDS>`/`=TABS>`/`=MASK>` rows. It removes
   the rows but not the tab or mask definitions (they stay in the session
   profile).
-- `CAPS ON|OFF` and `PROFILE` are display and profile helpers. `NUM ON|OFF`
+- `CAPS ON|OFF` uppercases typed characters (a profile option). `NUM ON|OFF`
   (and its synonyms) is accepted for compatibility but has no effect: the line
   numbers are always shown. `PROFILE` reports `CAPS`, `BOUNDS`, `TABS`,
   `NULLS`, `HEX` (`display/edit`, e.g. `HEX OFF/RO`, `HEX ON/RW`,
@@ -809,8 +932,8 @@ error and nothing changes.
   refused with `--lrecl`: a fixed record pads with `0x00`, not with formal
   spaces. `TABS ON|OFF|STD|ALL`
   sets the tabs mode (`STD`/`ALL` only change the `PROFILE` report).
-- `LABEL name` sets a label on the current row; `RENUM` renumbers the displayed
-  row numbers (display only).
+- `LABEL name` sets a label on the current row; `RENUM` is accepted but has no
+  effect (free text has no sequence area).
 - `CUT [buffer]` / `PASTE [buffer]` use the internal named buffers (see below).
 - `RETRIEVE [n]` puts the n-th previous command on the command line (not
   executed); `F12` does the same.
@@ -838,7 +961,10 @@ removes the clipboard after a successful paste, `ASIS` is accepted and
 ignored. `OO` checks that the row count matches, otherwise nothing changes;
 `O`/`OO` fill only the empty cells inside the `BOUNDS`. On fixed records
 (`--lrecl`) inserted rows are truncated to LRECL by character (reported as
-`K truncated`) while an overlay that would exceed the record is refused.
+`K truncated`) while an overlay that would exceed the record is refused. A
+fixed record is a byte string: the clipboard keeps every character, so the bytes
+0x0A/0x0D (U+000A/U+000D in the text) are data, not line breaks, and survive
+`CUT`/`PASTE` unchanged.
 
 The default name is `DEFAULT`; up to 50 more names are available, 8 MiB each.
 Buffers are files under `~/.mvsedit/clip`, shared between windows, so `CUT` in
@@ -847,8 +973,8 @@ deleted when no live window can read it any more (checked at start-up and at
 exit), and `PASTE ... DELETE` removes it explicitly. The bodies are encrypted
 on disk: each window keeps an ephemeral key pair in memory and only a clipboard
 that window is a recipient of can be decrypted, so the text never lies in clear
-on disk. Old plain-text clipboards from a previous version are removed at the
-first start. A window started after the clipboard was written is not one of its
+on disk. Clipboards of an older format (v1/v2/v3) are removed at the first
+start. A window started after the clipboard was written is not one of its
 recipients and `PASTE` refuses it; a window that can read it re-saves it with
 `CUT name APPEND` (or `REPLACE`) and then the new window can read it too.
 
@@ -859,6 +985,11 @@ COBOL program. The program must be recognised or set as COBOL (`HILITE COBOL`),
 otherwise the command answers in red. `TREE` starts from the first label of the
 `PROCEDURE DIVISION`; `TREE label` starts from that label.
 
+![The TREE window: the PERFORM tree of a COBOL program, with SECTION nodes, external >> calls and a loop marked with *](docs/screenshot_tree.png)
+
+*The `TREE` window: `SECTION` nodes, external `>>` calls and the `*` marker
+of a loop back to an ancestor.*
+
 - Every `PERFORM label` becomes a child of the branch that contains it, in
   source order; a label's code ends at the first `EXIT` (or at the next label,
   if earlier).
@@ -868,9 +999,14 @@ otherwise the command answers in red. `TREE` starts from the first label of the
   (`A*`) and traversal stops there, so a cycle does not run forever.
 - `SECTION`s have code that ends at the next `SECTION` (or end of file), not at
   the first `EXIT`; the section node is marked `(section)`.
-- The first six columns (sequence area) are ignored when looking for labels;
-  column 7 is the indicator: a blank means fixed format and the label is in
-  columns 8-11 (Area A), otherwise the label is where the text starts.
+- The first six columns (sequence area) and columns 73+ (identification area)
+  are ignored when looking for labels; column 7 is the indicator: a blank is a
+  standard code line, `D`/`d` a debugging line (still code), `*`/`/` a comment,
+  `-` a continuation of the previous line (skipped: it is not a statement of its
+  own) and any other character a compilation error (the line is ignored).
+- A program written in free format (no indicator) is read too: there the
+  statement starts at the first non-blank character and a line starting with
+  `*` is a comment. Otherwise the label is in columns 8-11 (Area A).
 - External calls appear as leaves with `>>`: `CALL 'PROG' USING ...` →
   `>> PROG (call)` (the literal content, without quotes; a variable shows the
   variable name), and `LINK PROGRAM(x)` inside `EXEC CICS ... END-EXEC` →
@@ -886,6 +1022,74 @@ nesting — instead of a fixed width. `GOTO` runs `L n` on the label of
 the clicked node; it is disabled on external `>> ...` nodes and on `(LABEL)`
 nodes not present in the file. `TREE` is allowed only below 200,000 rows (and,
 in VIEW, below about 256 MB estimated).
+
+### STRUCT / STRUCTURE (COBOL record layout)
+
+```
+STRUCTURE|STRUCT [group-01] [labela labelb]
+```
+
+`STRUCT [group-01] [labela labelb]` (or `STRUCTURE`) opens a read-only window
+with the record layout of a fixed-format COBOL copybook. It works in EDIT and
+in VIEW.
+
+![The STRUCT window: the record layout of a COBOL copybook with level, name, picture/clauses, type and byte positions](docs/screenshot_struct.png)
+
+*The `STRUCT` window: level, name, picture/clauses, type and the 1-based byte
+positions of a copybook record.*
+
+- Only a **level-01** name is accepted: the first occurrence in the search range
+  is used and verified. A level 05/77 name and an 88 condition are errors
+  (`STRUCT: 'X' is not a level-01 name (line N)`,
+  `STRUCT: 'X' is a condition name (88)`). Without a name the file, or the label
+  range, must contain exactly one level-01 record: with more than one the
+  command reports `STRUCT: name required (N level-01 records)`, with none
+  `STRUCT: no level-01 record found`.
+- The label range (two labels or line numbers, `.ZFIRST`/`.ZLAST` included)
+  only limits the search for the record; it never cuts the layout. The structure
+  runs from the selected level 01 to the next level 01, the next level 77, a
+  `SECTION`/`DIVISION` header or the end of the file.
+- The source is read in the COBOL fixed format: columns 1-6 are ignored,
+  column 7 is the indicator (blank = code, `D`/`d` = debugging line, still code,
+  `*`/`/` = comment, `-` = continuation, any other character = compilation
+  error, the line is ignored), columns 8-72 are the code and columns 73+ are
+  ignored. A `COPY` inside the selected
+  structure refuses the command (`STRUCT: COPY statement not expanded (line
+  N)`); a `COPY` before the level 01 or after the next record is not part of the
+  structure and does not matter.
+- The table is monospaced: `LVL`, `NAME`, `PICTURE / CLAUSES`, `TYPE`,
+  `START`, `END`, `LEN`. Positions are 1-based bytes, `LEN` is one occurrence
+  and `END` is the last byte of all the occurrences; `OCCURS` is shown in the
+  clauses column. The window uses the terminal font at the menu size, is
+  selectable and copyable.
+- `PIC` is shown in the parenthesized notation when possible and the repeat
+  counts never keep non-significant leading zeros:
+  `PIC 9999999999999V99` and `PIC 9(00013)V9(00002)` both become
+  `9(13)V9(2)`. An edited picture keeps its symbols and separators as written
+  (`9,999,999,999,999.99` and `9.999.999.999.999,99` do not change), but its
+  counts are normalized too (`9(03),999` → `9(3),999`).
+- The `TYPE` column uses the File Manager style codes: `AN` alphanumeric
+  (`PIC X`/`A`), `ZD` zoned decimal (`PIC 9`/`S9`, edited pictures), `BI`
+  binary (`COMP`/`COMP-4`/`COMP-5`/`BINARY-*`), `PD` packed decimal
+  (`COMP-3`/`PACKED-DECIMAL`), `FP` floating point (`COMP-1`/`COMP-2`), `DB`
+  DBCS (`PIC G`/`DISPLAY-1`), `NA` national (`PIC N`/`NATIONAL`), `GR` group,
+  `PT` pointer, `IX` index and `??` unsupported or unknown.
+- Lengths: `COMP`/`COMP-4`/`COMP-5` 2/4/8 bytes for 1-4/5-9/10-18 digits,
+  `COMP-3` (digits + 2) / 2, `COMP-1` 4, `COMP-2` 8 (the `COMPUTATIONAL-1/2/3`
+  aliases are equivalent), `BINARY-CHAR`/`BINARY-SHORT`/`BINARY-LONG`/
+  `BINARY-DOUBLE` 1/2/4/8, `NATIONAL`, `DISPLAY-1` and `PIC G` two bytes per
+  position, `SIGN LEADING SEPARATE`/`SIGN TRAILING SEPARATE` one extra byte
+  (the sign byte, in either position), while an embedded
+  `SIGN LEADING`/`SIGN TRAILING` (overpunch) takes none, `POINTER`/`INDEX` 4.
+  Display pictures count one byte per position (`S`, `V` and `P` take none,
+  `CR`/`DB` two), nested `OCCURS` multiply, `REDEFINES` restarts at the
+  redefined item and does not advance the cursor.
+- `BIT` and `OBJECT REFERENCE` are not supported: the row shows `??` and a zero
+  length instead of a guessed size.
+- `SYNC` is never applied: the table starts with
+  `* SYNC ignored: offsets are unaligned`. Level 66 and 88 entries are not
+  storage and are left out (an 88 name gets its own message). The row limit is
+  the same as `TREE` (200,000 rows, and about 256 MB estimated in VIEW).
 
 ## Hexadecimal display
 
@@ -996,8 +1200,9 @@ disk and is read on demand; the buffer is read-only.
   **`View` / `Edit` / `Cancel`** (with `View` selected by default) and warns
   that `FIND`, `CHANGE` and `SAVE` are slower; the three buttons are localized
   except `View` and `Edit`, which stay English in every language. `Cancel`
-  (like closing the window or `Esc`) opens nothing: from the command line no
-  window appears, in an open editor the current file stays as it is.
+  opens nothing: from the command line no window appears, in an open editor
+  the current file stays as it is. Closing the window or `Esc` counts as
+  `View`.
   `--edit-large` picks the on-disk edit without asking; `--view`
   still forces VIEW. When even the disk is short of space the file opens in
   VIEW with the usual note. On-disk editing is described below. The prompt is
@@ -1015,12 +1220,14 @@ disk and is read on demand; the buffer is read-only.
 - Allowed: reading and navigation (`FIND`/`RFIND`, `LOCATE`, `TOP`/`BOTTOM`,
   `UP`/`DOWN`/`LEFT`/`RIGHT`, mouse scroll, click/drag/double click,
   `Shift+arrows`, `Ctrl+C`), `EXCLUDE`/`FLIP`/`SHOW` and the `X`/`XX`/`S`/`SS`
-  prefixes, `HEX`, `COLS`, `BOUNDS`, `PROFILE`, `TABS`, `NUM`, `LABEL`, `NULLS`, `HX`/
-  `HXX`, `C`/`CC`, `CUT` (copy only), `RESET`, `RETRIEVE`, `HILITE`, `HELP`,
+  prefixes, `HEX`, `COLS`, `BOUNDS`, `PROFILE`, `TABS`, `LRECL`, `NUM`, `LABEL`, `NULLS`, `HX`/
+  `HXX`, `C`/`CC`, `CUT` (copy only), `CREATE`/`REPLACE` (C/CC, a label range
+  or all), `STRUCT`/`STRUCTURE`, `RESET`, `RETRIEVE`, `HILITE`, `HELP`,
   `END`, `CANCEL`.
 - Blocked (keyboard locked, Reset = `Esc`): `CHANGE`/`RCHANGE`, `DELETE`,
-  `SORT`, `UNDO`/`REDO`, `CAPS`, `SAVE`/`SAVE AS`, `PASTE`,
-  rectangular `CUT`, typing in the data, markers, `=BNDS>`/`=TABS>`/`=MASK>`
+  `SORT`, `TRIM`, `UNDO`/`REDO`, `CAPS`, `SAVE`/`SAVE AS`, `PASTE`, `COPY`,
+  `CREATE`/`REPLACE` with `M`/`MM`,
+  typing in the data, markers, `=BNDS>`/`=TABS>`/`=MASK>`
   rows and excluded-rows message; prefixes `M`/`MM`, `A`/`B`/`O`/`OO`, `I`/`In`, `D`, `R`/`RR`,
   `TE`/`TF`/`TS`, `UC`/`LC`, `<<`/`>>`/`((`/`)`. The attempt shows a red
   `Command not available in VIEW (read-only): <command>` and locks the
@@ -1147,7 +1354,7 @@ java -jar mvsedit-clone-1.0.0-B2-SNAPSHOT.jar --charset IBM037 --lrecl 250 data.
   with the read charset and padded with `0x00`, with no line terminator. So
   `SAVE`/`SAVE AS` always write binary fixed records. An empty file has 0
   records; the first `I`/`Enter` creates one empty logical line, saved as one
-  record of `LRECL` zero bytes. Typing, `CHANGE`/`F6`, paste or any operation
+  record of `LRECL` bytes, all `0x00`. Typing, `CHANGE`/`F6`, paste or any operation
   that would grow a row past `LRECL` is refused (nothing is truncated
   silently); a character that the read charset cannot encode makes the save
   fail with an explicit message.
@@ -1275,8 +1482,8 @@ setting).
 
 - The hexadecimal rows start **read-only** (`HEX RO`) and are unlocked with
   `HEX RW`; ISPF keeps them editable.
-- `TREE`/`JTREE`, `LRECL` and `MODEL` are clone extensions, not ISPF primary
-  commands.
+- `TREE`/`JTREE`, `STRUCT`/`STRUCTURE`, `TRIM`, `LRECL`, `MODEL` and `START`
+  are clone extensions, not ISPF primary commands.
 - `NULLS ON|OFF` shows the formal padding up to LRECL as gray bullets (display
   only) and is refused on fixed records; ISPF `NULLS` concerns nulls in the
   data.
@@ -1287,13 +1494,12 @@ setting).
 - A row is materialised up to 4 MB in VIEW (and for fixed records): beyond that
   only the head is shown, with a note. EDIT has no such cap.
 - `F4` is not bound.
-- An EBCDIC byte that decodes to U+000A is copied into an internal clip buffer
-  as a space (a clip file holds one row per record).
 
 ## Documentation
 
 - `README_it.md` — the same manual in Italian.
 - `help.txt` (in the application resources) — a condensed summary of this manual.
 - `F1` / `HELP` in the editor — a condensed quick reference; the `Help` menu
-  also opens the line-command and primary-command references.
+  also opens the line-command, primary-command and primary-extension
+  references, and `About` shows the running version and the credits.
 - Project root `README.md` — how to build and install.

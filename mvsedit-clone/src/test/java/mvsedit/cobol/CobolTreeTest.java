@@ -479,6 +479,101 @@ public class CobolTreeTest {
     assertTrue(root.children.isEmpty(), "a CALL in a comment or in a literal is not a call");
   }
 
+  // ---- column 7 indicator: debug, comment, continuation, invalid ----
+
+  /** A fixed line whose code starts at column 8 and whose tail is at column 73. */
+  private static String at73(String code, String tail) {
+    StringBuilder sb = new StringBuilder("       ").append(code);
+    while (sb.length() < 72) sb.append(' ');
+    return sb.append(tail).toString();
+  }
+
+  @Test public void debugIndicatorLinesAreCode() {
+    for (char d : new char[] { 'D', 'd' }) {
+      List<String> src = lines(
+          "       IDENTIFICATION DIVISION.",
+          "       PROCEDURE DIVISION.",
+          "      " + d + "MAIN.",
+          "      " + d + "    PERFORM SUB.",
+          "      " + d + "    EXIT.",
+          "       SUB.",
+          "           EXIT.");
+      CobolTree.Program p = CobolTree.parse(src);
+      assertEquals("MAIN", p.firstLabel, "D is a debugging line, still code");
+      assertEquals("SUB", p.paras.get("MAIN").performs.get(0));
+    }
+  }
+
+  @Test public void aSlashInColumnSevenIsACommentToo() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       A.",
+        "      / PERFORM B",
+        "           EXIT.");
+    CobolTree.Program p = CobolTree.parse(src);
+    assertTrue(p.paras.get("A").performs.isEmpty());
+  }
+
+  @Test public void aWrongIndicatorIgnoresTheLine() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       A.",
+        "           PERFORM B",
+        "      X    PERFORM C",
+        "           EXIT.",
+        "       B.",
+        "           EXIT.",
+        "       C.",
+        "           EXIT.");
+    CobolTree.Program p = CobolTree.parse(src);
+    assertEquals(Arrays.asList("B"), p.paras.get("A").performs);
+  }
+
+  @Test public void aContinuationLineIsNotAStatement() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       A.",
+        "           PERFORM B",
+        "      -    PERFORM C",
+        "      -GHOST.",
+        "           EXIT.",
+        "       B.",
+        "           EXIT.");
+    CobolTree.Program p = CobolTree.parse(src);
+    assertEquals(Arrays.asList("B"), p.paras.get("A").performs,
+        "a continuation is not a new statement");
+    assertFalse(p.has("GHOST"), "a continuation does not define a label");
+  }
+
+  @Test public void theIdentificationAreaIsIgnored() {
+    List<String> src = lines(
+        "       IDENTIFICATION DIVISION.",
+        "       PROCEDURE DIVISION.",
+        "       A.",
+        at73("           DISPLAY 'X'", "           PERFORM B"),
+        "           EXIT.",
+        "       B.",
+        "           EXIT.");
+    CobolTree.Program p = CobolTree.parse(src);
+    assertTrue(p.paras.get("A").performs.isEmpty(), "columns 73+ are not code");
+  }
+
+  @Test public void aDivisionInTheIdentificationAreaIsIgnored() {
+    List<String> src = lines(
+        at73("IDENTIFICATION DIVISION.", "       PROCEDURE DIVISION."));
+    CobolTree.Program p = CobolTree.parse(src);
+    assertFalse(p.hasDivision);
+  }
+
+  @Test public void aProgramIdInTheIdentificationAreaIsIgnored() {
+    List<String> src = lines(
+        at73("IDENTIFICATION DIVISION.", "       PROGRAM-ID. GHOST."));
+    assertEquals("", CobolTree.programId(src));
+  }
+
   @Test public void aCallOfAProgramThatIsAlsoALabelStaysALeaf() {
     List<String> src = lines(
         "       IDENTIFICATION DIVISION.",

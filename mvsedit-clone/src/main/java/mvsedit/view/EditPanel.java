@@ -79,6 +79,13 @@ public class EditPanel extends JComponent {
   private SelectionMode selectionMode = SelectionMode.BLOCK; // Settings > Selection
   private String message = "";
   private boolean messageError = false;
+  /**
+   * Testi delle righe dipinte in questa passata, letti una volta sola: un EDIT
+   * su disco decifra dal journal a ogni {@code buf.text(row)}, e le due righe
+   * hex e la riga dati dello stesso record chiedevano lo stesso testo. Vive
+   * solo durante {@link #paintComponent}.
+   */
+  private Map<Integer, String> paintTexts = null;
 
   private static final int MARKER_EXTRA = 2;  // Top/Bottom of Data rows (message lives in status bar)
   /** Height of the white rule that closes a hexadecimal block (a graphic line:
@@ -576,6 +583,15 @@ public class EditPanel extends JComponent {
 
   @Override protected void paintComponent(Graphics g) {
     super.paintComponent(g);
+    paintTexts = new HashMap<>();
+    try {
+      paintBody(g);
+    } finally {
+      paintTexts = null;
+    }
+  }
+
+  private void paintBody(Graphics g) {
     if (g instanceof Graphics2D) {
       ((Graphics2D) g).setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, antialias.hint());
     }
@@ -806,7 +822,7 @@ public class EditPanel extends JComponent {
             ScreenGrid.DATA_X0 * cw, y);
       }
     } else {
-      String t = buf.text(idx);
+      String t = rowText(idx);
       int formalFrom = isNullsOn() ? t.length() : Integer.MAX_VALUE;
       if (buf.isFixedEdit()) {
         // EDIT fixed: il padding oltre il testo e' sempre 0x00, anche quando il
@@ -894,9 +910,14 @@ public class EditPanel extends JComponent {
     int last = -1;
     for (VisibleLines.Item it : win.items) if (it.isData()) { need.add(it.row); last = Math.max(last, it.row); }
     if (need.isEmpty()) return out;
+    // Il paint legge ogni riga visibile una volta sola: l'highlighter usa la
+    // stessa cache del disegno per le righe volute, le altre (fuori finestra,
+    // per portare lo stato) le legge dal buffer senza trattenerle.
+    java.util.function.IntFunction<String> text = paintTexts == null ? null
+        : row -> need.contains(row) ? rowText(row) : buf.text(row);
     // the cache keeps the highlighter state of every row, so a window in the
     // middle of a big file does not re-lex the lines above it
-    return highlightCache.tokens(buf, language, need, last);
+    return highlightCache.tokens(buf, language, need, last, text);
   }
 
   /** COBOL per spec+sample; other languages keep their existing mapping. */
@@ -970,6 +991,21 @@ public class EditPanel extends JComponent {
   }
 
   /**
+   * Testo della riga per il disegno: dentro {@link #paintComponent} ogni riga
+   * viene letta una volta sola (vale anche per le due righe hex dello stesso
+   * record), fuori dalla passata si legge direttamente dal buffer.
+   */
+  private String rowText(int idx) {
+    if (paintTexts == null) return buf.text(idx);
+    String t = paintTexts.get(idx);
+    if (t == null) {
+      t = buf.text(idx);
+      paintTexts.put(idx, t);
+    }
+    return t;
+  }
+
+  /**
    * Text of a data row as painted: the control characters (C0, DEL, C1, soft
    * hyphen) show {@link CtrlGlyphs#GLYPH} instead of their missing glyph. The
    * file is untouched and the length never changes, so the columns do not move:
@@ -989,6 +1025,11 @@ public class EditPanel extends JComponent {
    */
   public String displayText(int idx, int left, int width) {
     return CtrlGlyphs.display(buf.text(idx), left, left + Math.max(1, width));
+  }
+
+  /** Come {@link #displayText(int, int, int)} ma sul testo gia' letto. */
+  private static String displayText(String full, int left, int width) {
+    return CtrlGlyphs.display(full, left, left + Math.max(1, width));
   }
 
   /**
@@ -1040,9 +1081,9 @@ public class EditPanel extends JComponent {
     // prefix field
     String prefShow = prefixShow(idx);
     // data: control characters are painted as U+25A1 (the model keeps them)
-    String full = buf.text(idx);
+    String full = rowText(idx);
     int w = visibleCols();
-    String shown = displayText(idx, left, w);
+    String shown = displayText(full, left, w);
     if (selection != null) {
       int[] sp = selection.span(idx, full);
       if (sp != null) {
@@ -1208,7 +1249,7 @@ public class EditPanel extends JComponent {
         if (it.isHexPart() && it.row == gridRow && it.part == hexPart) { rel = k; break; }
       }
       if (rel < 0 || !isHexEditable(gridRow)) { clearMarkers(); return; } // HEX RO/OFF or scrolled out
-      String ht = buf.text(gridRow);
+      String ht = rowText(gridRow);
       int hexCell = TextColumns.cellOfColumn(ht, gridCol)
           - TextColumns.cellOfColumn(ht, buf.getLeftCol());
       if (hexCell < 0 || hexCell >= visibleCols()) return;
@@ -1253,7 +1294,7 @@ public class EditPanel extends JComponent {
         x = ScreenGrid.prefixCursorCol(prefixCol) * cw; base = yBase;
         glyph = String.valueOf(prefixCharAt(gridRow, prefixCol));
       } else {
-        String full = buf.text(gridRow);
+        String full = rowText(gridRow);
         int dataCell = TextColumns.cellOfColumn(full, gridCol)
             - TextColumns.cellOfColumn(full, buf.getLeftCol());
         if (dataCell < 0 || dataCell >= visibleCols()) return;

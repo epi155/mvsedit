@@ -1,7 +1,10 @@
 package mvsedit.control;
 
+import mvsedit.model.Buffer;
+import mvsedit.model.Line;
 import org.junit.jupiter.api.Test;
 
+import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -87,5 +90,34 @@ public class NewWindowTest {
     assertFalse(EditController.openInCurrentWindow(false, 0, true));
     assertTrue(EditController.openInCurrentWindow(false, 0, false));
     assertFalse(EditController.openInCurrentWindow(true, 0, false));
+  }
+
+  // ---- regola del tab sostituibile (EDIT/VIEW) ---------------------------
+
+  @Test public void anEmptyCleanTabCanBeReplaced() {
+    assertTrue(EditController.replaceableTab(new Buffer(), null));
+    // una singola riga vuota non e' contenuto digitato
+    Buffer oneEmpty = new Buffer();
+    oneEmpty.getLines().add(new Line(""));
+    assertTrue(EditController.replaceableTab(oneEmpty, null));
+  }
+
+  @Test public void aTabWithTextOrAFileIsNotReplaced() {
+    Buffer text = new Buffer();
+    text.getLines().add(new Line("hello"));
+    assertFalse(EditController.replaceableTab(text, null));
+
+    // una riga di spazi e' contenuto digitato, non una riga vuota
+    Buffer spaces = new Buffer();
+    spaces.getLines().add(new Line("   "));
+    assertFalse(EditController.replaceableTab(spaces, null));
+
+    // un tab con un file resta com'e', anche se il buffer e' vuoto
+    assertFalse(EditController.replaceableTab(new Buffer(), Path.of("/tmp/f.txt")));
+
+    // una modifica non salvata non si butta via
+    Buffer dirty = new Buffer();
+    dirty.touch();
+    assertFalse(EditController.replaceableTab(dirty, null));
   }
 }

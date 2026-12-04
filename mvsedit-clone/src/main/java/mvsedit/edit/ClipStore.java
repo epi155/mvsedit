@@ -20,21 +20,25 @@ import java.util.*;
  * le finestre dell'applicazione (JVM separate). Directory di default:
  * {@code ~/.mvsedit/clip}.
  *
- * <p>Formato v3: la prima riga porta i metadati di sessione
- * ({@code ISRCLIP 3 <righe> <creatore> <host> <destinatari>}), poi una riga
+ * <p>Formato v4: la prima riga porta i metadati di sessione
+ * ({@code ISRCLIP 4 <righe> <creatore> <host> <destinatari>}), poi una riga
  * {@code R} per destinatario con la chiave pubblica effimera e la chiave di
  * contenuto avvolta (ECDH-ES), poi {@code IV} e il corpo cifrato
  * (AES-128-GCM) in righe {@code D} Base64. L'AAD del corpo e' l'header: se i
  * metadati vengono alterati la decifratura fallisce. Nessun testo in chiaro
  * finisce su disco.
  *
+ * <p>Nel corpo ogni riga logica sta su una sola riga fisica: {@code \\},
+ * {@code \n} e {@code \r} sono scritti come due caratteri. Serve per i record
+ * fissi (file di byte): un byte 0x0A/0x0D diventa U+000A/U+000D nel testo
+ * logico e deve tornare identico, non uno spazio.
+ *
  * <p>Il contesto (chiavi dell'istanza e chiavi pubbliche dei destinatari) e'
  * iniettabile, quindi la classe e' headless-testabile. Con contesto {@code
- * null} resta il formato v2 in chiaro: e' il modo usato dai test e per leggere
- * i file di una versione precedente, mai il percorso dell'applicazione (che
- * usa sempre {@link #defaultStore()} con una sessione o un contesto di
- * ripiego). I nomi sono {@code [A-Z0-9_]{1,32}} e non possono essere nomi
- * riservati di Windows.
+ * null} resta un formato v4 in chiaro: e' il modo usato dai test, mai il
+ * percorso dell'applicazione (che usa sempre {@link #defaultStore()} con una
+ * sessione o un contesto di ripiego). I nomi sono {@code [A-Z0-9_]{1,32}} e non
+ * possono essere nomi riservati di Windows.
  */
 public final class ClipStore {
   public static final String DEFAULT_NAME = "DEFAULT";
@@ -45,7 +49,7 @@ public final class ClipStore {
   /** Dimensione massima del corpo di una clipboard. */
   public static final long MAX_BYTES = 8L * 1024 * 1024;
   private static final String MAGIC = "ISRCLIP";
-  private static final int VERSION = 3;
+  private static final int VERSION = 4;
   private static final int GCM_IV_BYTES = 12;
   private static final int CHUNK_CHARS = 4096;
   /** Base64 + tag + metadati: il file cifrato e' piu' grande del corpo. */
@@ -81,7 +85,7 @@ public final class ClipStore {
     public String creator = "";
     public String host = "";
     public List<String> recipients = new ArrayList<>();
-    /** Formato v1/v2 (senza cifratura) o file estraneo. */
+    /** Formato precedente o file estraneo. */
     public boolean legacy;
   }
 
@@ -169,13 +173,12 @@ public final class ClipStore {
         && !WINDOWS_RESERVED.contains(n);
   }
 
-  /** Byte necessari al corpo (una riga per linea, UTF-8). */
+  /** Byte necessari al corpo (una riga fisica per riga, UTF-8, riga escapata). */
   public static long bodyBytes(List<String> lines) {
     if (lines == null) return 0;
     long n = 0;
     for (String s : lines) {
-      String t = s == null ? "" : s;
-      n += t.getBytes(StandardCharsets.UTF_8).length + 1;
+      n += encodeRow(s).getBytes(StandardCharsets.UTF_8).length + 1;
     }
     return n;
   }
@@ -298,16 +301,27 @@ public final class ClipStore {
     if (raw.isEmpty()) return new ArrayList<>();
     Header h = parseHeader(raw);
     if (h == null) return new ArrayList<>();
-    if (h.version == VERSION && !h.legacy) return decrypt(raw, h);
-    // v1/v2 o file estraneo: nessun header riconoscibile, righe cosi' come sono
+    if (h.version == VERSION && !h.legacy) {
+      // v4 in chiaro (scritta senza contesto, solo test): nessun destinatario
+      if (ctx == null && h.recipients.isEmpty()) return plainRows(raw, h);
+      return decrypt(raw, h);
+    }
+    // v1/v2/v3 o file estraneo: nessun header riconoscibile, righe cosi' come sono
     List<String> out = new ArrayList<>(raw);
     if (!out.isEmpty() && out.get(0).startsWith(MAGIC + " ")) out.remove(0);
     return out;
   }
 
+  /** Righe di una v4 in chiaro (scritta senza contesto, solo test). */
+  private static List<String> plainRows(List<String> raw, Header h) {
+    List<String> out = new ArrayList<>(Math.max(0, h.lines));
+    for (int i = 1; i < raw.size() && out.size() < h.lines; i++) out.add(decodeRow(raw.get(i)));
+    return out;
+  }
+
   // ---- scrittura ----
 
-  /** Scrive la clipboard: cifrata con un contesto, v2 in chiaro senza (test/legacy). */
+  /** Scrive la clipboard: cifrata con un contesto, v4 in chiaro senza (test). */
   private void write(String name, List<String> rows, String creator) throws IOException {
     byte[] file = ctx == null ? plainFile(rows, creator) : encryptedFile(rows, creator);
     writeFile(name, file);
@@ -315,11 +329,11 @@ public final class ClipStore {
 
   private byte[] plainFile(List<String> rows, String creator) {
     StringBuilder sb = new StringBuilder();
-    sb.append(MAGIC).append(' ').append(2).append(' ').append(rows.size())
+    sb.append(MAGIC).append(' ').append(VERSION).append(' ').append(rows.size())
         .append(' ').append(token(creator))
         .append(' ').append(token(ctx == null ? "" : ctx.host()))
-        .append(" -\n");
-    for (String s : rows) sb.append(clean(s)).append('\n');
+        .append(" 0\n");
+    for (String s : rows) sb.append(encodeRow(s)).append('\n');
     return sb.toString().getBytes(StandardCharsets.UTF_8);
   }
 
@@ -364,7 +378,7 @@ public final class ClipStore {
   private static byte[] encodeRows(List<String> rows) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     for (String s : rows) {
-      byte[] b = clean(s).getBytes(StandardCharsets.UTF_8);
+      byte[] b = encodeRow(s).getBytes(StandardCharsets.UTF_8);
       out.write(b, 0, b.length);
       out.write('\n');
     }
@@ -434,16 +448,55 @@ public final class ClipStore {
     int start = 0;
     for (int i = 0; i < s.length(); i++) {
       if (s.charAt(i) == '\n') {
-        out.add(s.substring(start, i));
+        out.add(decodeRow(s.substring(start, i)));
         start = i + 1;
       }
     }
-    if (start < s.length()) out.add(s.substring(start));
+    if (start < s.length()) out.add(decodeRow(s.substring(start)));
     return out;
   }
 
-  private static String clean(String s) {
-    return s == null ? "" : s.replace('\n', ' ').replace('\r', ' ');
+  /**
+   * Riga logica su una sola riga fisica: {@code \} &rarr; {@code \\},
+   * {@code \n} &rarr; {@code \n}, {@code \r} &rarr; {@code \r}. Cosi' un record
+   * fisso che contiene i byte 0x0A/0x0D (U+000A/U+000D nel testo) attraversa la
+   * clipboard senza diventare uno spazio ne' spezzare la riga.
+   */
+  static String encodeRow(String s) {
+    if (s == null || s.isEmpty()) return "";
+    int extra = 0;
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      if (c == '\\' || c == '\n' || c == '\r') extra++;
+    }
+    if (extra == 0) return s;
+    StringBuilder sb = new StringBuilder(s.length() + extra);
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      switch (c) {
+        case '\\': sb.append("\\\\"); break;
+        case '\n': sb.append("\\n"); break;
+        case '\r': sb.append("\\r"); break;
+        default: sb.append(c);
+      }
+    }
+    return sb.toString();
+  }
+
+  /** Inversa di {@link #encodeRow}; una sequenza sconosciuta resta com'e'. */
+  static String decodeRow(String s) {
+    if (s == null || s.isEmpty() || s.indexOf('\\') < 0) return s == null ? "" : s;
+    StringBuilder sb = new StringBuilder(s.length());
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      if (c != '\\' || i + 1 >= s.length()) { sb.append(c); continue; }
+      char n = s.charAt(++i);
+      if (n == 'n') sb.append('\n');
+      else if (n == 'r') sb.append('\r');
+      else if (n == '\\') sb.append('\\');
+      else sb.append('\\').append(n);
+    }
+    return sb.toString();
   }
 
   private static String b64(byte[] b) { return Base64.getEncoder().encodeToString(b); }
@@ -455,7 +508,7 @@ public final class ClipStore {
     return t.isEmpty() ? "-" : t;
   }
 
-  /** Header v3, oppure v1/v2/estraneo (legacy=true). null se il file e' vuoto. */
+  /** Header v4, oppure v1/v2/v3/estraneo (legacy=true). null se il file e' vuoto. */
   static Header parseHeader(List<String> raw) {
     if (raw == null || raw.isEmpty()) return null;
     String[] tok = raw.get(0).split(" ", 6);
@@ -479,7 +532,7 @@ public final class ClipStore {
         h.recipients.removeIf(String::isEmpty);
         return h;
       }
-      // v1/v2: formato senza cifratura
+      // v1/v2/v3: formato precedente (senza cifratura o con il corpo non binario)
       Header h = new Header();
       h.legacy = true;
       h.lines = -1;

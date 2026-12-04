@@ -292,4 +292,21 @@ public class ClipServiceTest {
     assertEquals("\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00", b.text(1));
     assertTrue(r.message.contains("(2 truncated)"), r.message);
   }
+
+  @Test public void fixedCutAndPasteKeepControlBytes() throws Exception {
+    // A fixed record is bytes: 0x0A/0x0D/NUL are data and must not become spaces
+    List<String> rows = List.of("AB\nCD", "EF\rGH", "IJ\\KL", "N\u0000UL");
+    Buffer src = buf(rows.toArray(new String[0]));
+    src.setFixedLrecl(8);
+    ClipService.Result cut = ClipService.cut(src, cut("B"), marks(0, "CC", 3, "CC"), store());
+    assertTrue(cut.ok, cut.message);
+    assertEquals(rows, store().load("B"));
+
+    Buffer dst = new Buffer();
+    dst.setFixedLrecl(8);
+    ClipService.Result paste = ClipService.paste(dst, paste("B"), marks(), store());
+    assertTrue(paste.ok, paste.message);
+    assertEquals(rows.size(), dst.size());
+    for (int i = 0; i < rows.size(); i++) assertEquals(rows.get(i), dst.text(i));
+  }
 }

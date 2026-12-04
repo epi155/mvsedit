@@ -1,10 +1,11 @@
 package mvsedit.io.disk;
 
-import mvsedit.io.AtomicFile;
+import mvsedit.io.FileAttributes;
 import mvsedit.io.FixedRecordAdapter;
 import mvsedit.io.SaveListener;
 import mvsedit.io.view.ViewSession;
 import mvsedit.model.Line;
+import mvsedit.sort.Order;
 
 import java.io.*;
 import java.nio.charset.Charset;
@@ -35,8 +36,8 @@ import java.util.*;
  * mappe keyed by id, quindi insert/delete non riscrivono milioni di bit.
  *
  * <p>Salvataggio: streaming riga per riga su un file temporaneo nella stessa
- * cartella e rename atomico (vedi {@link AtomicFile}); il file non viene mai
- * tenuto tutto in memoria.
+ * cartella e rename atomico (vedi {@link mvsedit.io.AtomicFile}); il file non
+ * viene mai tenuto tutto in memoria.
  *
  * <p>Single-thread (l'EDIT vive sull'EDT). L'indice si costruisce in background
  * come per la VIEW: finche' non e' pronto {@link #isReady()} e' false e il
@@ -48,6 +49,7 @@ public final class DiskEditSession implements AutoCloseable {
 
   private final Path path;
   private final Charset preferred;
+  private final Path swapDir;
   private long textBudget;
   private ViewSession reader;
   private final RowJournal journal;
@@ -80,6 +82,13 @@ public final class DiskEditSession implements AutoCloseable {
   private final Map<Long, String> labels = new HashMap<>();
   private final Map<Long, String> changeFlags = new HashMap<>();
 
+  /** Sposta il temporaneo sul target (seam per i test). */
+  interface Mover {
+    void move(Path tmp, Path target) throws IOException;
+  }
+
+  private Mover mover = DiskEditSession::moveDefault;
+
   /** Inizio (riga logica) di ogni blocco; null = da ricalcolare. */
   private int[] starts;
 
@@ -88,13 +97,22 @@ public final class DiskEditSession implements AutoCloseable {
   private int[] pendingMultiCache;
   private boolean pendingDirty = true;
 
+  /**
+   * True quando una lettura del journal e' fallita (file di swap corrotto o
+   * troncato): il testo di quella riga e' perso e il salvataggio va rifiutato,
+   * perche' scrivere il file con una riga vuota al posto del testo vero lo
+   * danneggerebbe. Lo stato e' appiccicoso: il contenuto non torna.
+   */
+  private boolean textLost;
+
   private DiskEditSession(Path path, Charset preferred, ViewSession reader, RowJournal journal,
-                          long textBudget) {
+                          long textBudget, Path swapDir) {
     this.path = path;
     this.preferred = preferred;
     this.reader = reader;
     this.journal = journal;
     this.textBudget = Math.max(0, textBudget);
+    this.swapDir = swapDir;
   }
 
   /**
@@ -136,11 +154,13 @@ public final class DiskEditSession implements AutoCloseable {
           : ViewSession.start(file, preferred);
     }
     cleanStaleJournals(swapDir);
+    mvsedit.sort.SortFiles.cleanStale(swapDir);
     Path legacy = SwapLocation.homeDir();
     try {
       if (swapDir != null && !legacy.toAbsolutePath().normalize()
           .equals(swapDir.toAbsolutePath().normalize())) {
         cleanStaleJournals(legacy);
+        mvsedit.sort.SortFiles.cleanStale(legacy);
       }
     } catch (RuntimeException ignored) { /* best effort */ }
     RowJournal journal;
@@ -152,7 +172,7 @@ public final class DiskEditSession implements AutoCloseable {
     }
     long heap = Runtime.getRuntime().maxMemory();
     long budget = Math.min(64L * 1024 * 1024, Math.max(4L * 1024 * 1024, heap / 16));
-    return new DiskEditSession(file, preferred, reader, journal, budget);
+    return new DiskEditSession(file, preferred, reader, journal, budget, swapDir);
   }
 
   /**
@@ -185,6 +205,8 @@ public final class DiskEditSession implements AutoCloseable {
 
   public Path path() { return path; }
   public Charset charset() { return reader == null ? preferred : reader.charset(); }
+  /** Cartella dei file temporanei (journal e merge esterno). */
+  public Path swapDir() { return swapDir; }
   /** True per una sessione a record fissi ({@code --lrecl}). */
   public boolean isFixed() { return reader != null && reader.isFixed(); }
   public boolean isReady() { return reader != null && reader.isReady(); }
@@ -227,6 +249,7 @@ public final class DiskEditSession implements AutoCloseable {
     if (at == null) return "";
     Block b = blocks.get(at[0]);
     if (b instanceof SrcBlock) return srcText(((SrcBlock) b).srcRow + at[1]);
+    if (b instanceof SortBlock) return ((SortBlock) b).sortText(at[1]);
     return cellText(((TxtBlock) b).cells.get(at[1]));
   }
 
@@ -239,6 +262,12 @@ public final class DiskEditSession implements AutoCloseable {
       int srcRow = ((SrcBlock) b).srcRow + at[1];
       return new DiskLine(this, enc(srcRow), null, srcRow);
     }
+    if (b instanceof SortBlock) {
+      SortBlock sb = (SortBlock) b;
+      int out = sb.offset + at[1];
+      long id = sb.source.baseId(sb.source.order.get(out));
+      return new SortLine(this, sb.source, out, id);
+    }
     Cell c = ((TxtBlock) b).cells.get(at[1]);
     return new DiskLine(this, c.id, c, -1);
   }
@@ -249,6 +278,10 @@ public final class DiskEditSession implements AutoCloseable {
     if (at == null) return Long.MIN_VALUE;
     Block b = blocks.get(at[0]);
     if (b instanceof SrcBlock) return enc(((SrcBlock) b).srcRow + at[1]);
+    if (b instanceof SortBlock) {
+      SortBlock sb = (SortBlock) b;
+      return sb.source.baseId(sb.source.order.get(sb.offset + at[1]));
+    }
     return ((TxtBlock) b).cells.get(at[1]).id;
   }
 
@@ -264,6 +297,16 @@ public final class DiskEditSession implements AutoCloseable {
           int r = srcOf(id);
           if (r >= s.srcRow && r < s.srcRow + s.count) return from + (r - s.srcRow);
         }
+      } else if (b instanceof SortBlock) {
+        SortBlock sb = (SortBlock) b;
+        if (sb.source.mightContain(id)) {
+          int local = sb.source.localOfId(id);
+          if (local >= 0 && !sb.source.isTaken(local)) {
+            int out = sb.source.outputOf(local);
+            if (out >= sb.offset && out < sb.offset + sb.count)
+              return from + (out - sb.offset);
+          }
+        }
       } else {
         List<Cell> cells = ((TxtBlock) b).cells;
         for (int i = 0; i < cells.size(); i++) {
@@ -277,6 +320,10 @@ public final class DiskEditSession implements AutoCloseable {
 
   /** Riga di una {@link Line} di questa sessione, oppure -1. */
   public int rowOf(Line l) {
+    if (l instanceof SortLine && ((SortLine) l).session() == this) {
+      SortLine sl = (SortLine) l;
+      return rowOfSortLine(sl.source(), sl.out());
+    }
     if (!(l instanceof DiskLine) || ((DiskLine) l).session() != this) return -1;
     return rowOfId(((DiskLine) l).id());
   }
@@ -299,6 +346,13 @@ public final class DiskEditSession implements AutoCloseable {
     int[] at = locate(row);
     if (at == null) return null;
     Block b = blocks.get(at[0]);
+    if (b instanceof SortBlock) {
+      SortBlock sb = (SortBlock) b;
+      int out = sb.offset + at[1];
+      if (sb.source.order.get(out) != out) return null; // tratto spostato: niente byte grezzi
+      int srcRow = sb.source.baseSrcRow(out);
+      return srcRow < 0 ? null : reader.rowBytes(srcRow);
+    }
     if (!(b instanceof SrcBlock)) return null;
     return reader.rowBytes(((SrcBlock) b).srcRow + at[1]);
   }
@@ -306,9 +360,17 @@ public final class DiskEditSession implements AutoCloseable {
   private String cellText(Cell c) {
     if (c.text != null) { lru.get(c); return c.text; }
     String s = journal.read(c.journalOff, c.journalLen);
-    if (s == null) throw new IllegalStateException("edit journal read failed");
+    if (s == null) {
+      // lettura corrotta: il testo non c'e' piu'. Meglio una riga vuota in
+      // memoria e un salvataggio rifiutato che scrivere un file mutilato.
+      textLost = true;
+      return "";
+    }
     return s;
   }
+
+  /** True quando una riga spillata non e' piu' leggibile dal journal. */
+  boolean textLost() { return textLost; }
 
   /** Cambia il testo di una riga; {@code changed} marca la riga come modificata. */
   public void setText(int row, String text, boolean changed) {
@@ -317,6 +379,10 @@ public final class DiskEditSession implements AutoCloseable {
     Block b = blocks.get(bi);
     if (b instanceof TxtBlock) {
       setCellText(((TxtBlock) b).cells.get(0), text == null ? "" : text, changed);
+      return;
+    }
+    if (b instanceof SortBlock) {
+      materializeSortRow(bi, (SortBlock) b, text, changed);
       return;
     }
     // riga del file: diventa una cella con lo STESSO id (i flag la seguono)
@@ -331,6 +397,35 @@ public final class DiskEditSession implements AutoCloseable {
     starts = null;
     mergeAt(bi - 1);
     mergeAt(bi);
+  }
+
+  /**
+   * Converte una riga di un {@link SortBlock} in una cella vera con lo stesso
+   * id della riga sorgente: i flag (esclusione, etichetta, ...) vivono gia' in
+   * mappe keyed by id, quindi seguono il testo senza copie. La riga sorgente
+   * viene marcata "presa" perche' al rilascio del blocco i suo flag non vanno
+   * cancellati.
+   */
+  private void materializeSortRow(int bi, SortBlock sb, String text, boolean changed) {
+    int out = sb.offset;
+    int src = sb.source.order.get(out);
+    long id = sb.source.baseId(src);
+    Cell c = newCell(text == null ? "" : text, changed);
+    c.id = id;
+    // il vecchio id puo' essere positivo e piu' grande del contatore corrente?
+    if (id > 0 && id >= nextId) nextId = id + 1;
+    sb.source.take(src);
+    forget(sb); // solo unref: i flag della sorgente restano
+    TxtBlock t = new TxtBlock();
+    t.cells.add(c);
+    t.count = 1;
+    blocks.set(bi, t);
+    generation++;
+    starts = null;
+    pendingDirty = true;
+    mergeAt(bi - 1);
+    mergeAt(bi);
+    spillIfNeeded();
   }
 
   public void setTextSilent(int row, String text) { setText(row, text, false); }
@@ -375,7 +470,14 @@ public final class DiskEditSession implements AutoCloseable {
   public long textGeneration() { return generation; }
 
   /** Byte di testo delle righe modificate ancora in memoria (test/diagnostica). */
-  public long memoryBytes() { return memTextBytes; }
+  public long memoryBytes() {
+    long m = memTextBytes;
+    Set<SortSource> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+    for (Block b : blocks) {
+      if (b instanceof SortBlock) m += ((SortBlock) b).source.deepMemory(seen);
+    }
+    return m;
+  }
 
   /** Budget del testo in memoria prima dello spill nel journal (test). */
   public void setTextBudget(long bytes) {
@@ -385,6 +487,11 @@ public final class DiskEditSession implements AutoCloseable {
 
   /** Byte scritti nel journal (test/diagnostica). */
   public long journalBytes() { return journal.written(); }
+
+  /** Solo per i test: simula un rename fallito (file aperto su Windows). */
+  void setMoverForTest(Mover m) {
+    mover = m == null ? DiskEditSession::moveDefault : m;
+  }
 
   // ---- struttura (silent: l'undo lo registra Buffer) ----
 
@@ -417,17 +524,48 @@ public final class DiskEditSession implements AutoCloseable {
     mergeAt(bi);
   }
 
+  /**
+   * Cancella in blocco l'intervallo {@code [from, from+count)}. Isola i due
+   * confini (al piu' due split) e poi elimina i blocchi coperti: per un
+   * intervallo di milioni di righe originali e' un solo {@link SrcBlock} tolto
+   * dalla lista, non milioni di rimozioni.
+   */
+  public void removeRange(int from, int count) {
+    ensureBlocks();
+    if (count <= 0 || from < 0 || from >= size) return;
+    if ((long) from + count > size) count = size - from;
+    if (count <= 0) return;
+    int first = boundary(from);
+    int last = boundary(from + count);
+    if (last <= first) return;
+    for (int i = last - 1; i >= first; i--) forget(blocks.remove(i));
+    size -= count;
+    generation++;
+    starts = null;
+    pendingDirty = true;
+    mergeAt(first - 1);
+  }
+
   public void replace(int at, Line l) {
     int bi = isolate(at);
     if (bi < 0) return;
+    // Copia testo e flag della riga in arrivo PRIMA di scartare la cella
+    // vecchia: quando la riga e' la cella stessa (SORT su una riga che resta
+    // al suo posto) i flag vivono nei set della sessione e forget() li
+    // cancellerebbe prima che cellOf() possa leggerli.
+    Cell next = cellOf(l);
     forget(blocks.get(bi));
     TxtBlock t = new TxtBlock();
-    t.cells.add(cellOf(l));
+    t.cells.add(next);
     t.count = 1;
     blocks.set(bi, t);
     generation++;
     starts = null;
     mergeAt(bi - 1);
+    // Un SORT riscrive molte righe di fila: senza questo spill il testo di
+    // tutte le celle nuove resterebbe in heap fino al primo setText (che con
+    // BOUNDS pieni e' spesso un no-op).
+    spillIfNeeded();
   }
 
   /** Rimuove la riga e la restituisce clonata (undo di {@code Buffer}). */
@@ -439,7 +577,85 @@ public final class DiskEditSession implements AutoCloseable {
     return copy;
   }
 
+  // ---- SORT esterno: blocco pigro sulla piece table ----
+
+  /**
+   * Installa l'ordine prodotto dal merge esterno sulle righe
+   * {@code [from, toExclusive)}: le righe diventano un unico {@link SortBlock}
+   * che applica la permutazione a ogni lettura.
+   *
+   * <p>Il testo non viene riscritto nel journal: per una riga di output
+   * {@code o} si compone {@code prefisso(base[o]) + tratto(base[order[o]]) +
+   * suffisso(base[o])}, esattamente come il SORT in memoria con i BOUNDS. Un
+   * file da milioni di righe si ordina quindi senza allocare una copia del
+   * testo ne' una pre-immagine undo per riga.
+   *
+   * @param from        prima riga del range (0-based)
+   * @param toExclusive fine esclusiva del range
+   * @param order       permutazione locale al range prodotta da
+   *                    {@code ExternalSort}
+   * @param left        prima colonna dei BOUNDS (1-based)
+   * @param right       ultima colonna dei BOUNDS (1-based, inclusa)
+   */
+  public void installSort(int from, int toExclusive, Order order, int left, int right) {
+    ensureBlocks();
+    if (order == null) throw new IllegalArgumentException("missing sort order");
+    if (from < 0) from = 0;
+    if (toExclusive > size) toExclusive = size;
+    if (from >= toExclusive) return;
+    if (order.size() != toExclusive - from)
+      throw new IllegalArgumentException("sort order size mismatch");
+    int first = boundary(from);
+    int last = boundary(toExclusive);
+    if (last <= first) return;
+    List<Block> captured = new ArrayList<>(blocks.subList(first, last));
+    blocks.subList(first, last).clear();
+    SortSource src = new SortSource(order, captured, left, right);
+    blocks.add(first, new SortBlock(src, 0, toExclusive - from));
+    generation++;
+    starts = null;
+    pendingDirty = true;
+    mergeAt(first - 1); // un SortBlock non si fonde con il testo: no-op
+  }
+
+  /** Riga (fallback per le {@link SortLine}) di una riga di un SortBlock. */
+  int rowOfSortLine(SortSource source, int out) {
+    ensureBlocks();
+    int from = 0;
+    for (Block b : blocks) {
+      if (b instanceof SortBlock) {
+        SortBlock sb = (SortBlock) b;
+        if (sb.source == source && out >= sb.offset && out < sb.offset + sb.count)
+          return from + (out - sb.offset);
+      }
+      from += b.count;
+    }
+    return -1;
+  }
+
+  /** Scrive una riga di un SortBlock (materializzandola), se esiste ancora. */
+  void writeSortLine(SortSource source, int out, long id, String t, boolean changed) {
+    int row = rowOfSortLine(source, out);
+    if (row < 0) row = rowOfId(id);
+    if (row >= 0) setText(row, t, changed);
+  }
+
+  /** True quando la riga di output ha un testo diverso dall'originale. */
+  boolean sortChanged(SortSource source, int out) { return source.changedAt(out); }
+
+  /** Chiude gli ordini di tutti i SortBlock (salvataggio e chiusura). */
+  private void closeSortOrders() {
+    Set<SortSource> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+    for (Block b : blocks) {
+      if (b instanceof SortBlock) ((SortBlock) b).source.closeDeep(seen);
+    }
+  }
+
   private void forget(Block b) {
+    if (b instanceof SortBlock) {
+      ((SortBlock) b).source.unref();
+      return;
+    }
     if (!(b instanceof TxtBlock)) return; // le righe del file non hanno celle
     for (Cell c : ((TxtBlock) b).cells) {
       cleared(c.id);
@@ -571,6 +787,10 @@ public final class DiskEditSession implements AutoCloseable {
     if (b instanceof SrcBlock) {
       SrcBlock s = (SrcBlock) b;
       right = new SrcBlock(s.srcRow + off, s.count - off);
+      s.count = off;
+    } else if (b instanceof SortBlock) {
+      SortBlock s = (SortBlock) b;
+      right = new SortBlock(s.source, s.offset + off, s.count - off);
       s.count = off;
     } else {
       TxtBlock t = (TxtBlock) b;
@@ -750,9 +970,17 @@ public final class DiskEditSession implements AutoCloseable {
   }
 
   /**
-   * Salva sul percorso (streaming, atomico). Se il rename non riesce perche' il
-   * file e' aperto (Windows), si riscrive il temporaneo e si sposta a lettore
-   * chiuso, poi si ricostruisce la baseline sui nuovi indici di riga.
+   * Salva sul percorso (streaming, atomico): temporaneo nella stessa cartella,
+   * dimensione verificata e solo alla fine rename sul target. Un errore di
+   * codifica, una scrittura corta o un errore degli attributi non toccano il
+   * file originale e <b>non</b> chiudono il lettore.
+   *
+   * <p>Solo un rename fallito puo' dipendere dal file ancora aperto (Windows):
+   * in quel caso, e soltanto quando il target e' il file della sessione, il
+   * lettore viene chiuso e lo <b>stesso</b> temporaneo spostato di nuovo. Se
+   * anche il secondo tentativo fallisce il lettore viene riaperto, cosi' le
+   * righe del file restano leggibili; un salvataggio riuscito con questo giro
+   * ricostruisce poi la baseline sui nuovi indici ({@link #rebaseOn}).
    */
   public void save(Path target, Charset cs) throws IOException {
     save(target, cs, SaveListener.NONE);
@@ -760,35 +988,120 @@ public final class DiskEditSession implements AutoCloseable {
 
   /** Salvataggio con avanzamento (barra di stato), vedi {@link SaveListener}. */
   public void save(Path target, Charset cs, SaveListener listener) throws IOException {
+    SaveListener l = listener == null ? SaveListener.NONE : listener;
+    Charset enc = cs == null ? preferred : cs;
+    Path abs = target.toAbsolutePath();
+    boolean same = sameTarget(abs);
+    Path tmp = FileAttributes.tempFile(abs);
+    boolean closed;
     try {
-      AtomicFile.writeText(target, cs, rowsText(listener));
-      markAllSaved();
-      return;
+      CountingStream counter =
+          new CountingStream(new BufferedOutputStream(Files.newOutputStream(tmp), 1 << 16));
+      try (Writer w = new BufferedWriter(new OutputStreamWriter(counter, enc), 1 << 16)) {
+        for (String s : rowsText(l)) {
+          w.write(s == null ? "" : s);
+          w.write('\n');
+        }
+      }
+      // Text lost (journal corrotto): il temporaneo contiene righe vuote al
+      // posto del testo. Non si sposta: il target originale resta intatto.
+      if (textLost) throw new IOException(
+          "edit journal read failed: a row of text is lost, the file was not written");
+      long written = counter.count();
+      checkSize(tmp, written, "short write");
+      FileAttributes.copy(abs, tmp); // sovrascrittura: il target tiene i suoi attributi
+      closed = moveOrRetryClosed(tmp, abs, same, false, enc, 0);
+      checkSize(abs, written, "save incomplete");
+    } catch (IOException | RuntimeException ex) {
+      if (same && reader == null) restoreReader(abs, false, enc, 0);
+      FileAttributes.deleteQuietly(tmp);
+      throw ex;
+    }
+    if (closed) rebaseOn(abs, enc); // lettore chiuso per il rename
+    markAllSaved();
+  }
+
+  /**
+   * Salva un buffer a <b>record fissi</b> (streaming, atomico): i record
+   * originali non modificati vengono copiati byte per byte, quelli modificati
+   * o inseriti sono codificati con il charset di lettura e completati a LRECL
+   * con {@code 0x00} (mai un troncamento silenzioso). Stesse regole di
+   * {@link #save(Path, Charset, SaveListener)} per rename e rebase.
+   */
+  public void saveFixed(Path target, SaveListener listener) throws IOException {
+    SaveListener l = listener == null ? SaveListener.NONE : listener;
+    int lrecl = lrecl();
+    long records = size();
+    long expected = (long) lrecl * records;
+    Charset cs = charset();
+    Path abs = target.toAbsolutePath();
+    boolean same = sameTarget(abs);
+    Path tmp = FileAttributes.tempFile(abs);
+    boolean closed;
+    try {
+      CountingStream counter =
+          new CountingStream(new BufferedOutputStream(Files.newOutputStream(tmp), 1 << 16));
+      try (OutputStream out = counter) {
+        for (byte[] rec : fixedRecords(l)) out.write(rec);
+      }
+      if (textLost) throw new IOException(
+          "edit journal read failed: a row of text is lost, the file was not written");
+      checkSize(tmp, expected, "short write");
+      FileAttributes.copy(abs, tmp);
+      closed = moveOrRetryClosed(tmp, abs, same, true, cs, lrecl);
+      checkSize(abs, expected, "save incomplete");
+    } catch (RecordFailure e) {
+      if (same && reader == null) restoreReader(abs, true, cs, lrecl);
+      FileAttributes.deleteQuietly(tmp);
+      throw e.io; // carattere non codificabile o riga troppo lunga
+    } catch (IOException | RuntimeException e) {
+      if (same && reader == null) restoreReader(abs, true, cs, lrecl);
+      FileAttributes.deleteQuietly(tmp);
+      throw e;
+    }
+    if (closed) rebaseOnFixed(abs, cs, lrecl);
+    markAllSaved();
+  }
+
+  /**
+   * Sposta il temporaneo sul target. Se fallisce e il target e' il file della
+   * sessione, chiude il lettore e ritenta lo <b>stesso</b> file (Windows: il
+   * file aperto impedisce il rename). Se anche il secondo tentativo fallisce
+   * il lettore viene riaperto e viene lanciata l'eccezione del secondo
+   * tentativo, con la prima come soppressa. Restituisce true quando il lettore
+   * e' stato chiuso (il chiamante deve ricostruire la baseline).
+   */
+  private boolean moveOrRetryClosed(Path tmp, Path target, boolean same, boolean fixed,
+                                    Charset cs, int lrecl) throws IOException {
+    try {
+      mover.move(tmp, target);
+      return false;
     } catch (IOException first) {
-      saveClosed(target, cs, listener); // l'eccezione vera, se anche questo fallisce, e' first
-      markAllSaved();
+      if (!same) throw first; // un altro percorso non dipende dal nostro lettore
+      closeReader();
+      try {
+        mover.move(tmp, target);
+        return true;
+      } catch (IOException retry) {
+        restoreReader(target, fixed, cs, lrecl);
+        retry.addSuppressed(first);
+        throw retry;
+      }
     }
   }
 
-  private void saveClosed(Path target, Charset cs, SaveListener listener) throws IOException {
-    Path abs = target.toAbsolutePath();
-    Path tmp = abs.resolveSibling(abs.getFileName() + ".mvsedit-tmp");
+  /** Riapre il lettore sul file appena salvato (le righe restano leggibili). */
+  private void restoreReader(Path target, boolean fixed, Charset cs, int lrecl) {
+    if (reader != null) return;
+    Charset enc = cs == null ? preferred : cs;
     try {
-      try (Writer w = new BufferedWriter(
-          new OutputStreamWriter(Files.newOutputStream(tmp), cs), 1 << 16)) {
-        for (String s : rowsText(listener)) { w.write(s); w.write('\n'); }
-      }
-      closeReader();
-      try {
-        Files.move(tmp, abs, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-      } catch (AtomicMoveNotSupportedException e) {
-        Files.move(tmp, abs, StandardCopyOption.REPLACE_EXISTING);
-      }
-    } catch (IOException | RuntimeException e) {
-      try { Files.deleteIfExists(tmp); } catch (IOException ignored) { /* best effort */ }
-      throw e;
+      reader = fixed ? ViewSession.startFixed(target, enc, lrecl)
+                     : ViewSession.startSync(target, enc);
+    } catch (RuntimeException ignored) {
+      // il salvataggio e' gia' avvenuto: senza lettore le righe del file
+      // originale apparirebbero vuote, ma una riapertura fallita qui non ha
+      // alternative migliori
     }
-    rebaseOn(abs, cs);
   }
 
   private void closeReader() {
@@ -797,77 +1110,120 @@ public final class DiskEditSession implements AutoCloseable {
     if (r != null) r.close();
   }
 
+  /** True quando {@code abs} e' il file su cui la sessione legge (anche via link). */
+  private boolean sameTarget(Path abs) {
+    try {
+      return Files.isSameFile(abs, path);
+    } catch (IOException | RuntimeException e) {
+      return abs.toAbsolutePath().normalize()
+          .equals(path.toAbsolutePath().normalize());
+    }
+  }
+
+  private static void checkSize(Path p, long expected, String what) throws IOException {
+    long on = Files.size(p);
+    if (on != expected)
+      throw new IOException(what + ": " + on + " of " + expected + " bytes");
+  }
+
+  /** Spostamento atomico con fallback quando il filesystem non lo supporta. */
+  private static void moveDefault(Path tmp, Path target) throws IOException {
+    try {
+      Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+    } catch (AtomicMoveNotSupportedException e) {
+      Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+    }
+  }
+
   /** Ricostruisce la baseline sul file appena scritto (righe: stessi indici). */
   private void rebaseOn(Path target, Charset cs) throws IOException {
-    reader = ViewSession.startSync(target, cs == null ? preferred : cs);
-    blocks.clear();
-    blocksReady = false;
-    changedRows.clear();
-    lru.clear();
-    memTextBytes = 0;
-    nextId = 1;
-    ensureBlocks();
-  }
-
-  /**
-   * Salva un buffer a <b>record fissi</b> (streaming, atomico): i record
-   * originali non modificati vengono copiati byte per byte, quelli modificati
-   * o inseriti sono codificati con il charset di lettura e completati a LRECL
-   * con {@code 0x00} (mai un troncamento silenzioso).
-   */
-  public void saveFixed(Path target, SaveListener listener) throws IOException {
-    SaveListener l = listener == null ? SaveListener.NONE : listener;
-    try {
-      AtomicFile.writeRecords(target, lrecl(), size(), fixedRecords(l));
-    } catch (RecordFailure e) {
-      throw e.io; // carattere non codificabile o riga troppo lunga
-    } catch (IOException first) {
-      // rename fallito (file ancora aperto, Windows): si riscrive e si ritenta
-      saveFixedClosed(target, l);
-    }
-    markAllSaved();
-  }
-
-  private void saveFixedClosed(Path target, SaveListener listener) throws IOException {
-    Path abs = target.toAbsolutePath();
-    Path tmp = abs.resolveSibling(abs.getFileName() + ".mvsedit-tmp");
-    int lrecl = lrecl();
-    Charset cs = charset();
-    long records = size();
-    try {
-      try (OutputStream out = new BufferedOutputStream(Files.newOutputStream(tmp), 1 << 16)) {
-        for (byte[] rec : fixedRecords(listener)) out.write(rec);
-      }
-      long expected = (long) lrecl * records;
-      long onTmp = Files.size(tmp);
-      if (onTmp != expected)
-        throw new IOException("short write: " + onTmp + " of " + expected + " bytes");
-      closeReader();
-      try {
-        Files.move(tmp, abs, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-      } catch (AtomicMoveNotSupportedException e) {
-        Files.move(tmp, abs, StandardCopyOption.REPLACE_EXISTING);
-      }
-    } catch (RecordFailure e) {
-      try { Files.deleteIfExists(tmp); } catch (IOException ignored) { /* best effort */ }
-      throw e.io;
-    } catch (IOException | RuntimeException e) {
-      try { Files.deleteIfExists(tmp); } catch (IOException ignored) { /* best effort */ }
-      throw e;
-    }
-    rebaseOnFixed(abs, cs, lrecl);
+    adoptReader(ViewSession.startSync(target, cs == null ? preferred : cs));
   }
 
   /** Ricostruisce la baseline fixed sul file appena scritto. */
   private void rebaseOnFixed(Path target, Charset cs, int lrecl) throws IOException {
-    reader = ViewSession.startFixed(target, cs == null ? preferred : cs, lrecl);
+    adoptReader(ViewSession.startFixed(target, cs == null ? preferred : cs, lrecl));
+  }
+
+  /**
+   * Installa il nuovo lettore: migra prima lo stato di riga sui nuovi id (la
+   * piece table deve essere ancora quella vecchia) e poi azzera blocchi e
+   * contatori. L'ordine delle righe non cambia, quindi la riga {@code r}
+   * diventa {@code enc(r)}.
+   */
+  private void adoptReader(ViewSession next) throws IOException {
+    remapState();
+    closeSortOrders(); // gli ordini su disco non servono piu': il testo e' nel file
+    reader = next;
     blocks.clear();
     blocksReady = false;
     changedRows.clear();
     lru.clear();
     memTextBytes = 0;
     nextId = 1;
+    generation++;
     ensureBlocks();
+    pendingDirty = true;
+  }
+
+  /**
+   * Migra lo stato di riga dai vecchi id ai nuovi dopo un salvataggio. Le righe
+   * restano nello stesso ordine, ma sono tutte righe del file: i flag seguono
+   * il testo e gli id positivi delle celle inserite non devono riapparire su un
+   * inserimento successivo. Va chiamata con la vecchia piece table ancora in
+   * piedi.
+   */
+  private void remapState() {
+    int n = size();
+    long[] oldId = new long[n];
+    boolean[] excluded = new boolean[n];
+    for (int r = 0; r < n; r++) {
+      oldId[r] = idAt(r);
+      excluded[r] = excludedId(oldId[r]);
+    }
+    Set<Long> oldRuler = new HashSet<>(ruler);
+    Set<Long> oldBnds = new HashSet<>(bnds);
+    Set<Long> oldTabs = new HashSet<>(tabs);
+    Set<Long> oldMask = new HashSet<>(mask);
+    Set<Long> oldHex = new HashSet<>(hex);
+    Set<Long> oldTextEntry = new HashSet<>(textEntry);
+    Set<Long> oldPendingInsert = new HashSet<>(pendingInsert);
+    Set<Long> oldPendingMulti = new HashSet<>(pendingMulti);
+    Map<Long, String> oldLabels = new HashMap<>(labels);
+    Map<Long, String> oldChanges = new HashMap<>(changeFlags);
+
+    excludedSrc.clear();
+    excludedNew.clear();
+    ruler.clear();
+    bnds.clear();
+    tabs.clear();
+    mask.clear();
+    hex.clear();
+    textEntry.clear();
+    pendingInsert.clear();
+    pendingMulti.clear();
+    labels.clear();
+    changeFlags.clear();
+
+    for (int r = 0; r < n; r++) {
+      long id = oldId[r];
+      long nid = enc(r);
+      if (excluded[r]) excludedSrc.set(r, true);
+      if (oldRuler.contains(id)) ruler.add(nid);
+      if (oldBnds.contains(id)) bnds.add(nid);
+      if (oldTabs.contains(id)) tabs.add(nid);
+      if (oldMask.contains(id)) mask.add(nid);
+      if (oldHex.contains(id)) hex.add(nid);
+      if (oldTextEntry.contains(id)) textEntry.add(nid);
+      if (oldPendingInsert.contains(id)) pendingInsert.add(nid);
+      if (oldPendingMulti.contains(id)) pendingMulti.add(nid);
+      String label = oldLabels.get(id);
+      if (label != null) labels.put(nid, label);
+      String flag = oldChanges.get(id);
+      if (flag != null) changeFlags.put(nid, flag);
+    }
+    pendingDirty = true;
+    Line.bumpPendingEpoch();
   }
 
   /** I record del salvataggio fixed, generati uno alla volta (memoria O(1)). */
@@ -903,6 +1259,22 @@ public final class DiskEditSession implements AutoCloseable {
     if (at == null) throw new IOException("missing row " + row);
     Block b = blocks.get(at[0]);
     int lrecl = lrecl();
+    if (b instanceof SortBlock) {
+      SortBlock sb = (SortBlock) b;
+      int out = sb.offset + at[1];
+      if (sb.source.order.get(out) == out) {
+        // riga non spostata: il record originale si copia byte per byte
+        int srcRow = sb.source.baseSrcRow(out);
+        if (srcRow >= 0) {
+          byte[] raw = reader == null ? null : reader.rowRaw(srcRow);
+          if (raw != null && raw.length == lrecl) return raw;
+          byte[] outBytes = new byte[lrecl];
+          if (raw != null) System.arraycopy(raw, 0, outBytes, 0, Math.min(raw.length, lrecl));
+          return outBytes;
+        }
+      }
+      return adapter.record(sb.sortText(at[1]));
+    }
     if (b instanceof SrcBlock) {
       int srcRow = ((SrcBlock) b).srcRow + at[1];
       byte[] raw = reader == null ? null : reader.rowRaw(srcRow);
@@ -920,15 +1292,28 @@ public final class DiskEditSession implements AutoCloseable {
     RecordFailure(IOException io) { super(io); this.io = io; }
   }
 
+  /** Stream che conta i byte scritti (controllo di dimensione del temporaneo). */
+  private static final class CountingStream extends FilterOutputStream {
+    private long count;
+    CountingStream(OutputStream out) { super(out); }
+    long count() { return count; }
+    @Override public void write(int b) throws IOException { out.write(b); count++; }
+    @Override public void write(byte[] b, int off, int len) throws IOException {
+      out.write(b, off, len);
+      count += len;
+    }
+  }
+
   @Override public void close() {
     closeReader();
+    closeSortOrders();
     journal.close();
   }
 
   // ---- riga materializzata ----
 
   /** {@link Line} collegata alla sessione: legge e scrive nello store su disco. */
-  static final class DiskLine extends Line {
+  static class DiskLine extends Line {
     private final DiskEditSession session;
     private final long id;
     private final Cell cell; // null per una riga del file originale
@@ -1021,6 +1406,58 @@ public final class DiskEditSession implements AutoCloseable {
 
   // ---- helper per DiskLine ----
 
+  /**
+   * {@link Line} di una riga ordinata: legge la riga composta dal
+   * {@link SortBlock} e, al primo setText, materializza la riga in una cella
+   * vera con l'id della riga sorgente (i flag seguono il testo).
+   */
+  static final class SortLine extends DiskLine {
+    private final DiskEditSession session;
+    private final DiskEditSession.SortSource source;
+    private final int out;
+    private final long id;
+
+    SortLine(DiskEditSession session, DiskEditSession.SortSource source, int out, long id) {
+      super(session, id, null, -1);
+      this.session = session;
+      this.source = source;
+      this.out = out;
+      this.id = id;
+    }
+
+    DiskEditSession session() { return session; }
+
+    DiskEditSession.SortSource source() { return source; }
+
+    int out() { return out; }
+
+    @Override public String getText() {
+      int row = session.rowOfSortLine(source, out);
+      if (row < 0) row = session.rowOfId(id);
+      return row < 0 ? source.textAt(out) : session.text(row);
+    }
+
+    @Override public void setText(String t) { session.writeSortLine(source, out, id, t, true); }
+
+    @Override public void setTextSilent(String t) {
+      session.writeSortLine(source, out, id, t, false);
+    }
+
+    @Override public boolean isChanged() { return source.changedAt(out); }
+
+    @Override public void markSaved() { /* le celle sorgente sono in changedRows */ }
+
+    @Override public boolean equals(Object o) {
+      return o instanceof SortLine && ((SortLine) o).session == session
+          && ((SortLine) o).source == source && ((SortLine) o).out == out;
+    }
+
+    @Override public int hashCode() {
+      return (System.identityHashCode(source) * 31 + out) * 31
+          + System.identityHashCode(session);
+    }
+  }
+
   void writeId(long id, String t, boolean changed) {
     int row = rowOfId(id);
     if (row >= 0) setText(row, t, changed);
@@ -1051,6 +1488,247 @@ public final class DiskEditSession implements AutoCloseable {
     int journalLen;
     long id;
     boolean changed;
+  }
+
+  /**
+   * Un blocco ordinato: {@code count} righe di output a partire da
+   * {@code offset} nella permutazione della sua {@link SortSource}.
+   */
+  private final class SortBlock extends Block {
+    final SortSource source;
+    final int offset;
+
+    SortBlock(SortSource source, int offset, int count) {
+      this.source = source;
+      this.offset = offset;
+      this.count = count;
+      source.refs++;
+    }
+
+    String sortText(int i) { return source.textAt(offset + i); }
+  }
+
+  /**
+   * Le righe di base di un SORT esterno e la permutazione del merge.
+   *
+   * <p>Possiede i blocchi che coprivano il range (rimossi dalla piece table ma
+   * con lo stesso testo e gli stessi id) e l'{@link Order} con la permutazione.
+   * Ogni {@link SortBlock} che lo usa ne tiene un riferimento; quando l'ultimo
+   * blocco sparisce l'ordine viene chiuso (file temporaneo cancellato) e le
+   * celle sorgente non materializzate liberano flag e memoria.
+   *
+   * <p>Un SortBlock puo' contenere un SortBlock (SORT su un range che ne
+   * include uno gia' ordinato): la risoluzione di testo e id e' ricorsiva.
+   */
+  private final class SortSource {
+    final Order order;
+    final int left;
+    final int right;
+    final int size;
+    private Block[] sblocks;
+    private int[] sstarts;
+    int refs;
+    private boolean closed;
+    private final BitSet taken = new BitSet();
+
+    SortSource(Order order, List<Block> captured, int left, int right) {
+      this.order = order;
+      this.left = Math.max(1, left);
+      this.right = Math.max(this.left, right);
+      this.sblocks = captured.toArray(new Block[0]);
+      this.sstarts = new int[sblocks.length];
+      int n = 0;
+      for (int i = 0; i < sblocks.length; i++) {
+        sstarts[i] = n;
+        n += sblocks[i].count;
+      }
+      this.size = n;
+    }
+
+    /** Testo della riga di output {@code o} (prefisso + medio + suffisso). */
+    String textAt(int o) {
+      if (sblocks == null) return "";
+      String base = baseText(o);
+      int bl = base.length();
+      String pref = base.substring(0, Math.min(left - 1, bl));
+      String suff = bl > right ? base.substring(right) : "";
+      return pref + middle(order.get(o)) + suff;
+    }
+
+    private String middle(int pos) {
+      String src = baseText(pos);
+      int sl = src.length();
+      return src.substring(Math.min(left - 1, sl), Math.min(right, sl));
+    }
+
+    private String baseText(int pos) {
+      int i = blockOf(pos);
+      if (i < 0) return "";
+      return blockText(sblocks[i], pos - sstarts[i]);
+    }
+
+    private String blockText(Block b, int off) {
+      if (b instanceof SrcBlock) return srcText(((SrcBlock) b).srcRow + off);
+      if (b instanceof SortBlock) return ((SortBlock) b).sortText(off);
+      return cellText(((TxtBlock) b).cells.get(off));
+    }
+
+    long baseId(int pos) {
+      int i = blockOf(pos);
+      if (i < 0) return Long.MIN_VALUE;
+      return blockId(sblocks[i], pos - sstarts[i]);
+    }
+
+    private long blockId(Block b, int off) {
+      if (b instanceof SrcBlock) return enc(((SrcBlock) b).srcRow + off);
+      if (b instanceof SortBlock) {
+        SortBlock s = (SortBlock) b;
+        return s.source.baseId(s.source.order.get(s.offset + off));
+      }
+      return ((TxtBlock) b).cells.get(off).id;
+    }
+
+    boolean baseChanged(int pos) {
+      int i = blockOf(pos);
+      if (i < 0) return false;
+      Block b = sblocks[i];
+      int off = pos - sstarts[i];
+      if (b instanceof TxtBlock) return ((TxtBlock) b).cells.get(off).changed;
+      if (b instanceof SortBlock) {
+        SortBlock s = (SortBlock) b;
+        return s.source.changedAt(s.offset + off);
+      }
+      return false;
+    }
+
+    /** True quando la riga di output differisce dall'originale. */
+    boolean changedAt(int out) {
+      if (sblocks == null) return false;
+      int pos = order.get(out);
+      return pos != out || baseChanged(pos);
+    }
+
+    /** Riga del file originale che fornisce i byte grezzi, oppure -1. */
+    int baseSrcRow(int pos) {
+      int i = blockOf(pos);
+      if (i < 0) return -1;
+      Block b = sblocks[i];
+      return b instanceof SrcBlock ? ((SrcBlock) b).srcRow + (pos - sstarts[i]) : -1;
+    }
+
+    private int blockOf(int pos) {
+      if (sblocks == null) return -1;
+      int lo = 0, hi = sstarts.length - 1;
+      while (lo <= hi) {
+        int mid = (lo + hi) >>> 1;
+        int begin = sstarts[mid];
+        int end = begin + sblocks[mid].count;
+        if (pos < begin) hi = mid - 1;
+        else if (pos >= end) lo = mid + 1;
+        else return mid;
+      }
+      return -1;
+    }
+
+    boolean mightContain(long id) { return localOfId(id) >= 0; }
+
+    /** Posizione di base dell'id, oppure -1. */
+    int localOfId(long id) {
+      if (sblocks == null) return -1;
+      for (int i = 0; i < sblocks.length; i++) {
+        Block b = sblocks[i];
+        int base = sstarts[i];
+        if (b instanceof SrcBlock) {
+          SrcBlock s = (SrcBlock) b;
+          if (isSrc(id)) {
+            int r = srcOf(id);
+            if (r >= s.srcRow && r < s.srcRow + s.count) return base + (r - s.srcRow);
+          }
+        } else if (b instanceof TxtBlock) {
+          List<Cell> cells = ((TxtBlock) b).cells;
+          for (int j = 0; j < cells.size(); j++) {
+            if (cells.get(j).id == id) return base + j;
+          }
+        } else {
+          SortBlock s = (SortBlock) b;
+          int p = s.source.localOfId(id);
+          if (p >= 0) {
+            int o = s.source.outputOf(p);
+            if (o >= s.offset && o < s.offset + s.count) return base + (o - s.offset);
+          }
+        }
+      }
+      return -1;
+    }
+
+    /** Posizione di output della riga di base {@code pos}. */
+    int outputOf(int pos) { return order.indexOf(pos); }
+
+    boolean isTaken(int pos) { return taken.get(pos); }
+
+    void take(int pos) { taken.set(pos); }
+
+    /** Rilascia un riferimento; all'ultimo libera ordine, celle e flag. */
+    void unref() {
+      if (refs > 0) refs--;
+      if (refs == 0) release();
+    }
+
+    private void release() {
+      if (closed) return;
+      closed = true;
+      Block[] bs = sblocks;
+      int[] st = sstarts;
+      sblocks = null;
+      sstarts = null;
+      if (bs != null) {
+        for (int i = 0; i < bs.length; i++) {
+          Block b = bs[i];
+          if (b instanceof TxtBlock) {
+            List<Cell> cells = ((TxtBlock) b).cells;
+            for (int j = 0; j < cells.size(); j++) {
+              Cell c = cells.get(j);
+              changedRows.remove(c);
+              lru.remove(c);
+              if (c.text != null) memTextBytes -= memOf(c);
+              // le celle mai materializzate non esistono piu': i loro flag
+              // (esclusione, etichetta, ...) vanno rimossi con l'id
+              if (!taken.get(st[i] + j)) cleared(c.id);
+            }
+          } else if (b instanceof SortBlock) {
+            ((SortBlock) b).source.unref();
+          }
+        }
+      }
+      order.close();
+    }
+
+    /** Chiusura senza toccare i flag (salvataggio/chiusura della sessione). */
+    void closeDeep(Set<SortSource> seen) {
+      if (!seen.add(this)) return;
+      Block[] bs = sblocks;
+      sblocks = null;
+      sstarts = null;
+      closed = true;
+      order.close();
+      if (bs != null) {
+        for (Block b : bs) {
+          if (b instanceof SortBlock) ((SortBlock) b).source.closeDeep(seen);
+        }
+      }
+    }
+
+    long deepMemory(Set<SortSource> seen) {
+      if (!seen.add(this)) return 0;
+      long m = order.memoryBytes();
+      Block[] bs = sblocks;
+      if (bs != null) {
+        for (Block b : bs) {
+          if (b instanceof SortBlock) m += ((SortBlock) b).source.deepMemory(seen);
+        }
+      }
+      return m;
+    }
   }
 
   private static long enc(int srcRow) { return -(long) srcRow - 1; }

@@ -1,24 +1,26 @@
 package mvsedit.control;
 
 import mvsedit.charset.CharsetContext;
+import mvsedit.charset.CharsetRules;
 import mvsedit.charset.CharsetSelection;
+import mvsedit.charset.FixedCharsets;
+import mvsedit.cobol.CobolLayout;
 import mvsedit.cobol.CobolTree;
+import mvsedit.cobol.LayoutText;
+import mvsedit.cobol.StructureSelect;
+import mvsedit.diff.CompareSpec;
+import mvsedit.diff.Diff;
+import mvsedit.diff.DiffSource;
 import mvsedit.edit.*;
 import mvsedit.highlight.Language;
 import mvsedit.highlight.LanguageDetect;
 import mvsedit.highlight.LanguagePref;
 import mvsedit.i18n.Messages;
-import mvsedit.io.Adapters;
-import mvsedit.io.FixedRecordAdapter;
-import mvsedit.io.FreeTextAdapter;
-import mvsedit.io.SaveListener;
+import mvsedit.io.*;
 import mvsedit.io.view.ViewSession;
 import mvsedit.model.*;
 import mvsedit.prefix.*;
-import mvsedit.primary.PrimaryEngine;
-import mvsedit.primary.PrimaryParser;
-import mvsedit.primary.ResetSpec;
-import mvsedit.primary.ScanPump;
+import mvsedit.primary.*;
 import mvsedit.scroll.ScrollEngine;
 import mvsedit.scroll.WheelScroll;
 import mvsedit.view.*;
@@ -29,6 +31,7 @@ import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
 import java.io.IOException;
 import java.nio.charset.Charset;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.List;
@@ -48,6 +51,21 @@ public class EditController {
     Buffer buffer;
     Path file;
     EditPanel panel;
+    /** Identita' canonica del file (null quando il tab non ha un file). */
+    Path identity;
+    /** Ultimo stato del file riconosciuto (apertura, salvataggio, reload). */
+    FileStamp stamp;
+    /** Stato che l'utente ha accettato con "Keep": non si torna a chiedere. */
+    FileStamp ignoredStamp;
+    /** Cambiamento gia' mostrato: evita un popup a ogni giro di polling. */
+    FileStamp promptedStamp;
+    /** Cambiamento rilevato e non ancora gestito. */
+    FileStamp diskChanged;
+    /** Posizione da ripristinare dopo un reload VIEW/disk (indice in background). */
+    int restoreTop = -1;
+    int restoreLeft;
+    int restoreRow;
+    int restoreCol;
     boolean busy;
     boolean viewAnnounced;
     boolean diskAnnounced;
@@ -66,6 +84,10 @@ public class EditController {
 
   private final EditFrame frame;
   private final List<Tab> tabs = new ArrayList<>();
+  /** Polling dei file aperti: avvisa quando cambiano fuori dall'editor. */
+  private final FileMonitor fileMonitor;
+  /** Registro dei file in EDIT delle altre finestre (null = non disponibile). */
+  private final OpenFiles openFiles;
   private Tab active;
   /** Alias del tab attivo (salvati nel Tab quando si cambia tab). */
   private Buffer buf;
@@ -123,9 +145,12 @@ public class EditController {
   public EditController(Buffer buf, Path file, ScreenGeometry geom, Charset openingFile,
                         Charset openingHex) {
     this.frame = new EditFrame(buf, geom);
+    this.fileMonitor = new FileMonitor(this::onDiskChanged);
+    this.openFiles = OpenFiles.get();
     Tab first = newTab(buf, file, frame.getEditPanel());
     tabs.add(first);
     switchTab(first);
+    trackTab(first);
     wire();
     Language start = buf.getLanguageOverride();
     if (start == null || start == Language.AUTO) start = LanguagePref.load();
@@ -203,6 +228,333 @@ public class EditController {
     List<TabModel.TabItem> items = new ArrayList<>();
     for (Tab t : tabs) items.add(tabItem(t));
     frame.syncTabs(items, tabs.indexOf(active));
+  }
+
+  /**
+   * Registra il file del tab nel sensore delle modifiche esterne. L'impronta
+   * iniziale e' lo stato appena aperto: nessun avviso finche' il disco non
+   * cambia davvero.
+   */
+  private void trackTab(Tab t) {
+    if (t == null || t.file == null || t.identity != null) return;
+    t.identity = FileStamp.identity(t.file);
+    t.stamp = FileStamp.capture(t.file);
+    if (t.identity != null) fileMonitor.track(t.identity, t.stamp);
+    if (openFiles != null && t.identity != null && t.buffer != null && !t.buffer.isView())
+      openFiles.add(t.identity);
+  }
+
+  /**
+   * Il tab ha cambiato file (Open/Replace/Save As): lascia il vecchio path nel
+   * sensore, adotta la nuova identita' e riparte con un'impronta pulita. Gli
+   * stati di conflitto precedenti non hanno piu' senso sul nuovo file.
+   */
+  private void retrackTab(Tab t, Path oldIdentity) {
+    if (t == null) return;
+    if (oldIdentity != null) {
+      fileMonitor.untrack(oldIdentity);
+      if (openFiles != null) openFiles.remove(oldIdentity);
+    }
+    t.identity = t.file == null ? null : FileStamp.identity(t.file);
+    t.stamp = t.file == null ? null : FileStamp.capture(t.file);
+    t.ignoredStamp = null;
+    t.promptedStamp = null;
+    t.diskChanged = null;
+    t.restoreTop = -1;
+    if (t.identity != null) fileMonitor.track(t.identity, t.stamp);
+    if (openFiles != null && t.identity != null && t.buffer != null && !t.buffer.isView())
+      openFiles.add(t.identity);
+  }
+
+  /**
+   * Tab che sta gia' modificando {@code p} (le VIEW non bloccano nulla): serve
+   * a impedire due EDIT dello stesso file nella stessa finestra. Il confronto
+   * usa il path canonico e, quando disponibile, il {@code fileKey} (hard link).
+   *
+   * @param except tab da ignorare (il tab che una Replace sta per sostituire)
+   */
+  private Tab editingTab(Path p, Tab except) {
+    Path id = FileStamp.identity(p);
+    FileStamp st = FileStamp.capture(p);
+    for (Tab t : tabs) {
+      if (t == except || t.disposed || t.file == null || t.buffer == null
+          || t.buffer.isView()) continue;
+      if (id != null && id.equals(t.identity)) return t;
+      if (st.sameFileKey(t.stamp)) return t;
+    }
+    return null;
+  }
+
+  /**
+   * Avviso per un file gia' aperto in EDIT in un'<b>altra finestra</b>: essendo
+   * un'altra JVM non si puo' portarla davanti, quindi si prosegue solo dopo
+   * conferma esplicita. Le richieste VIEW non vengono controllate (non
+   * possono sovrascrivere nulla).
+   *
+   * @return true per aprire, false quando l'utente annulla
+   */
+  private boolean crossWindowOk(Path p, OpenSpecialOptions special) {
+    if (openFiles == null || p == null) return true;
+    if (special != null && special.view) return true;
+    List<String> owners = openFiles.otherOwners(FileStamp.identity(p));
+    if (owners.isEmpty()) return true;
+    String name = p.getFileName() == null ? p.toString() : p.getFileName().toString();
+    int choice = AppIcon.choose(frame, OpenElsewhere.title(), OpenElsewhere.message(name),
+        JOptionPane.WARNING_MESSAGE, OpenElsewhere.labels());
+    return OpenElsewhere.proceed(choice);
+  }
+
+  /**
+   * Consegna del sensore (gia' sull'EDT): un file aperto e' cambiato fuori
+   * dall'editor. Lo stato resta sul tab anche se non e' attivo; il popup
+   * arriva solo per il tab in primo piano, per non interrompere il lavoro.
+   *
+   * @param event impronta al momento della cattura: un indizio, non la verita'
+   *              (vedi {@link #freshDiskChange})
+   */
+  private void onDiskChanged(Path key, FileStamp event) {
+    if (key == null || disposed || shuttingDown) return;
+    for (Tab t : new ArrayList<>(tabs)) {
+      if (t.disposed || t.file == null || !key.equals(t.identity)) continue;
+      // L'impronta dell'evento e' stata catturata dal worker: nel frattempo un
+      // SAVE puo' aver riallineato il tab al disco. La verita' e' lo stato
+      // attuale del file, non quello vecchio dell'evento.
+      FileStamp fresh = freshDiskChange(t.stamp, t.ignoredStamp, t.file);
+      if (fresh == null) {
+        t.diskChanged = null; // nessuna novita' (es. il nostro stesso salvataggio)
+        continue;
+      }
+      t.diskChanged = fresh;
+      if (t == active) {
+        say("File changed on disk", true);
+        maybePromptDiskChange(t);
+        panel.repaint();
+      }
+    }
+  }
+
+  /**
+   * Propone Reload / Keep / Save As / Cancel per il cambiamento gia' rilevato
+   * sul tab attivo. "Keep" registra l'impronta accettata: al salvataggio si
+   * sovrascrive senza chiedere di nuovo, ma una seconda modifica esterna torna
+   * a far scattare il controllo. "Cancel" non accetta nulla: lo stato resta
+   * pendente, il messaggio lo dice e il prossimo SAVE richiede di nuovo.
+   */
+  private void maybePromptDiskChange(Tab t) {
+    if (t == null || t != active || t.disposed || shuttingDown || busy || t.file == null) return;
+    FileStamp expected = t.ignoredStamp != null ? t.ignoredStamp : t.stamp;
+    if (expected == null) return;
+    FileStamp current = t.diskChanged != null ? t.diskChanged : FileStamp.capture(t.file);
+    FileStamp.State state = FileStamp.compare(expected, current);
+    if (state == FileStamp.State.UNCHANGED) {
+      t.diskChanged = null;
+      return;
+    }
+    if (t.promptedStamp != null && sameStamp(t.promptedStamp, current)) return;
+    t.promptedStamp = current;
+    switch (askConflictDecision(t, state)) {
+      case RELOAD:
+        switch (reloadTab(t)) {
+          case CANCELLED:
+            say("Reload cancelled - the disk change stays pending", false);
+            break;
+          case FAILED:
+            break; // messaggio gia' dato da reloadTab
+          case DONE:
+            break;
+        }
+        break;
+      case COMPARE:
+        break; // gia' gestito dal ciclo (mai restituito)
+      case KEEP:
+        t.ignoredStamp = current;
+        t.diskChanged = null;
+        t.promptedStamp = null;
+        say("Keeping the editor version (it will be saved over the file)", false);
+        break;
+      case SAVE_AS:
+        reportSave(doSaveAs());
+        break;
+      default:
+        // Cancel: lo stato resta, si riparla all'attivazione o al salvataggio
+        say("Disk change left pending - SAVE will ask again", false);
+        break;
+    }
+  }
+
+  /** Popup del conflitto; l'indice del bottone diventa una {@link FileConflict.Action}. */
+  private FileConflict.Action askConflict(Tab t, FileStamp.State state) {
+    String name = t.file == null ? "noname"
+        : (t.file.getFileName() == null ? t.file.toString() : t.file.getFileName().toString());
+    List<FileConflict.Action> options =
+        FileConflict.options(state, t.buffer.isDirty(), t.buffer.isView());
+    int chosen = AppIcon.choose(frame, FileConflict.title(),
+        FileConflict.message(name, state, t.buffer.isDirty()),
+        JOptionPane.WARNING_MESSAGE, FileConflict.labels(options));
+    return FileConflict.action(options, chosen);
+  }
+
+  /**
+   * Chiede l'azione; <i>Compare</i> apre la finestra del diff e poi ripropone
+   * la scelta (il diff non cambia nulla, quindi il conflitto resta aperto).
+   */
+  private FileConflict.Action askConflictDecision(Tab t, FileStamp.State state) {
+    while (true) {
+      FileConflict.Action a = askConflict(t, state);
+      if (a != FileConflict.Action.COMPARE) return a;
+      showCompare(t);
+    }
+  }
+
+  /**
+   * Confronto di sola lettura fra il contenuto del tab e il file su disco, con
+   * lo stesso charset di lettura del tab e, per i record fissi, lo stesso
+   * LRECL. Un file enorme o illeggibile produce un messaggio, mai un errore.
+   */
+  private void showCompare(Tab t) {
+    if (t == null || t.file == null || t.buffer == null) return;
+    java.nio.charset.Charset cs = charsetForName(t.buffer.getReadCharset(),
+        java.nio.charset.StandardCharsets.ISO_8859_1);
+    int lrecl = t.buffer.isFixedLrecl() ? t.buffer.getLrecl() : 0;
+    DiffSource.Result disk = DiffSource.read(t.file, cs, lrecl);
+    String name = fileName(t);
+    if (disk.tooLarge) {
+      say(Messages.get("diff.tooLarge"), true);
+      return;
+    }
+    if (!disk.ok()) {
+      String why = disk.error == null ? "" : disk.error;
+      say(Messages.format("diff.unreadable", why), true);
+      return;
+    }
+    List<String> mine = DiffSource.fromBuffer(t.buffer);
+    if (mine == null) {
+      say(Messages.get("diff.tooLarge"), true);
+      return;
+    }
+    List<Diff.Row> diff = Diff.rows(mine, disk.lines);
+    if (diff == null) {
+      say(Messages.get("diff.tooLarge"), true);
+      return;
+    }
+    if (Diff.identical(diff)) {
+      say("No differences", false);
+      return;
+    }
+    List<String> body = Diff.render(diff, Messages.format("diff.editor", name),
+        Messages.format("diff.disk", name), 3);
+    int[] sum = Diff.summary(diff);
+    body = DiffWindow.cap(body, DiffWindow.MAX_BODY_LINES, DiffWindow.MAX_BODY_CHARS,
+        Messages.get("diff.truncated"));
+    DiffWindow.show(Messages.format("diff.title", name), body,
+        Messages.format("diff.summary", sum[0], sum[1]), frame.getFontSpec());
+  }
+
+  /** Due impronte descrivono lo stesso stato (anche "cancellato"/"illeggibile"). */
+  private static boolean sameStamp(FileStamp a, FileStamp b) {
+    if (a == null || b == null) return false;
+    if (a.exists() != b.exists() || a.readable() != b.readable()) return false;
+    if (!a.exists()) return true;
+    if (!a.readable() || !b.readable()) return true;
+    return a.matches(b);
+  }
+
+  /**
+   * Novita' da annunciare per un evento del sensore, oppure {@code null} quando
+   * non c'e' nulla da chiedere. L'impronta dell'evento non e' la verita' (un
+   * SAVE puo' essere avvenuto dopo la cattura): la decisione si prende sullo
+   * stato <b>attuale</b> del file, ricatturato qui. Pura rispetto alla UI e
+   * testabile.
+   *
+   * @param stamp   impronta nota del tab (o null)
+   * @param ignored ultima impronta accettata con Keep (o null)
+   * @param file    file del tab
+   */
+  static FileStamp freshDiskChange(FileStamp stamp, FileStamp ignored, Path file) {
+    if (file == null || (stamp == null && ignored == null)) return null;
+    FileStamp fresh = FileStamp.capture(file);
+    if (stamp != null && sameStamp(stamp, fresh)) return null;
+    if (ignored != null && sameStamp(ignored, fresh)) return null;
+    return fresh;
+  }
+
+  /** Posizione salvata prima di un reload: riga superiore e cursore, clampati. */
+  private void applyRestore(Tab t) {
+    if (t == null || t.restoreTop < 0) return;
+    int row = Math.max(0, Math.min(Math.max(0, t.buffer.size() - 1), t.restoreRow));
+    t.buffer.setTopLine(Math.min(t.restoreTop, Math.max(0, t.buffer.size())));
+    t.buffer.setLeftCol(Math.max(0, t.restoreLeft));
+    t.panel.setGridRow(row);
+    t.panel.setGridCol(Math.max(0, t.restoreCol));
+    t.restoreTop = -1;
+    t.panel.requestFocusInWindow();
+    t.panel.repaint();
+  }
+
+  /** Il salvataggio e' riuscito: la copia in editor corrisponde al disco. */
+  private void markSaved(Tab t) {
+    if (t == null) return;
+    t.stamp = t.file == null ? null : FileStamp.capture(t.file);
+    t.ignoredStamp = null;
+    t.promptedStamp = null;
+    t.diskChanged = null;
+  }
+
+  /**
+   * Ricarica il tab attivo dal disco conservando modalita' (text/fixed/VIEW), i
+   * due charset del tab e la posizione. L'undo riparte da zero: il contenuto
+   * letto e' la nuova base.
+   *
+   * @return esito esplicito: un Cancel nel popup non e' un reload riuscito
+   */
+  private Reload reloadTab(Tab t) {
+    if (t == null || t != active || t.file == null || t.disposed) return Reload.CANCELLED;
+    int top = buf.getTopLine();
+    int left = buf.getLeftCol();
+    int row = buf.getCursorRow();
+    int col = buf.getCursorCol();
+    boolean fixed = buf.isFixedLrecl();
+    int lrecl = buf.getLrecl();
+    boolean wasView = buf.isView();
+    java.nio.charset.Charset read =
+        charsetForName(buf.getReadCharset(), java.nio.charset.StandardCharsets.ISO_8859_1);
+    try {
+      long used = memoryUsedByOtherTabs(active);
+      int openTabs = Math.max(1, tabs.size());
+      // editLarge = true: un reload non deve riproporre il popup del file grande
+      Buffer nb = fixed
+          ? OpenPrompt.openFixed(t.file, read, lrecl, wasView, true, frame, used, openTabs)
+          : OpenPrompt.open(t.file, read, wasView, true, frame, used, openTabs);
+      if (nb == null) return Reload.CANCELLED;
+      buf.adopt(nb);
+      t.restoreTop = top;
+      t.restoreLeft = left;
+      t.restoreRow = row;
+      t.restoreCol = col;
+      t.stamp = FileStamp.capture(t.file);
+      t.ignoredStamp = null;
+      t.promptedStamp = null;
+      t.diskChanged = null;
+      t.viewAnnounced = false;
+      t.diskAnnounced = false;
+      // un reload puo' ripiegare su VIEW (file grande): il registro segue il modo reale
+      if (openFiles != null && t.identity != null) {
+        if (buf.isView()) openFiles.remove(t.identity);
+        else openFiles.add(t.identity);
+      }
+      applyLanguage(buf.getLanguageOverride());
+      if (buf.isView()) { busy = false; attachView(); }        // indice in background
+      else if (buf.isDiskEdit()) { busy = false; attachDisk(); } // idem
+      else { applyRestore(t); panel.repaint(); }                // EDIT in memoria: subito
+      frame.refreshHeader(buf);
+      syncTabBar();
+      String msg = "Reloaded " + t.file.getFileName() + (buf.isView() ? " in VIEW" : "");
+      say(msg, false);
+      return Reload.DONE;
+    } catch (IOException | RuntimeException ex) {
+      say("Reload failed: " + describeError(ex), true);
+      return Reload.FAILED;
+    }
   }
 
   /** Attiva il tab all'indice dato; nessun effetto se non esiste o e' gia' attivo. */
@@ -293,6 +645,9 @@ public class EditController {
         if (s != null && s.isReady()) diskReady();
       }
     }
+    // un cambiamento esterno gia' rilevato si ripropone quando il tab torna in primo piano
+    t.promptedStamp = null;
+    maybePromptDiskChange(t);
   }
 
   /** Charset dal nome salvato, con fallback esplicito se il nome non e' valido. */
@@ -483,6 +838,8 @@ public class EditController {
     say(msg, false);
     frame.setStatus(msg, false);
     caretToCommand();
+    applyRestore(active);       // reload: torna dove era il cursore
+    maybePromptDiskChange(active);
   }
 
   /** Nota in piu' dopo un ripiego da EDIT su disco a VIEW. */
@@ -511,6 +868,8 @@ public class EditController {
     say(msg, false);
     frame.setStatus(msg, false);
     caretToCommand(); // stessa posizione di apertura (HOME), anche se l'indice arriva dopo
+    applyRestore(active);       // reload: torna dove era il cursore
+    maybePromptDiskChange(active);
   }
 
   private static String describeError(Throwable t) {
@@ -706,6 +1065,8 @@ public class EditController {
   /** Central shutdown: persist screen+font+language+scroll+window, stop timers, dispose, terminate the JVM. */
   private void shutdown() {
     shuttingDown = true;
+    try { fileMonitor.close(); } catch (Exception ignored) { /* best effort */ }
+    try { if (openFiles != null) openFiles.close(); } catch (Exception ignored) { /* best effort */ }
     for (Tab t : tabs) {
       t.disposed = true;
       try { t.buffer.closeView(); } catch (Exception ignored) { /* best effort */ }
@@ -761,6 +1122,57 @@ public class EditController {
     String title = label.isEmpty() ? programTitle(p) : label;
     TreeWindow.show(node, title, interactive, this::gotoSourceLine, panel.getFontSpec());
     return new Handled(true, c.verb + " " + title);
+  }
+
+  /**
+   * STRUCT / STRUCTURE: the record layout of a COBOL copybook, in a new
+   * window. Only a level-01 record is accepted; an optional label range limits
+   * the search, and without a name the range must contain exactly one record.
+   * The structure runs from the selected level 01 to the next level 01, the
+   * next level 77, a SECTION/DIVISION header or the end of the file.
+   *
+   * @return null when the command is not a STRUCT/STRUCTURE one
+   */
+  private Handled tryStructure(String raw) {
+    PrimaryParser.Cmd c = PrimaryParser.parse(raw);
+    if (!c.verb.equals("STRUCT") && !c.verb.equals("STRUCTURE")) return null;
+    StructureSpec spec = StructureSpec.parse(c.args);
+    if (spec.error != null) return new Handled(false, spec.error);
+    String refuse = TreeLimit.refusal(c.verb, buf.isView(), buf.size(), buf.getLrecl());
+    if (refuse != null) return new Handled(false, refuse);
+    int from = 0, to = Math.max(0, buf.size() - 1);
+    if (spec.posa != null) {
+      int a = Positions.row(buf, spec.posa);
+      if (a < 0 || a >= buf.size()) return new Handled(false, Positions.error(spec.posa));
+      int b = -1;
+      if (spec.posb != null) {
+        b = Positions.row(buf, spec.posb);
+        if (b < 0 || b >= buf.size()) return new Handled(false, Positions.error(spec.posb));
+        if (b < a) return new Handled(false, "STRUCT: label range is reversed");
+      }
+      from = a;
+      to = b < 0 ? Math.max(0, buf.size() - 1) : b;
+    }
+    List<String> src = new ArrayList<>();
+    for (int i = 0; i < buf.size(); i++) src.add(buf.text(i));
+    StructureSelect.Result sel = StructureSelect.find(src, from, to, spec.name);
+    if (!sel.found()) return new Handled(false, sel.error);
+    CobolLayout layout = CobolLayout.parseRange(src, sel.start, sel.stop);
+    if (layout.copyLine >= 0) {
+      return new Handled(false,
+          "STRUCT: COPY statement not expanded (line " + (layout.copyLine + 1) + ")");
+    }
+    CobolLayout.Field record = null;
+    for (CobolLayout.Field f : layout.roots) {
+      if (f.level == 1 && f.line == sel.start) { record = f; break; }
+    }
+    if (record == null && !layout.roots.isEmpty()) record = layout.roots.get(0);
+    if (record == null) return new Handled(false, "STRUCT: '" + sel.name + "' not found");
+    String table = LayoutText.render(layout, record);
+    String title = "STRUCTURE " + record.name;
+    StructureWindow.show(table, title, panel.getFontSpec());
+    return new Handled(true, title + " (" + record.totalLength + " bytes, "
+        + layout.fieldCount(record) + " fields)");
   }
 
   /**
@@ -826,6 +1238,12 @@ public class EditController {
       say(tr.message, !tr.ok);
       frame.setStatus(tr.message, !tr.ok);
       return tr.message;
+    }
+    Handled st = tryStructure(cmd);
+    if (st != null) {
+      say(st.message, !st.ok);
+      frame.setStatus(st.message, !st.ok);
+      return st.message;
     }
     int oldTop = buf.getTopLine(), oldLeft = buf.getLeftCol();
     int execWidth = panel.getWidth() > 0 ? panel.visibleCols() : 72;
@@ -1133,6 +1551,15 @@ public class EditController {
     // CUT/PASTE consume the pending C/CC/M/MM (or A/B/O/OO) marks themselves:
     // intercept before the normal prefix execution runs them in place.
     if (verb.equals("CUT") || verb.equals("PASTE")) { handleClipCommand(c, verb); return; }
+    // COPY [path] [AFTER|BEFORE label] [CHARSET nome]: copia un file DENTRO il
+    // buffer, alla label o alle marche A/B (come ISPF, non e' un salvataggio).
+    if (verb.equals("COPY")) { handleCopyCommand(c); return; }
+    // CREATE/REPLACE [path] [labela labelb] [CHARSET nome]: scrivono le righe
+    // selezionate (C/M o range) in un file; CREATE non sovrascrive.
+    if (verb.equals("CREATE") || verb.equals("REPLACE")) {
+      handleCreateCommand(c, verb.equals("REPLACE"));
+      return;
+    }
     // RESET clears the line commands still waiting, so it is never blocked by them
     clearPendingMarksIfReset(c);
     // marker A/B copy-move targets fold into the row map (sentinel rows -1/size);
@@ -1238,6 +1665,15 @@ public class EditController {
       caretToCommand();
       return;
     }
+    // STRUCT / STRUCTURE show the record layout of a COBOL copybook
+    Handled st = tryStructure(c);
+    if (st != null) {
+      frame.setCmdRow("", frame.getScrollText());
+      say(st.message, !st.ok);
+      frame.setStatus(st.message, !st.ok);
+      caretToCommand();
+      return;
+    }
     // HELP/? shows the key-help popup (same as F1) instead of a long status message
     if (verb.equals("HELP") || verb.equals("?")) {
       frame.setCmdRow("", frame.getScrollText());
@@ -1249,6 +1685,34 @@ public class EditController {
     // --model but live; the Screen menu follows and the chosen size persists.
     if (verb.equals("MODEL")) {
       applyModelCommand(PrimaryParser.parse(c));
+      return;
+    }
+    // START [FB [n]] [charset]: un nuovo tab vuoto in questa finestra, che
+    // eredita formato, LRECL e charset dal tab attivo (comando di finestra
+    // come MODEL, non del buffer).
+    if (verb.equals("START")) {
+      startCommand(PrimaryParser.parse(c));
+      return;
+    }
+    // EDIT/VIEW [path] [CHARSET nome]: un altro file in un tab, come la
+    // sessione annidata di ISPF (qui la pila delle sessioni e' la barra tab).
+    if (verb.equals("EDIT") || verb.equals("VIEW")) {
+      editViewCommand(PrimaryParser.parse(c), verb.equals("VIEW"));
+      return;
+    }
+    // COMPARE [path]: diff di sola lettura fra il tab attivo e un file, con il
+    // formato (testo/fixed), l'LRECL e il charset di lettura del tab.
+    if (verb.equals("COMPARE")) {
+      compareCommand(PrimaryParser.parse(c));
+      return;
+    }
+    // REDO (estensione del clone, ISPF non lo ha): stesso percorso di Ctrl+Y,
+    // con denyIfView e afterUndoRedo. Il motore lo riconosce comunque come
+    // fallback testabile, ma qui serve il refresh della griglia e del titolo.
+    if (verb.equals("REDO")) {
+      frame.setCmdRow("", frame.getScrollText());
+      doRedo();
+      caretToCommand();
       return;
     }
     int oldTop = buf.getTopLine(), oldLeft = buf.getLeftCol();
@@ -1301,6 +1765,45 @@ public class EditController {
     say(msg, !ok);
     frame.setStatus(msg, !ok);
     caretToCommand();
+  }
+
+  /**
+   * START [FB [n]] [charset]: apre un tab vuoto nella finestra corrente.
+   *
+   * <p>Senza argomenti eredita formato, LRECL e charset dal tab attivo;
+   * {@code V}/{@code VB} forza il testo e {@code F}/{@code FB} i record fissi
+   * (attributo del file, non modificabile), con LRECL 80 se il numero manca.
+   * Il charset esplicito segue le regole del formato, quello ereditato viene
+   * rivalidato: un valore non ammesso e' un errore in status bar e nessun tab
+   * viene creato.
+   */
+  private void startCommand(PrimaryParser.Cmd p) {
+    boolean currentFixed = buf.isFixedLrecl();
+    String inheritedCharset = currentFixed ? buf.getReadCharset() : charsetSave;
+    StartSpec.Resolved r = StartSpec.parse(p.args)
+        .resolve(currentFixed, buf.getLrecl(), inheritedCharset);
+    frame.setCmdRow("", frame.getScrollText());
+    if (!r.ok()) {
+      say(r.error, true);
+      caretToCommand();
+      return;
+    }
+    Buffer nb = new Buffer();
+    nb.setDatasetName("");
+    nb.setReadCharset(r.charset.name());
+    if (r.fixed) nb.setFixedLrecl(r.lrecl); // attributo del file: non cambia piu'
+    else nb.setLrecl(r.lrecl);
+    nb.getProfile().leftBound = 1;
+    nb.getProfile().rightBound = r.lrecl;
+    addTab(nb, null);
+    // sempre, non solo con un charset esplicito: addTab parte dalle preferenze
+    // globali e non erediterebbe i charset del tab di partenza (per i fixed
+    // allinea anche Charset Hex, FIND X'..' e i nibble del pannello).
+    applyOpeningCharset(r.charset, r.fixed ? r.charset : null);
+    applyLanguage(LanguagePref.load());
+    frame.refreshHeader(buf);
+    say("Started " + TabLabel.NONAME + " (" + r.describe() + ")", false);
+    panel.requestFocusInWindow();
   }
 
   /** CUT/PASTE from the command row: their marks are consumed here, not run in place. */
@@ -1379,6 +1882,310 @@ public class EditController {
     return res;
   }
 
+  /**
+   * COPY dalla command row: le marche A/B vengono consumate qui, non eseguite
+   * in place. Come PASTE, un errore lascia le marche per la correzione.
+   */
+  private void handleCopyCommand(String cmd) {
+    if (denyIfView("COPY")) {
+      frame.setCmdRow("", frame.getScrollText());
+      caretToCommand();
+      return;
+    }
+    String gapErr = foldGaps();
+    if (!gapErr.isEmpty()) {
+      say(gapErr, true);
+      frame.setStatus(gapErr, true);
+      panel.requestFocusInWindow();
+      return;
+    }
+    CopyResult res = runCopy(cmd);
+    if (res.cancelled) {
+      frame.setCmdRow("", frame.getScrollText());
+      caretToCommand();
+      return;
+    }
+    if (res.ok) {
+      panel.getPrefixEdits().clear();
+      panel.getPlaceEdits().clear();
+      panel.setTopMarkEdit(""); panel.setBotMarkEdit("");
+    }
+    resyncHiddenCursor();
+    frame.setCmdRow("", frame.getScrollText());
+    if (res.ok && res.cursorRow >= 0) syncGridCursor(res.cursorRow, 0);
+    else caretToCommand();
+    repositionFindMark();
+    frame.refreshHeader(buf);
+    panel.repaint();
+    say(res.message, !res.ok);
+    frame.setStatus(res.message, !res.ok);
+  }
+
+  private static final class CopyResult {
+    boolean ok; boolean cancelled; String message = ""; int cursorRow = -1;
+  }
+
+  /**
+   * Core COPY: legge il file di origine (testo, con il charset del tab o quello
+   * esplicito), chiude l'eventuale blocco pendente e delega l'inserimento a
+   * {@link CopyService}, che valida tutto prima di modificare il buffer.
+   */
+  private CopyResult runCopy(String cmd) {
+    CopyResult res = new CopyResult();
+    CopySpec spec = CopySpec.parse(PrimaryParser.parse(cmd).args);
+    if (!spec.ok()) {
+      res.message = spec.error;
+      return res;
+    }
+    Path target;
+    if (spec.path == null) {
+      target = chooseCopyFile();
+      if (target == null) { res.cancelled = true; return res; }
+    } else {
+      target = PathRef.resolve(spec.path, PathRef.baseFor(file));
+      if (target == null) {
+        res.message = "Invalid path '" + spec.path + "'";
+        return res;
+      }
+      if (!Files.exists(target)) {
+        res.message = "File not found: " + target;
+        return res;
+      }
+      if (!Files.isRegularFile(target)) {
+        res.message = "Not a file: " + target;
+        return res;
+      }
+    }
+    Charset cs = spec.charset != null ? spec.charset
+        : charsetForName(buf.getReadCharset(), java.nio.charset.StandardCharsets.ISO_8859_1);
+    DiffSource.Result src = DiffSource.read(target, cs, 0);
+    if (src.tooLarge) {
+      res.message = "File too large to copy";
+      return res;
+    }
+    if (!src.ok()) {
+      res.message = "Cannot read file: " + (src.error == null ? "" : src.error);
+      return res;
+    }
+    // un blocco pendente (I[n]/TS/TE) va chiuso prima: le righe si spostano,
+    // quindi le marche vengono riancorate alle Line e solo dopo riconvertite.
+    Map<Integer, String> marks = PrefixEngine.closePendingAndRemap(
+        buf, new HashMap<>(panel.getPrefixEdits()));
+    panel.getPrefixEdits().clear();
+    for (Map.Entry<Integer, String> e : marks.entrySet())
+      if (e.getKey() != null && e.getKey() >= 0 && e.getKey() < buf.size())
+        panel.getPrefixEdits().put(e.getKey(), e.getValue());
+    String name = target.getFileName() == null ? target.toString()
+        : target.getFileName().toString();
+    CopyService.Result cr = CopyService.copy(buf, src.lines, spec, marks, name);
+    res.ok = cr.ok;
+    res.message = cr.message;
+    res.cursorRow = cr.cursorRow;
+    if (res.ok && cr.cursorRow >= 0) buf.setCursorRow(cr.cursorRow);
+    return res;
+  }
+
+  /** File chooser di COPY: null su Cancel (nessuna riga copiata). */
+  private Path chooseCopyFile() {
+    FileDialog d = new FileDialog(frame, Messages.get("file.dialog.copy"), FileDialog.LOAD);
+    d.setDirectory(startDir());
+    placeOnCallerScreen(d);
+    d.setVisible(true);
+    if (d.getFile() == null) return null;
+    return Path.of(d.getDirectory(), d.getFile());
+  }
+
+  /**
+   * CREATE/REPLACE dalla command row: le marche C/CC/M/MM vengono consumate
+   * qui. Un errore lascia le marche per la correzione, un successo le toglie.
+   */
+  private void handleCreateCommand(String cmd, boolean replace) {
+    String gapErr = foldGaps();
+    if (!gapErr.isEmpty()) {
+      say(gapErr, true);
+      frame.setStatus(gapErr, true);
+      panel.requestFocusInWindow();
+      return;
+    }
+    CreateResult res = runCreate(cmd, replace);
+    if (res.cancelled) {
+      frame.setCmdRow("", frame.getScrollText());
+      caretToCommand();
+      return;
+    }
+    if (res.ok) {
+      panel.getPrefixEdits().clear();
+      panel.getPlaceEdits().clear();
+      panel.setTopMarkEdit(""); panel.setBotMarkEdit("");
+    }
+    resyncHiddenCursor();
+    frame.setCmdRow("", frame.getScrollText());
+    if (res.ok && res.cursorRow >= 0) syncGridCursor(res.cursorRow, 0);
+    else caretToCommand();
+    repositionFindMark();
+    frame.refreshHeader(buf);
+    panel.repaint();
+    say(res.message, !res.ok);
+    frame.setStatus(res.message, !res.ok);
+  }
+
+  private static final class CreateResult {
+    boolean ok; boolean cancelled; String message = ""; int cursorRow = -1;
+  }
+
+  /**
+   * Core CREATE/REPLACE: valida il target (non il file corrente, non aperto in
+   * EDIT altrove), risolve la selezione e scrive il nuovo file in modo atomico.
+   * Con le marche M/MM le righe vengono tolte dal buffer solo dopo una
+   * scrittura riuscita.
+   */
+  private CreateResult runCreate(String cmd, boolean replace) {
+    CreateResult res = new CreateResult();
+    String verb = replace ? "REPLACE" : "CREATE";
+    CreateSpec spec = CreateSpec.parse(PrimaryParser.parse(cmd).args);
+    if (!spec.ok()) {
+      res.message = spec.error;
+      return res;
+    }
+    Path target;
+    if (spec.path == null) {
+      target = chooseCreateFile(replace);
+      if (target == null) { res.cancelled = true; return res; }
+    } else {
+      target = PathRef.resolve(spec.path, PathRef.baseFor(file));
+      if (target == null) {
+        res.message = "Invalid path '" + spec.path + "'";
+        return res;
+      }
+    }
+    String name = target.getFileName() == null ? target.toString()
+        : target.getFileName().toString();
+    if (Files.isDirectory(target)) {
+      res.message = "Not a file: " + target;
+      return res;
+    }
+    Path id = FileStamp.identity(target);
+    Path mine = active != null && active.identity != null
+        ? active.identity : (file == null ? null : FileStamp.identity(file));
+    if (id != null && mine != null && id.equals(mine)) {
+      res.message = name + " is the current file - use SAVE";
+      return res;
+    }
+    if (!replace && Files.exists(target)) {
+      res.message = "CREATE: " + name + " already exists (use REPLACE)";
+      return res;
+    }
+    Tab other = editingTab(target, active);
+    if (other != null) {
+      res.message = "Target is open for EDIT in another tab: " + name;
+      return res;
+    }
+    if (openFiles != null && id != null && !openFiles.otherOwners(id).isEmpty()) {
+      res.message = "Target is open for EDIT in another window: " + name;
+      return res;
+    }
+
+    // un blocco pendente (I[n]/TS/TE) va chiuso prima: le righe si spostano,
+    // quindi le marche vengono riancorate alle Line e solo dopo riconvertite.
+    Map<Integer, String> marks = PrefixEngine.closePendingAndRemap(
+        buf, new HashMap<>(panel.getPrefixEdits()));
+    panel.getPrefixEdits().clear();
+    for (Map.Entry<Integer, String> e : marks.entrySet())
+      if (e.getKey() != null && e.getKey() >= 0 && e.getKey() < buf.size())
+        panel.getPrefixEdits().put(e.getKey(), e.getValue());
+
+    CreateService.Selection sel = CreateService.select(buf, spec, marks, verb);
+    if (!sel.ok) {
+      res.message = sel.error;
+      return res;
+    }
+    if (sel.move && !buf.isEdit()) {
+      res.message = verb + ": M marks are not available in VIEW (read-only)";
+      return res;
+    }
+
+    boolean fixed = buf.isFixedLrecl();
+    Charset textCs = spec.charset != null ? spec.charset : saveCharset(charsetSave);
+    Charset fixedCs = null;
+    if (fixed) {
+      if (spec.charset != null) {
+        fixedCs = FixedCharsets.fixedValue(spec.charsetName);
+        if (fixedCs == null) {
+          res.message = "Charset " + spec.charset.name()
+              + " cannot be used for fixed records";
+          return res;
+        }
+      } else {
+        fixedCs = charsetForName(buf.getReadCharset(),
+            java.nio.charset.StandardCharsets.ISO_8859_1);
+      }
+    } else if (spec.charset != null
+        && !CharsetRules.selectable(CharsetContext.FILE, spec.charset)) {
+      res.message = "Charset " + spec.charset.name() + " cannot be used for a text file";
+      return res;
+    }
+
+    List<String> texts = new ArrayList<>(sel.rows.size());
+    int first = Integer.MAX_VALUE, last = -1;
+    for (int row : sel.rows) {
+      texts.add(buf.text(row));
+      first = Math.min(first, row);
+      last = Math.max(last, row);
+    }
+    try {
+      CreateService.write(target, replace, texts, textCs, fixedCs,
+          fixed ? buf.getLrecl() : 0);
+    } catch (java.nio.file.FileAlreadyExistsException e) {
+      res.message = "CREATE: " + name + " already exists (use REPLACE)";
+      return res;
+    } catch (IOException e) {
+      res.message = verb + " failed: " + (e.getMessage() == null ? e.toString() : e.getMessage());
+      return res;
+    }
+
+    int cursor = -1;
+    if (sel.move && !sel.rows.isEmpty()) {
+      removeSelectedRows(sel.rows);
+      cursor = Math.max(0, Math.min(first, buf.size() - 1));
+    }
+    res.ok = true;
+    int n = texts.size();
+    res.cursorRow = cursor;
+    res.message = n + (n == 1 ? " line" : " lines")
+        + (sel.move ? " moved to " : " written to ") + name;
+    return res;
+  }
+
+  /** Toglie le righe selezionate (contigue o no) come un solo passo di undo. */
+  private void removeSelectedRows(List<Integer> rows) {
+    if (rows.isEmpty()) return;
+    List<Integer> sorted = new ArrayList<>(rows);
+    sorted.sort((x, y) -> Integer.compare(y, x));
+    buf.snapshot();
+    int end = -1, start = -1;
+    for (int row : sorted) {
+      if (row < 0 || row >= buf.size()) continue;
+      if (end < 0) { end = row; start = row; }
+      else if (row == start - 1) start = row;
+      else { buf.removeRows(start, end - start + 1); end = row; start = row; }
+    }
+    if (end >= 0) buf.removeRows(start, end - start + 1);
+    buf.touch();
+    buf.clamp();
+  }
+
+  /** Dialog di salvataggio per CREATE/REPLACE: null su Cancel. */
+  private Path chooseCreateFile(boolean replace) {
+    FileDialog d = new FileDialog(frame,
+        Messages.get(replace ? "file.dialog.replaceTarget" : "file.dialog.create"),
+        FileDialog.SAVE);
+    d.setDirectory(startDir());
+    placeOnCallerScreen(d);
+    d.setVisible(true);
+    if (d.getFile() == null || d.getFile().isEmpty()) return null;
+    return Path.of(d.getDirectory(), d.getFile());
+  }
+
   private void wire() {
     JTextField cmdRow = frame.getCmdRowField();
     frame.setOnCmdViolation(() -> keyboardLock("protected field"));
@@ -1424,6 +2231,8 @@ public class EditController {
     frame.setOnHelp(() -> { if (!checkLocked()) help(); });
     frame.setOnHelpPrefix(() -> { if (!checkLocked()) helpPrefix(); });
     frame.setOnHelpPrimary(() -> { if (!checkLocked()) helpPrimary(); });
+    frame.setOnHelpExtensions(() -> { if (!checkLocked()) helpExtensions(); });
+    frame.setOnHelpAbout(() -> { if (!checkLocked()) helpAbout(); });
     // the menu Quit closes saving the work (like Ctrl+Q); the window X keeps the
     // F3/END rule (never loses the changes)
     frame.setOnQuit(() -> { if (!checkLocked()) quitAndSave(); });
@@ -1930,6 +2739,12 @@ public class EditController {
   private void helpPrimary() {
     showHelp(HelpText.primaryTitle(), HelpText.primaryBody());
   }
+  private void helpExtensions() {
+    showHelp(HelpText.extensionsTitle(), HelpText.extensionsBody());
+  }
+  private void helpAbout() {
+    showHelp(HelpText.aboutTitle(), HelpText.aboutBody());
+  }
   private void showHelp(String title, String body) {
     AppIcon.message(frame, title, body, JOptionPane.INFORMATION_MESSAGE);
   }
@@ -2022,6 +2837,10 @@ public class EditController {
     boolean wasActive = t == active;
     if (wasActive) saveActive();
     t.disposed = true;
+    if (t.identity != null) {
+      fileMonitor.untrack(t.identity);
+      if (openFiles != null) openFiles.remove(t.identity);
+    }
     try { t.buffer.closeView(); } catch (Exception ignored) { /* best effort */ }
     t.panel.stopBlink();
     tabs.remove(index);
@@ -2361,6 +3180,9 @@ public class EditController {
     public SaveResult(boolean ok, String msg) { this.ok = ok; this.msg = msg == null ? "" : msg; }
   }
 
+  /** Esito esplicito di un reload: un Cancel non e' un reload riuscito. */
+  private enum Reload { DONE, CANCELLED, FAILED }
+
   /** True when the command line really means SAVE - the same parser the engine uses. */
   static boolean isSaveCmd(String raw) {
     return "SAVE".equals(PrimaryParser.parse(raw).verb);
@@ -2372,13 +3194,52 @@ public class EditController {
   }
 
   /**
-   * Write the buffer (or ask where, while it is still an unnamed buffer). The
-   * adapters clear the dirty flag only AFTER the bytes are verified on disk, so
-   * a failed or cancelled save keeps the buffer modified and END still warns.
+   * Controllo prima della scrittura: il file su disco e' ancora quello che
+   * l'editor conosce? Se no, l'utente decide (Reload / Keep / Save As / Cancel);
+   * {@code Keep} lascia proseguire con la sovrascrittura.
+   *
+   * @return null per proseguire, altrimenti l'esito da restituire
+   */
+  private SaveResult checkBeforeSave() {
+    Tab t = active;
+    if (t == null || t.file == null) return null;
+    FileStamp expected = t.ignoredStamp != null ? t.ignoredStamp : t.stamp;
+    if (expected == null) return null;
+    FileStamp current = FileStamp.capture(t.file);
+    FileStamp.State state = FileStamp.compare(expected, current);
+    if (state == FileStamp.State.UNCHANGED) return null;
+    switch (askConflictDecision(t, state)) {
+      case RELOAD:
+        if (reloadTab(t) != Reload.DONE)
+          return new SaveResult(false, "Save cancelled - the file was not reloaded");
+        return new SaveResult(true, "Reloaded " + fileName(t));
+      case COMPARE:
+        return new SaveResult(false, ""); // gia' gestito dal ciclo (mai restituito)
+      case KEEP:
+        return null; // prosegue: la copia in editor sovrascrive il file
+      case SAVE_AS:
+        return doSaveAs();
+      default:
+        return new SaveResult(false, "");
+    }
+  }
+
+  /** Nome del file del tab, o il path intero quando non ha un nome. */
+  private static String fileName(Tab t) {
+    if (t == null || t.file == null) return "noname";
+    return t.file.getFileName() == null ? t.file.toString() : t.file.getFileName().toString();
+  }
+
+  /**
+   * Scrittura con controllo ottimistico: se il file e' cambiato su disco dopo
+   * l'ultimo stato riconosciuto, non si sovrascrive in silenzio (l'utente
+   * sceglie in {@link #checkBeforeSave}).
    */
   private SaveResult doSave() {
     if (denyIfView("SAVE")) return new SaveResult(false, ViewPolicy.denied("SAVE"));
     if (file == null) return doSaveAs();
+    SaveResult conflict = checkBeforeSave();
+    if (conflict != null) return conflict;
     try {
       if (buf.isDiskEdit() && buf.isFixedLrecl()) {
         // record fissi su disco: streaming binario con lo stesso feedback
@@ -2400,6 +3261,7 @@ public class EditController {
         };
         buf.getDisk().saveFixed(file, progress);
         buf.setDirty(false); // salvataggio riuscito: lo stato corrente e' pulito
+        markSaved(active);
         frame.refreshHeader(buf);
         return new SaveResult(true, "Saved " + file.getFileName()
             + " (FIXED " + buf.getLrecl() + " bytes, disk)");
@@ -2412,6 +3274,7 @@ public class EditController {
           cs = java.nio.charset.StandardCharsets.ISO_8859_1;
         }
         new FixedRecordAdapter(cs, buf.getLrecl()).save(buf, file);
+        markSaved(active);
         frame.refreshHeader(buf);
         return new SaveResult(true, "Saved " + file.getFileName()
             + " (FIXED " + buf.getLrecl() + " bytes)");
@@ -2430,6 +3293,7 @@ public class EditController {
         frame.flushStatus();
       };
       new FreeTextAdapter(saveCharset(charsetSave)).save(buf, file, progress);
+      markSaved(active);
       frame.refreshHeader(buf);
       return new SaveResult(true, "Saved " + file.getFileName());
     } catch (IOException ex) {
@@ -2489,6 +3353,15 @@ public class EditController {
    */
   private String openInThisWindow(Path p, OpenSpecialOptions special) {
     try {
+      // un file gia' in EDIT in un altro tab non si apre una seconda volta:
+      // si porta davanti quel tab (una VIEW resta sempre possibile)
+      Tab editing = editingTab(p, active);
+      if (editing != null) {
+        switchTab(editing);
+        return "Already open for EDIT - switched to its tab";
+      }
+      Path oldIdentity = active == null ? null : active.identity;
+      if (!crossWindowOk(p, special)) return OPEN_CANCELLED;
       long used = memoryUsedByOtherTabs(active);
       int openTabs = Math.max(1, tabs.size());
       Buffer nb = openBuffer(p, special, used, openTabs);
@@ -2520,6 +3393,7 @@ public class EditController {
         active.charsetSave = charsetSave;
         active.charsetSaveExtra = charsetSaveExtra;
       }
+      retrackTab(active, oldIdentity); // nuovo file: impronta e sensore ripartono da qui
       panel.clearMarkers();
       panel.getPrefixEdits().clear();
       panel.getPlaceEdits().clear();
@@ -2621,6 +3495,21 @@ public class EditController {
     return !hasFile && lineCount == 0 && !dirty;
   }
 
+  /**
+   * True quando un comando {@code EDIT}/{@code VIEW} puo' usare il tab attivo
+   * invece di aprirne uno nuovo: nessun file, nessuna modifica non salvata e
+   * nessuna riga con del testo. Una riga di spazi e' contenuto digitato e
+   * conta come testo; una singola riga vuota no.
+   */
+  static boolean replaceableTab(Buffer b, Path file) {
+    if (b == null || file != null || b.isDirty()) return false;
+    for (int i = 0; i < b.size(); i++) {
+      String t = b.text(i);
+      if (t != null && !t.isEmpty()) return false;
+    }
+    return true;
+  }
+
   /** Open message; flags an encoding fallback (the file was not valid in Charset File). */
   private String openNote(String base) {
     return openNote(base, null);
@@ -2677,6 +3566,14 @@ public class EditController {
    * <i>Open...</i>: tab corrente se vuoto e pulito, altrimenti nuovo tab.
    */
   private void openPathSpecial(Path p, OpenSpecialOptions options) {
+    if (options == null || !options.view) {
+      Tab editing = editingTab(p, null);
+      if (editing != null) {
+        switchTab(editing);
+        say("Already open for EDIT - switched to its tab", true);
+        return;
+      }
+    }
     if (openInCurrentWindow(file != null, buf.size(), buf.isDirty())) {
       String err = openInThisWindow(p, options);
       if (OPEN_CANCELLED.equals(err)) return;
@@ -2686,6 +3583,234 @@ public class EditController {
     String err = openInNewTab(p, options);
     if (OPEN_CANCELLED.equals(err)) return;
     say(err, err != null);
+  }
+
+  /**
+   * {@code EDIT}/{@code VIEW} {@code [path] [CHARSET nome]} dalla command row:
+   * apre un altro file in un tab, come la sessione annidata di ISPF (la pila
+   * delle sessioni qui e' la barra dei tab). Il path relativo parte dalla
+   * directory del tab attivo (home quando il tab non ha un file); un operando
+   * che e' una directory apre il pannello <i>Open Special</i> su quella
+   * directory; un path inesistente produce un messaggio e nessun tab.
+   *
+   * <p>Il charset esplicito e' testuale (lettura e scrittura del nuovo tab).
+   * Senza {@code CHARSET} si eredita quello del tab attivo se e' ancora
+   * ammesso per il testo, altrimenti l'attivo di <i>Charset File</i>: un tab a
+   * record fissi puo' avere un EBCDIC in {@code charsetSave}, che non va
+   * ereditato da un file di testo.
+   */
+  private void editViewCommand(PrimaryParser.Cmd p, boolean view) {
+    frame.setCmdRow("", frame.getScrollText());
+    EditSpec spec = EditSpec.parse(p.args);
+    if (!spec.ok()) {
+      say(spec.error, true);
+      caretToCommand();
+      return;
+    }
+    if (spec.path == null) {
+      openPicked(view, startDir(), spec);
+      return;
+    }
+    Path path = PathRef.resolve(spec.path, PathRef.baseFor(file));
+    if (path == null) {
+      say("Invalid path '" + spec.path + "'", true);
+      caretToCommand();
+      return;
+    }
+    if (Files.isDirectory(path)) {
+      openPicked(view, path.toString(), spec);
+      return;
+    }
+    if (!Files.exists(path)) {
+      say("File not found: " + path, true);
+      caretToCommand();
+      return;
+    }
+    openWithRule(path, spec);
+  }
+
+  /**
+   * Pannello <i>Open Special</i> per {@code EDIT}/{@code VIEW} senza operando
+   * (o con una directory): la casella <i>View</i> parte selezionata per il
+   * comando {@code VIEW} e il charset iniziale e' quello richiesto con
+   * {@code CHARSET}, altrimenti {@link #textOpenCharset()}.
+   */
+  private void openPicked(boolean view, String directory, EditSpec spec) {
+    CharsetSelection fileSel = CharsetSelection.load(CharsetContext.FILE);
+    CharsetSelection hexSel = CharsetSelection.load(CharsetContext.HEX);
+    String def = spec.charset != null ? spec.charset.name() : textOpenCharset().name();
+    OpenSpecialDialog.Result r = OpenSpecialDialog.show(frame, directory, def,
+        fileSel.names(), hexSel.names(), view);
+    if (r == null) return;
+    OpenSpecialOptions chosen = r.options;
+    // VIEW resta sola lettura anche se la casella viene deselezionata: il
+    // comando e' esplicito. Il resto delle scelte (Fixed, LRECL, charset)
+    // resta quello del pannello.
+    if (view && !chosen.view) {
+      chosen = OpenSpecialOptions.of(true, chosen.fixed, String.valueOf(chosen.lrecl),
+          chosen.charset);
+      if (!chosen.ok()) {
+        say(Messages.format(chosen.errorKey, chosen.errorArg), true);
+        caretToCommand();
+        return;
+      }
+    }
+    openWithRule(r.file, chosen);
+  }
+
+  /** Apre il file di un comando EDIT/VIEW con le scelte testuali del comando. */
+  private void openWithRule(Path p, EditSpec spec) {
+    Charset cs = spec.charset != null ? spec.charset : textOpenCharset();
+    openWithRule(p, OpenSpecialOptions.of(false, false, "", cs.name()));
+  }
+
+  /**
+   * Regola dei tab per {@code EDIT}/{@code VIEW}: un EDIT gia' aperto si
+   * riusa (una VIEW preferisce un tab VIEW dello stesso file, altrimenti si
+   * ferma sul tab EDIT che lo mostra); se non c'e' un tab da riusare, il file
+   * prende il tab attivo quando e' vuoto e pulito ({@link #replaceableTab}),
+   * altrimenti un nuovo tab.
+   */
+  private void openWithRule(Path p, OpenSpecialOptions options) {
+    boolean view = options != null && options.view;
+    Tab existing = view ? viewTab(p) : editingTab(p, null);
+    if (view && existing == null) existing = editingTab(p, null);
+    if (existing != null) {
+      switchTab(existing);
+      say(view ? "Already open - switched to its tab"
+              : "Already open for EDIT - switched to its tab", !view);
+      panel.requestFocusInWindow();
+      return;
+    }
+    String err = replaceableTab(buf, file) ? openInThisWindow(p, options)
+                                           : openInNewTab(p, options);
+    if (OPEN_CANCELLED.equals(err)) return;
+    say(err, err != null);
+    if (err == null) panel.requestFocusInWindow();
+  }
+
+  /** Tab in sola lettura che mostra gia' {@code p} (null se non c'e'). */
+  private Tab viewTab(Path p) {
+    Path id = FileStamp.identity(p);
+    FileStamp st = FileStamp.capture(p);
+    for (Tab t : tabs) {
+      if (t == null || t.disposed || t.file == null || t.buffer == null
+          || !t.buffer.isView()) continue;
+      if (id != null && id.equals(t.identity)) return t;
+      if (st.sameFileKey(t.stamp)) return t;
+    }
+    return null;
+  }
+
+  /**
+   * Charset testuale per {@code EDIT}/{@code VIEW} senza {@code CHARSET}:
+   * quello del tab attivo quando e' ancora ammesso per il testo
+   * ({@link CharsetRules#selectable}), altrimenti l'attivo di Charset File.
+   */
+  private Charset textOpenCharset() {
+    Charset current = charsetForName(charsetSave, null);
+    if (current != null && CharsetRules.selectable(CharsetContext.FILE, current)) return current;
+    return CharsetSelection.load(CharsetContext.FILE).activeCharset();
+  }
+
+  /**
+   * {@code COMPARE [path]} dalla command row: confronto di sola lettura fra il
+   * contenuto del tab attivo e un file, con lo stesso formato (testo o record
+   * fissi), l'LRECL e il charset di lettura del tab. Senza path apre il file
+   * chooser; un path inesistente, una directory o un file illeggibile
+   * producono un messaggio e nessuna finestra.
+   */
+  private void compareCommand(PrimaryParser.Cmd p) {
+    frame.setCmdRow("", frame.getScrollText());
+    CompareSpec spec = CompareSpec.parse(p.args);
+    if (!spec.ok()) {
+      say(spec.error, true);
+      caretToCommand();
+      return;
+    }
+    Path target;
+    if (spec.path == null) {
+      target = chooseCompareFile();
+      if (target == null) {
+        caretToCommand();
+        return;
+      }
+    } else {
+      target = PathRef.resolve(spec.path, PathRef.baseFor(file));
+      if (target == null) {
+        say("Invalid path '" + spec.path + "'", true);
+        caretToCommand();
+        return;
+      }
+      if (!Files.exists(target)) {
+        say("File not found: " + target, true);
+        caretToCommand();
+        return;
+      }
+      if (!Files.isRegularFile(target)) {
+        say("Not a file: " + target, true);
+        caretToCommand();
+        return;
+      }
+    }
+    showCompareTarget(target);
+  }
+
+  /** File chooser di COMPARE: null su Cancel (nessuna finestra aperta). */
+  private Path chooseCompareFile() {
+    FileDialog d = new FileDialog(frame, Messages.get("file.dialog.compare"),
+        FileDialog.LOAD);
+    d.setDirectory(startDir());
+    placeOnCallerScreen(d);
+    d.setVisible(true);
+    if (d.getFile() == null) return null;
+    return Path.of(d.getDirectory(), d.getFile());
+  }
+
+  /**
+   * Diff fra il tab attivo e {@code target}: la finestra e' di sola lettura e
+   * il file viene letto con il formato e il charset del tab. Un file troppo
+   * grande o illeggibile produce un messaggio in status bar, mai un'eccezione.
+   */
+  private void showCompareTarget(Path target) {
+    List<String> mine = DiffSource.fromBuffer(buf);
+    if (mine == null) {
+      say(Messages.get("diff.tooLarge"), true);
+      return;
+    }
+    java.nio.charset.Charset cs = charsetForName(buf.getReadCharset(),
+        java.nio.charset.StandardCharsets.ISO_8859_1);
+    int lrecl = buf.isFixedLrecl() ? buf.getLrecl() : 0;
+    DiffSource.Result other = DiffSource.read(target, cs, lrecl);
+    if (other.tooLarge) {
+      say(Messages.get("diff.tooLarge"), true);
+      return;
+    }
+    if (!other.ok()) {
+      String why = other.error == null ? "" : other.error;
+      say(Messages.format("diff.unreadable", why), true);
+      return;
+    }
+    List<Diff.Row> rows = Diff.rows(mine, other.lines);
+    if (rows == null) {
+      say(Messages.get("diff.tooLarge"), true);
+      return;
+    }
+    String targetName = target.getFileName() == null ? target.toString()
+        : target.getFileName().toString();
+    if (Diff.identical(rows)) {
+      say("No differences with " + targetName, false);
+      return;
+    }
+    List<String> body = Diff.render(rows,
+        Messages.format("diff.editor", fileName(active)),
+        Messages.format("diff.target", targetName), 3);
+    int[] sum = Diff.summary(rows);
+    body = DiffWindow.cap(body, DiffWindow.MAX_BODY_LINES, DiffWindow.MAX_BODY_CHARS,
+        Messages.get("diff.truncated"));
+    DiffWindow.show(Messages.format("diff.title", targetName), body,
+        Messages.format("diff.summary", sum[0], sum[1]), frame.getFontSpec());
+    say("Compared with " + targetName, false);
   }
 
   /**
@@ -2710,6 +3835,12 @@ public class EditController {
    * behaves exactly like "Open...".
    */
   private void openPath(Path p) {
+    Tab editing = editingTab(p, null);
+    if (editing != null) {
+      switchTab(editing);
+      say("Already open for EDIT - switched to its tab", true);
+      return;
+    }
     if (openInCurrentWindow(file != null, buf.size(), buf.isDirty())) {
       String err = openInThisWindow(p);
       if (OPEN_CANCELLED.equals(err)) return;
@@ -2737,6 +3868,7 @@ public class EditController {
     tabs.add(t);
     frame.addTabItem(tabItem(t));
     switchTab(t);
+    trackTab(t);
     frame.refreshHeader(buf);
     panel.repaint();
     return t;
@@ -2760,6 +3892,7 @@ public class EditController {
    */
   private String openInNewTab(Path p, OpenSpecialOptions special) {
     try {
+      if (!crossWindowOk(p, special)) return OPEN_CANCELLED;
       long used = memoryUsedByOtherTabs(null);
       int openTabs = tabs.size() + 1;
       Buffer nb = openBuffer(p, special, used, openTabs);
@@ -2802,7 +3935,8 @@ public class EditController {
   }
 
   /** Save As: new target path, same format as buffer. Cancelling writes nothing
-   *  and says nothing (never a false "Saved"): the buffer stays modified. */
+   *  and is reported explicitly (never a false "Saved"): the buffer stays
+   *  modified and the caller must not treat the cancel as a success. */
   private SaveResult doSaveAs() {
     if (denyIfView("SAVE AS")) return new SaveResult(false, ViewPolicy.denied("SAVE AS"));
     FileDialog d = new FileDialog(frame, Messages.get("file.dialog.saveAs"), FileDialog.SAVE);
@@ -2813,10 +3947,13 @@ public class EditController {
     if (!pre.isEmpty()) d.setFile(pre);
     placeOnCallerScreen(d);
     d.setVisible(true);
-    if (d.getFile() == null || d.getFile().isEmpty()) return new SaveResult(true, "");
+    if (d.getFile() == null || d.getFile().isEmpty())
+      return new SaveResult(false, "Save As cancelled - the file was not written");
+    Path oldIdentity = active == null ? null : active.identity;
     file = Path.of(d.getDirectory(), d.getFile());
     buf.setDatasetName(file.getFileName().toString());
     if (active != null) active.file = file;
+    retrackTab(active, oldIdentity); // nuovo path: impronta e sensore sul file scelto
     syncTabBar(); // nuovo nome e path anche nel tab (tooltip)
     return doSave();
   }

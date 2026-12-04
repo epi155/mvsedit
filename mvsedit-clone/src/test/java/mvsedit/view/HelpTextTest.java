@@ -54,25 +54,55 @@ public class HelpTextTest {
   @Test public void primaryHelpMentionsTheCommandLineCommands() {
     String b = HelpText.primaryBody(EN);
     for (String s : new String[] { "FIND", "CHANGE", "RESET", "LOCATE",
-        "BOUNDS", "LRECL", "MODEL", "TABS", "NULLS", "CUT", "TREE" })
+        "BOUNDS", "TABS", "CUT", "PASTE", "HILITE" })
       assertTrue(b.contains(s), s);
     assertFalse(HelpText.primaryTitle(EN).isEmpty());
   }
 
-  /** The commands outside ISPF (or with a different meaning) are called out. */
-  @Test public void primaryHelpFlagsTheCloneExtensions() {
+  /** The page of the ISPF commands points to the extensions page. */
+  @Test public void primaryHelpPointsToTheExtensionsPage() {
     String b = HelpText.primaryBody(EN);
+    assertTrue(b.contains("Primary extensions"), b);
+    for (String s : new String[] { "EDIT", "VIEW", "COMPARE", "COPY",
+        "CREATE", "REPLACE" })
+      assertTrue(b.contains(s), s);
+    // the extensions stay on their own page
+    assertFalse(b.contains("CLONE EXTENSIONS"), b);
+    assertFalse(b.contains("TREE"), b);
+    assertFalse(b.contains("REDO:"), b);
+  }
+
+  /** The commands outside ISPF (or with a different meaning) are called out. */
+  @Test public void extensionsHelpFlagsTheCloneExtensions() {
+    String b = HelpText.extensionsBody(EN);
     assertTrue(b.contains("CLONE EXTENSIONS AND DIFFERENCES FROM ISPF"));
-    assertTrue(b.contains("TREE"));
-    assertTrue(b.contains("JTREE"));
-    assertTrue(b.contains("LRECL"));
-    assertTrue(b.contains("MODEL"));
-    assertTrue(b.contains("HEX RW|RO"));
-    assertTrue(b.contains("NULLS ON|OFF"));
-    assertTrue(b.contains("not an ISPF command"));
+    for (String s : new String[] { "TREE", "JTREE", "STRUCT", "TRIM", "START",
+        "REDO", "LRECL", "MODEL", "NULLS ON|OFF", "HEX RW|RO",
+        "not an ISPF command" })
+      assertTrue(b.contains(s), s);
     assertTrue(b.contains("ISPF keeps it in the profile"));
     assertTrue(b.contains("ISPF hex rows are always editable"));
     assertTrue(b.contains("ISPF NULLS is about nulls"));
+    assertTrue(b.contains("ISPF has no redo"));
+    assertFalse(HelpText.extensionsTitle(EN).isEmpty());
+  }
+
+  /** The About page: purpose, version from the jar and the credits. */
+  @Test public void aboutMentionsPurposeVersionAndCredits() {
+    String en = HelpText.aboutBody(EN, "1.2.3");
+    assertTrue(en.contains("ISPF/PDF"), en);
+    assertTrue(en.contains("PC"), en);
+    assertTrue(en.contains("version 1.2.3"), en);
+    assertTrue(en.contains("DeepSeek V4.1 Flash"), en);
+    assertTrue(en.contains("opencode"), en);
+    String it = HelpText.aboutBody(IT, "1.2.3");
+    assertTrue(it.contains("versione 1.2.3"), it);
+    assertTrue(it.contains("DeepSeek V4.1 Flash"), it);
+    assertTrue(it.contains("opencode"), it);
+    // MessageFormat: the italian apostrophes must survive the doubling.
+    assertTrue(it.contains("dell'editor"), it);
+    assertTrue(it.contains("L'applicazione"), it);
+    assertTrue(it.contains("l'harness"), it);
   }
 
   // ---- localization (the popups follow the bundle, like the other dialogs) --
@@ -84,25 +114,34 @@ public class HelpTextTest {
     assertEquals("Editor ISPF/PDF - comandi di riga (prefisso)", HelpText.prefixTitle(IT));
     assertEquals("ISPF/PDF Editor - primary commands", HelpText.primaryTitle(EN));
     assertEquals("Editor ISPF/PDF - comandi primari", HelpText.primaryTitle(IT));
+    assertEquals("ISPF/PDF Editor - primary extensions", HelpText.extensionsTitle(EN));
+    assertEquals("Editor ISPF/PDF - estensioni dei primari", HelpText.extensionsTitle(IT));
+    assertEquals("ISPF/PDF Editor - about", HelpText.aboutTitle(EN));
+    assertEquals("Editor ISPF/PDF - informazioni", HelpText.aboutTitle(IT));
   }
 
   @Test public void everyPageIsTranslated() {
-    String[] en = { HelpText.body(EN), HelpText.prefixBody(EN), HelpText.primaryBody(EN) };
-    String[] it = { HelpText.body(IT), HelpText.prefixBody(IT), HelpText.primaryBody(IT) };
+    String[] en = { HelpText.body(EN), HelpText.prefixBody(EN), HelpText.primaryBody(EN),
+        HelpText.extensionsBody(EN), HelpText.aboutBody(EN, "1.2.3") };
+    String[] it = { HelpText.body(IT), HelpText.prefixBody(IT), HelpText.primaryBody(IT),
+        HelpText.extensionsBody(IT), HelpText.aboutBody(IT, "1.2.3") };
     for (int i = 0; i < en.length; i++) assertNotEquals(en[i], it[i], "pagina " + i);
     assertTrue(it[0].contains("Esc sblocca la tastiera"));
     assertTrue(it[1].contains("prefisso di sei celle"));
-    assertTrue(it[2].contains("ESTENSIONI DEL CLONE E DIFFERENZE DA ISPF"));
+    assertTrue(it[2].contains("comandi ISPF"));
+    assertTrue(it[3].contains("ESTENSIONI DEL CLONE E DIFFERENZE DA ISPF"));
+    assertTrue(it[4].contains("modello AI"));
     // the commands keep their names
     assertTrue(it[2].contains("FIND string"));
-    assertTrue(it[2].contains("HEX RW|RO"));
+    assertTrue(it[3].contains("HEX RW|RO"));
   }
 
   /** The help pane is a monospace block: no line may be wider than the panel. */
   @Test public void theLinesStayInsideThePanel() {
     for (Locale locale : new Locale[] { EN, IT })
       for (String body : new String[] {
-          HelpText.body(locale), HelpText.prefixBody(locale), HelpText.primaryBody(locale) })
+          HelpText.body(locale), HelpText.prefixBody(locale), HelpText.primaryBody(locale),
+          HelpText.extensionsBody(locale), HelpText.aboutBody(locale, "1.0.0-B2-SNAPSHOT") })
         for (String line : body.split("\n", -1))
           assertTrue(line.length() <= 76,
               "riga troppo larga (" + line.length() + "): [" + line + "]");

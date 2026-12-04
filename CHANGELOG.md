@@ -10,6 +10,123 @@ together under the same tag.
 
 ### Added
 
+- `Help > About` shows the running version (read from the jar manifest, with a
+  `development` fallback when the classes are not packaged) and the credits:
+  the editor aims to provide the same facilities as the mainframe ISPF/PDF
+  editor, adapted to a PC environment, and the code was developed with the AI
+  model DeepSeek V4.1 Flash and the opencode harness.
+- `TRIM [labela labelb] [X|NX]` primary command (clone extension: ISPF has no
+  equivalent): removes the trailing blanks (`0x20` only) from the selected rows,
+  the whole file without operands. `X`/`NX` keep only the excluded/not-excluded
+  rows. It is one undo step; the first pass counts the changes, so a command
+  with nothing to trim does not open an undo step. Above 100,000 changed rows or
+  about 64 MiB of undo pre-images the history is dropped (`Trimmed N lines -
+  too large for UNDO`). The scan is interruptible with `Esc` (a stop in the
+  first pass changes nothing, one in the second keeps the rows already
+  trimmed), it is refused on fixed-record files and in VIEW.
+- `STRUCTURE|STRUCT [group-01] [labela labelb]` primary command (clone
+  extension): a read-only window with the record layout of a COBOL copybook
+  (level, name, picture/clauses, type, start, end, length of one occurrence).
+  Only a level-01 name is accepted: the first occurrence in the label range (or
+  in the whole file) is verified, while a 05/77 name and an 88 are errors.
+  Without a name the file, or the labels, must contain exactly one level-01
+  record, otherwise the name is required. The labels only limit the search: the
+  structure runs from the record to the next level 01, the next level 77, a
+  `SECTION`/`DIVISION` header or the end of the file. The source is read in the
+  COBOL fixed format (columns 1-6 ignored, column 7 indicator, columns 8-72
+  code, 73+ ignored); a `COPY` inside the structure refuses the command while
+  one before the record or after the next one does not matter. `OCCURS` appears
+  in the clauses column and `END` reaches the last occurrence; `SYNC` is
+  ignored with a warning and 66/88 entries are not shown. Works in VIEW and is
+  limited like `TREE`.
+- A pure COBOL copybook without a known extension is recognised by content (a
+  data level together with a data clause) and highlighted as COBOL.
+- `REDO` primary command (clone extension: ISPF has no redo): re-applies the
+  last undone change, exactly like `Ctrl+Shift+Z` / `Edit > Redo`; it is
+  refused in VIEW like `UNDO`.
+- The virtual system labels accept the ISPF aliases `.ZF`/`.ZL` for
+  `.ZFIRST`/`.ZLAST`, in every command that resolves a label or a position
+  (`CUT`/`PASTE`, `FIND`/`CHANGE`/`EXCLUDE`, `SORT`, `LOCATE`, `DELETE`, ...).
+- `EDIT [path] [CHARSET name]` and `VIEW [path] [CHARSET name]`: open another
+  file in a tab, like the nested ISPF session (read-only for `VIEW`). Without
+  a path, or with a directory, the `Open Special` panel starts there (the
+  active tab's directory, the home when the tab is empty) with `View`
+  preselected for `VIEW`. A relative path starts from the active tab's
+  directory, `~`/`~/...` expand to the home and spaces need quotes. The
+  charset is text-only; without it the active tab's charset is inherited when
+  still valid for text, otherwise the active `Charset File`. A missing file
+  opens no tab; an empty clean tab is replaced, otherwise a new tab is added;
+  a file already open for EDIT switches to its tab and `VIEW` prefers an
+  existing `VIEW` tab.
+- Protection against external changes: a file already open for **EDIT** in
+  another tab of the same window is not opened a second time (the editor
+  switches to that tab; `VIEW` tabs stay unlimited), and an open file is
+  checked on disk every two seconds. If it changes or disappears outside the
+  editor, a dialog offers `Reload` (re-read the file, keeping the cursor
+  position, the text/fixed/VIEW format and the tab's charsets), `Keep` (accept
+  the current disk state so `SAVE` writes over it, but a further change asks
+  again), `Save As...` and `Cancel`. `Keep` and `Cancel` differ: `Keep` accepts
+  the current disk state, so the next `SAVE` writes over it, while `Cancel`
+  leaves the conflict pending and the next `SAVE` asks again. `SAVE` also
+  re-checks the file stamp
+  before writing, so a change the monitor missed still opens the dialog
+  instead of overwriting the file. The popup text is localized.
+- Cross-window safety: a live window publishes its EDIT tabs in
+  `~/.mvsedit/open` (liveness through the same `FileLock` registry as the
+  clipboard); opening a file that another live window is modifying asks
+  `Open Anyway`/`Cancel` (default `Cancel`, `VIEW` requests are not checked).
+  The registry is advisory and best effort: if the home is not writable the
+  in-window guard still works. Orphaned entries left by a crashed window are
+  collected at start-up and at exit (dead instances of this host and stale
+  temporary files; entries of another host sharing the home are never touched).
+- `Compare` in the external-change dialog: a read-only unified diff between the
+  editor content and the file on disk (line numbers, `@@` hunks, added/removed
+  counts, the editor font, `Esc` closes). It uses the tab's read charset and,
+  for fixed records, the same LRECL; comparing never resolves the conflict by
+  itself, the dialog is shown again afterwards.
+- `COMPARE [path]` primary command: a read-only unified diff between the
+  current tab and a file, like the nested ISPF `COMPARE`. The comparison is
+  homogeneous with the active tab (a text tab reads the file as text with the
+  tab's read charset, a fixed-record tab reads records of the same LRECL with
+  the trailing `0x00` stripped); there are no `TEXT`/`FIXED` operands. Without
+  a path a file chooser opens. The path follows the `EDIT`/`VIEW` rules
+  (relative to the active tab's directory, `~`, quotes for spaces). Identical
+  files only report `No differences with <name>`; a missing or unreadable
+  file, or one too large for a line-by-line diff, is a status message. The
+  window is selectable, uses the terminal font and closes with `Esc`; the
+  command never changes the buffer or the file.
+- `COPY [path] [AFTER|BEFORE label] [CHARSET name]` primary command: copies a
+  file **into** the current tab, like the ISPF `COPY` (it is not a save). The
+  destination is the labeled line or an `A`/`B` line command; an empty tab
+  needs no destination. Without a path a file chooser opens; the path follows
+  the `EDIT`/`VIEW` rules and a missing or non-regular file is a status
+  message. The file is read as text with the tab's read charset or the explicit
+  `CHARSET`. In a fixed-record tab a single source line longer than the LRECL
+  refuses the whole command (no truncation). `COPY` is refused in VIEW, is one
+  undo step, and consumes the marks only when it succeeds.
+- `CREATE [path] [labela labelb] [CHARSET name]` and `REPLACE ...` primary
+  commands: write the selected rows to a file. The selection is a label range,
+  the `C`/`CC` or `M`/`MM` marked rows, or the whole buffer when there is
+  neither; `M` moves the rows (removed only after a successful write).
+  `CREATE` fails when the target already exists, `REPLACE` overwrites it or
+  creates it. Without a path the Save dialog opens; a file open for EDIT in
+  another tab or another window is refused, and so is the current file ("use
+  SAVE"). A text tab writes text with its Charset File or the explicit
+  `CHARSET`; a fixed-record tab writes LRECL-byte records and refuses a row
+  that does not fit. The write is atomic, so a failure leaves the target
+  untouched. In VIEW `C`/`CC`, a label range and the whole buffer are
+  accepted; `M`/`MM` are refused.
+- `START [FB [n]] [charset]` (clone extension, not ISPF) opens a new empty tab
+  in the current window. Without operands the tab inherits the charset, the
+  LRECL and the fixed-record format of the current tab; `V`/`VB` make a text
+  tab and `F`/`FB` a fixed-record tab with LRECL `n` (80 when omitted, and not
+  changeable later), a charset alone keeps the current format and LRECL, and
+  the `B` suffix has no effect. The explicit charset follows the rules of the
+  format (text: `Charset File` charsets only, no EBCDIC/UTF-16/stateful;
+  fixed: single-byte one-to-one, a group-A EBCDIC base becomes its `-B`
+  variant); the inherited charset is revalidated, so `START F` in a UTF-8 tab
+  is refused with a red status message instead of opening an unusable tab.
+  Examples: `START`, `START V 80`, `START FB 1024 ibm1047`.
 - Windows: the installer now creates the **ISPF Edit** entry in the Start menu
   (a `.lnk` with the application icon, targeting `javaw -jar`, in the per-user
   or machine Programs folder) and registers the editor in *Open with* for text
@@ -87,41 +204,57 @@ together under the same tag.
   installation directory are left alone, and an old jar still in use on Windows
   only produces a warning.
 
-### Fixed
-
-- Closing a background tab no longer changes the active tab: with `A`, `B`, `C`
-  open and `C` active, closing `A` keeps `C` active (the save dialog still
-  works on the tab being closed, then the previous tab is restored). The
-  `CardLayout` keys are now monotonic, so a tab opened after a closure no
-  longer overwrites the card of a tab still open (two tabs showed the same
-  content).
-- `PASTE` now honours `A` on `Top of Data` and `B` on `Bottom of Data` as paste
-  targets instead of complaining `PASTE: mark A/B/O/OO lines or specify
-  AFTER/BEFORE label`. The marker targets are folded after the pending block is
-  closed, so the boundary index is correct, and the marker edit is kept when
-  the paste fails.
-- A rectangular selection is no longer stretched to the cursor while scrolling:
-  the block is anchored to the file cells, so `F7`/`F8`, `PgUp`/`PgDn`, the
-  mouse wheel and `UP`/`DOWN` leave it exactly as it was (it moves with the
-  text and may leave the window; `Ctrl+C`/`Ctrl+X` still use it). After a
-  scroll the next `Shift+arrow` starts a new selection instead of extending the
-  old one from a far-away anchor.
-- **Undoing back to the original content clears the modified flag**: the tab
-  name goes black again (and `END`/`CANCEL` no longer ask to save) when the undo
-  history reaches the state that was loaded or last saved. Redoing past it
-  marks the file modified again. If the original state has already fallen out
-  of the undo history (a step limit or the memory budget), the file stays
-  modified even after undoing everything, because it really is not the
-  original any more. Saving closes the current undo step instead of discarding
-  the history, so undo/redo keep working across a save.
-- Saving an EDIT-on-disk file with fixed records (`--lrecl`) now clears the
-  modified flag like the other save paths.
-- Changing the terminal model (`Settings > Screen`, `MODEL`) now resizes **all**
-  the open tabs: before, only the active panel adopted the new geometry, so
-  switching back to a tab opened earlier showed the old number of rows.
-
 ### Changed
 
+- `Help > Primary commands` is split in two pages: `Primary commands` lists
+  the ISPF commands (with their usage) and `Primary extensions` holds the clone
+  extensions (`TREE`/`JTREE`, `STRUCT`/`STRUCTURE`, `TRIM`, `START`, `REDO`,
+  `LRECL`, `MODEL`, `HEX RW|RO`, `NULLS ON|OFF`) and the commands that behave
+  differently from ISPF (`EDIT`/`VIEW`, `COMPARE`, `COPY`, `CREATE`/`REPLACE`,
+  the internal CUT/PASTE buffers). The shorter pages no longer need one long
+  popup.
+- `STRUCT`/`STRUCTURE` shows the `TYPE` column with the File Manager style
+  codes instead of `GROUP`/`ALPHANUMERIC`/`NUMERIC`: `AN` alphanumeric,
+  `ZD` zoned decimal, `BI` binary, `PD` packed decimal, `FP` floating point,
+  `DB` DBCS, `NA` national, `GR` group, `PT` pointer, `IX` index and `??` for
+  an unsupported or unknown item. `DISPLAY-1` is now kept distinct from
+  `NATIONAL` (`DB` vs `NA`) and `PIC G` is a real DBCS item (two bytes per
+  position, `G(10)` is 20 bytes).
+- `STRUCT`/`STRUCTURE` and `TREE`/`JTREE` read the COBOL fixed format the same
+  way (`CobolFormat`): columns 1-6 and 73+ are ignored, column 7 is the
+  indicator (blank = code, `D`/`d` = debugging line, still code, `*`/`/` =
+  comment, `-` = continuation, any other character = compilation error and the
+  line is ignored). `TREE` now skips a continuation line instead of treating it
+  as a statement, keeps reading free-format programs, and no longer finds a
+  label, `PERFORM`, `CALL`, `PROGRAM-ID` or `PROCEDURE DIVISION` in columns
+  73+. `STRUCT` no longer treats a `*` in columns 1-6 as a comment (only
+  column 7 does) and ignores a line with an invalid indicator.
+- `STRUCT`/`STRUCTURE` shows `PIC` in the parenthesized notation when possible
+  and drops the non-significant leading zeros of the repeat counts:
+  `PIC 9999999999999V99` and `PIC 9(00013)V9(00002)` both become `9(13)V9(2)`.
+  An edited picture keeps its symbols and separators as written
+  (`9,999,999,999,999.99` and `9.999.999.999.999,99` do not change) while its
+  counts are normalized too (`9(03),999` → `9(3),999`).
+- `SORT` now estimates the keys, the sortable rows and the undo pre-images it
+  needs before starting. A range over the memory budget in **EDIT on disk** is
+  sorted with an external merge: the rows are read in blocks, each block is
+  written to an encrypted run (AES-128-GCM, in the swap directory) and the
+  runs are merged into a permutation that the piece table applies lazily, so
+  the text is never copied row by row and a file of millions of rows does not
+  run out of memory. The undo history is discarded for this path (the status
+  bar says `Sorted - too large for UNDO`, `Esc` interrupts with
+  `Sort interrupted`), and the temporary files are deleted when the sorted
+  range is closed or the tab closes. An in-memory tab whose range is over the
+  budget is still refused with `SORT: N rows too large for memory` instead of
+  risking an out-of-memory; a range that fits keeps its single undo step as
+  before.
+- Performance: a regular expression in `FIND`/`CHANGE`/`EXCLUDE` is now
+  compiled once per command instead of once per row and per match; the paint
+  reads the text of each visible row once per pass (the two hexadecimal rows of
+  a record and the highlighter share it instead of decrypting the journal three
+  times in **EDIT on disk**); and the external-change monitor starts its
+  periodic check with the first open file and stops it when the last one is
+  closed, so a window with no tabs no longer wakes a thread every two seconds.
 - COBOL highlighting now covers the missing figurative constants `ZERO`,
   `HIGH-VALUE`, `HIGH-VALUES`, `QUOTE`, `QUOTES` and `NULLS`. The reserved-word
   list has moved out of `CobolHighlighter` into the bundled resource
@@ -201,6 +334,130 @@ together under the same tag.
   `em-close` icon on the right and the `+` cell uses `em-new`. The Help pages
   (`F1` keys, `help.txt`, the module README) now describe the new tab keys, the
   close icon and the red name instead of the old `*` marker.
+- The `TREE`/`JTREE` and `STRUCT`/`STRUCTURE` sections of the manual show a
+  screenshot of the window; the documentation images live in
+  `mvsedit-clone/docs/`.
+
+### Fixed
+
+- `STRUCT`/`STRUCTURE` sizes the IBM `COMPUTATIONAL-1`, `COMPUTATIONAL-2` and
+  `COMPUTATIONAL-3` aliases like `COMP-1`, `COMP-2` and `COMP-3` (before they
+  were treated as display items). The `SIGN` clause is now read in full:
+  `SIGN LEADING SEPARATE` and `SIGN TRAILING SEPARATE` add the sign byte in
+  either position, an embedded `SIGN LEADING`/`SIGN TRAILING` (overpunch) adds
+  none, and the normalized clause appears in the `PICTURE / CLAUSES` column.
+  `BIT` and `OBJECT REFERENCE` are marked unsupported (`??`) instead of
+  guessing a size.
+- `SORT` in **EDIT on disk** keeps the session flags of a line that stays in
+  place or is swapped: the exclusion, label, `=CHG>` and the other flags are
+  copied before the old cell is discarded, and the line is read eagerly so a
+  cycle (for example `b,a`) no longer loses the flags of the row it overwrites.
+  Rows rewritten in bulk also spill to the encrypted journal as soon as the
+  text budget is exceeded, instead of keeping the whole new text in memory
+  until the next text change.
+- A stale external-change event no longer produces a dialog for a file that is
+  already what the editor knows (for example the event was captured before the
+  user's own `SAVE`): the decision is taken on the file's state at delivery
+  time, not on the stamp carried by the event. A real change is still reported,
+  a deleted file included.
+- Cancelling `Save As` from the external-change dialog (or during a `SAVE`) is
+  now reported as a cancellation (`the file was not written`) and never as a
+  successful save; cancelling `Reload` at the same point leaves the change
+  pending and aborts the save with an explicit message instead of saying
+  nothing.
+- A corrupt or truncated EDIT-on-disk swap journal no longer puts empty rows
+  into the saved file: the affected row reads as empty and the save is refused
+  with `edit journal read failed`, leaving the original file untouched.
+- On a home directory shared by several machines, the lock and public key of an
+  instance running on another host are never deleted as if the process were
+  dead, and the instance still counts as alive when deciding whether a
+  clipboard can be collected. The host is recorded in `<id>.lock` and
+  `<id>.pub`; files written by the previous version stay readable.
+- The open-files cleanup no longer removes the registry entry of a window that
+  started while the scan was running: the alive list is re-read before deleting
+  an entry, both in `collect` and in the cross-window check.
+- Saving a large file in **EDIT on disk** no longer loses the text when the
+  atomic rename fails (a file locked by another program, a read-only directory):
+  only the rename is retried, and only when the target is the session's own
+  file; the same temp file is moved with the reader closed, and if the second
+  attempt fails the reader is reopened so the original rows stay readable
+  instead of appearing empty. The exception reported is the real one (the
+  second, with the first as suppressed), a write or attribute error is no
+  longer retried, saving to another path never rebases the session on the new
+  file, and the temp file is created with a unique name and the target's
+  attributes. The same applies to fixed records (`--lrecl`).
+- After a save that had to close the reader (Windows rename path), the
+  per-row session state now follows the text: exclusions, `=COLS>`/`=BNDS>`/
+  `=TABS>`/`=MASK>` markers, `HEX`, `TE`, pending `I`/`I[n]`, labels and
+  `=CHG>` are migrated to the new row ids. Before, they stayed on the old ids,
+  so after the save they pointed at the wrong rows (and the stale positive
+  ids could be inherited by a later insert).
+- The per-window memory estimate now counts the **undo/redo history** of an
+  EDIT-on-disk tab (removed rows live in its undo frames) and the redo deck of
+  an in-memory tab: before, a tab with a large history looked small, so the
+  next file could be opened in memory and exhaust the heap.
+- `Compare` on a huge tab no longer risks running out of memory: the editor
+  side is read with the same row/byte limits as the disk side (a tab with
+  millions of rows is refused before its text is copied into a list) and the
+  diff window shows at most the first 20,000 lines / 4 MiB of text, with a
+  localized `diff truncated` note when it cuts something. The added/removed
+  summary is still computed on the full diff.
+- `CUT`/`PASTE` no longer turn the characters U+000A/U+000D into spaces: the
+  internal clipboard writes every row on one physical line with `\\`, `\n` and
+  `\r` escaped (format v4), so a fixed record keeps its 0x0A/0x0D bytes. A
+  `CC`/`CC` block cut and pasted into a fixed binary file now comes back byte
+  for byte; the same holds for a literal backslash and for NUL. Clips of the
+  previous format (v3) are refused and collected. `MAX_BYTES` now counts the
+  escaped body.
+- A `DD..DD` block on a huge file (millions of rows) no longer freezes the
+  editor with the CPU at 100%: the block is now computed from the sorted marks
+  (the old code did `rows.contains(i)` for every row, O(n²)) and removed in
+  bulk (`Buffer.removeRows` → one piece-table drop in EDIT on disk) instead of
+  one `remove` per row. A deletion larger than the undo history keeps the work
+  and reports `- too large for UNDO`; a `D[n]`, `DELETE`, a CUT/MOVE block and
+  the Text-mode delete use the same bulk path.
+- A lone `DD` now waits for its second mark (like `CC`/`MM`), so a block can be
+  set across `F7`/`F8` or across a `LOCATE`/`FIND` typed on the same `Enter`
+  (prefix commands run before the primary command); before, the first `Enter`
+  deleted one line and the block deleted much less than marked. Use `D` for a
+  single row.
+
+- Closing a background tab no longer changes the active tab: with `A`, `B`, `C`
+  open and `C` active, closing `A` keeps `C` active (the save dialog still
+  works on the tab being closed, then the previous tab is restored). The
+  `CardLayout` keys are now monotonic, so a tab opened after a closure no
+  longer overwrites the card of a tab still open (two tabs showed the same
+  content).
+- `PASTE` now honours `A` on `Top of Data` and `B` on `Bottom of Data` as paste
+  targets instead of complaining `PASTE: mark A/B/O/OO lines or specify
+  AFTER/BEFORE label`. The marker targets are folded after the pending block is
+  closed, so the boundary index is correct, and the marker edit is kept when
+  the paste fails.
+- A rectangular selection is no longer stretched to the cursor while scrolling:
+  the block is anchored to the file cells, so `F7`/`F8`, `PgUp`/`PgDn`, the
+  mouse wheel and `UP`/`DOWN` leave it exactly as it was (it moves with the
+  text and may leave the window; `Ctrl+C`/`Ctrl+X` still use it). After a
+  scroll the next `Shift+arrow` starts a new selection instead of extending the
+  old one from a far-away anchor.
+- **Undoing back to the original content clears the modified flag**: the tab
+  name goes black again (and `END`/`CANCEL` no longer ask to save) when the undo
+  history reaches the state that was loaded or last saved. Redoing past it
+  marks the file modified again. If the original state has already fallen out
+  of the undo history (a step limit or the memory budget), the file stays
+  modified even after undoing everything, because it really is not the
+  original any more. Saving closes the current undo step instead of discarding
+  the history, so undo/redo keep working across a save.
+- Saving an EDIT-on-disk file with fixed records (`--lrecl`) now clears the
+  modified flag like the other save paths.
+- Changing the terminal model (`Settings > Screen`, `MODEL`) now resizes **all**
+  the open tabs: before, only the active panel adopted the new geometry, so
+  switching back to a tab opened earlier showed the old number of rows.
+- The manual, the quick help and the help pages no longer contradict the
+  editor: `Selection` and `About` appear in the menu lists, only `Cancel`
+  leaves the large-file prompt without opening a file (`Esc` and closing the
+  window count as `View`), `RENUM` is documented as accepted without effect,
+  `LRECL`/`COPY` are in the right VIEW lists, and the obsolete note about
+  `0x0A` in the internal clip buffers (escaped since format v4) is gone.
 
 ## [1.0.0-B1] - 2026-11-21
 

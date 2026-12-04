@@ -40,10 +40,10 @@ public class MenuBarTest {
     assertFalse(names().contains("Fonts"));
   }
 
-  /** The Help menu keeps F1 for the keys and adds the two command references. */
-  @Test public void theHelpMenuHasKeysAndTheTwoCommandReferences() {
-    assertArrayEquals(new String[] { "Keys (F1)", "Line commands", "Primary commands" },
-        EditFrame.helpItemNames());
+  /** The Help menu keeps F1 for the keys and adds the command references and About. */
+  @Test public void theHelpMenuHasKeysTheCommandReferencesAndAbout() {
+    assertArrayEquals(new String[] { "Keys (F1)", "Line commands", "Primary commands",
+        "Primary extensions", "About" }, EditFrame.helpItemNames());
   }
 
   @Test public void theSettingsEntriesKeepTheirOrder() {

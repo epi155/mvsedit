@@ -390,6 +390,15 @@ public final class VisibleLines {
     return new Win(top, items, showBottom, endReached);
   }
 
+  /** The window the paint builds for this buffer (flags and display modes). */
+  public static Win windowFor(mvsedit.model.Buffer b, int topLine, int capacity) {
+    if (b == null) {
+      return window(topLine, capacity, 0, RowFlags.NONE, mvsedit.model.HexMode.OFF, false);
+    }
+    return window(topLine, capacity, b.size(), RowFlags.of(b),
+        b.getProfile().hexMode, b.getProfile().hideExcluded);
+  }
+
   /** Red 6-cell prefix of a placeholder row ("- - - "). */
   public static String placeholderPrefix() { return "- - - "; }
 

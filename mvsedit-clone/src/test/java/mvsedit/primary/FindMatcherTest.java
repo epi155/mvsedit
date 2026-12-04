@@ -2,8 +2,12 @@ package mvsedit.primary;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.regex.Pattern;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 /** Column window rules of FIND: BOUNDS vs left_col/right_col/start_col. */
 public class FindMatcherTest {
@@ -84,6 +88,21 @@ public class FindMatcherTest {
     // variable-length match: BOUNDS must contain the whole hit
     assertEquals(-1, FindMatcher.firstIn("aaab", spec("R'a+b'"), 0, 1, 3));
     assertEquals(0, FindMatcher.firstIn("aaab", spec("R'a+b'"), 0, 1, 4));
+  }
+
+  /**
+   * La regex e' compilata una volta per comando, non a ogni riga: prima
+   * {@code lengthAt} ricompilava l'espressione per ogni match.
+   */
+  @Test public void aRegexIsCompiledOncePerCommand() {
+    FindSpec s = spec("R'a+b'");
+    Pattern p = RegexMatcher.compile(s);
+    assertNotNull(p);
+    assertSame(p, RegexMatcher.compile(s));
+    assertSame(p, s.regexPattern());
+    FindSpec bad = spec("R'a['");
+    assertNotNull(bad.error);
+    assertNull(RegexMatcher.compile(bad));
   }
 
   /**

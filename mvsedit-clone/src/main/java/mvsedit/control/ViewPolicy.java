@@ -8,7 +8,8 @@ import java.util.Set;
  * {@code Command ===>}) e per i comandi di prefisso.
  *
  * <p>In VIEW si puo' navigare, cercare, escludere e ispezionare (HEX, COLS,
- * BOUNDS, PROFILE, TABS, LABEL, LRECL, NULLS), copiare (C/CC + CUT) e marcare; tutto cio' che
+ * BOUNDS, PROFILE, TABS, LABEL, LRECL, NULLS), aprire un altro file in un tab
+ * (EDIT/VIEW), copiare (C/CC + CUT) e marcare; tutto cio' che
  * riscrive il file o la sua struttura (CHANGE, DELETE, SORT, UNDO, SAVE,
  * insert/delete/move, PASTE, MASK/CAPS) e' bloccato: il tentativo blocca
  * la tastiera come una cella protetta 3270 (Reset = Esc).
@@ -30,14 +31,20 @@ public final class ViewPolicy {
       "RETRIEVE", "RETR",
       // file (sola uscita; SAVE/SAVE AS sono bloccati)
       "END", "CANCEL", "CAN",
+      // apertura di un altro file in un tab (nessuna scrittura del buffer)
+      "EDIT", "VIEW",
       // profile / display
       "NUM", "NUMBER", "NUMBERS", "SEQ", "SEQUENCE",
       "BOUNDS", "BNDS", "BOUND", "BND", "BOU",
       "COLS", "RENUM", "HEX", "TABS", "PROFILE", "LRECL", "NULLS",
       "LABEL", ".",
+      // scrittura di un file esterno dalla selezione (C/range): non tocca il
+      // buffer; le marche M sono rifiutate dal comando stesso in VIEW
+      "CREATE", "REPLACE",
       // comandi che il clone non esegue (solo messaggio) o che non toccano il file
-      "COPY", "MOVE", "CREATE", "REPLACE",
-      "COMPARE", "SUBMIT", "PRINT",
+      "MOVE", "COMPARE", "SUBMIT", "PRINT",
+      // lettura della copybook corrente, in una finestra separata
+      "STRUCT", "STRUCTURE",
       "HELP", "?");
 
   /** Operazioni di prefisso permesse in VIEW. */

@@ -101,16 +101,11 @@ public final class ClipService {
     }
 
     List<String> texts = new ArrayList<>(rows.size());
-    long bytes = 0;
-    for (int row : rows) {
-      String t = b.text(row);
-      texts.add(t);
-      bytes += (t == null ? 0 : t.getBytes(java.nio.charset.StandardCharsets.UTF_8).length) + 1;
-      if (bytes > ClipStore.MAX_BYTES) {
-        r.ok = false;
-        r.message = new ClipStore.TooLargeException().getMessage();
-        return r;
-      }
+    for (int row : rows) texts.add(b.text(row));
+    if (ClipStore.bodyBytes(texts) > ClipStore.MAX_BYTES) {
+      r.ok = false;
+      r.message = new ClipStore.TooLargeException().getMessage();
+      return r;
     }
 
     String replaceNote = "";
@@ -149,9 +144,18 @@ public final class ClipService {
     boolean doMove = move && b.isEdit();
     if (doMove) {
       b.snapshot();
+      // righe in ordine decrescente, unite in intervalli contigui: un M di un
+      // blocco enorme e' una sola cancellazione in blocco
       List<Integer> sorted = new ArrayList<>(rows);
-      sorted.sort((x, y) -> y - x);
-      for (int row : sorted) if (row >= 0 && row < b.size()) b.getLines().remove(row);
+      sorted.sort((x, y) -> Integer.compare(y, x));
+      int end = -1, start = -1;
+      for (int row : sorted) {
+        if (row < 0 || row >= b.size()) continue;
+        if (end < 0) { end = row; start = row; }
+        else if (row == start - 1) start = row;
+        else { b.removeRows(start, end - start + 1); end = row; start = row; }
+      }
+      if (end >= 0) b.removeRows(start, end - start + 1);
       b.touch();
       b.clamp();
     }

@@ -45,8 +45,9 @@ public class ViewModeTest {
         "LEFT", "RIGHT", "TOP", "BOTTOM", "LOCATE 3", "RESET", "RETRIEVE", "NUM OFF",
         "NUMBERS ON", "BOUNDS 1 60", "COLS", "HEX OFF", "PROFILE", "TABS", "LABEL 2 .X",
         "NULLS ON", "NULLS OFF",
-        "END", "CANCEL", "COMPARE", "SUBMIT", "PRINT", "COPY", "MOVE", "CREATE", "REPLACE",
-        "RENUM", "HELP" }) {
+        "END", "CANCEL", "COMPARE", "SUBMIT", "PRINT", "MOVE", "CREATE", "REPLACE",
+        "EDIT other.txt", "VIEW other.txt", "RENUM", "HELP",
+        "STRUCT REC", "STRUCTURE REC" }) {
       String verb = v.split(" ")[0];
       assertTrue(ViewPolicy.allowsPrimary(verb), "permesso in VIEW: " + v);
     }
@@ -54,8 +55,8 @@ public class ViewModeTest {
 
   @Test public void editingCommandsAreDenied() {
     for (String v : new String[] {
-        "CHANGE foo bar", "RCHANGE", "DELETE", "SORT", "UNDO", "CAPS ON", "MASK x",
-        "SAVE", "PASTE", "CUT", "INVALID" }) {
+        "CHANGE foo bar", "RCHANGE", "DELETE", "SORT", "TRIM", "UNDO", "REDO", "CAPS ON", "MASK x",
+        "SAVE", "PASTE", "CUT", "COPY a.txt", "INVALID" }) {
       String verb = v.split(" ")[0];
       assertFalse(ViewPolicy.allowsPrimary(verb), "bloccato in VIEW: " + v);
     }
@@ -206,6 +207,16 @@ public class ViewModeTest {
     assertTrue(o.locked, "il solo locate di CHANGE non deve armare la catena in VIEW");
     assertFalse(engine.isChangeArmed());
     assertFalse(engine.isChangePending());
+  }
+
+  @Test public void redoIsRefusedInView() throws Exception {
+    Buffer b = viewBuffer();
+    PrimaryEngine.Outcome o = engine.exec(b, "REDO", 10, 72);
+    assertFalse(o.ok);
+    assertTrue(o.locked, "REDO non e' nell'elenco bianco di VIEW");
+    assertTrue(o.message.contains("VIEW"), o.message);
+    assertEquals("alpha", b.text(0));
+    assertEquals(0, b.getCursorRow());
   }
 
   // ---- limite dell'albero -------------------------------------------------

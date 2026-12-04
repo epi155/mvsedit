@@ -1,5 +1,6 @@
 package mvsedit.model;
 
+import mvsedit.io.disk.DiskEditSession;
 import mvsedit.io.view.ViewSession;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -46,6 +47,30 @@ public class BufferMemoryTest {
       Buffer b = Buffer.view(s, "v.txt");
       assertEquals(s.memoryBytes(), b.memoryBytes());
       assertEquals(8 * MB, b.memoryBytes());
+    } finally {
+      s.close();
+    }
+  }
+
+  @Test public void diskBufferCountsTheUndoAndRedoHistory(@TempDir Path dir) throws Exception {
+    Path f = dir.resolve("d.txt");
+    Files.write(f, "a\nb\n".getBytes(StandardCharsets.UTF_8));
+    DiskEditSession s = DiskEditSession.openSync(f, StandardCharsets.UTF_8,
+        dir.resolve("swap"), MB);
+    try {
+      Buffer b = Buffer.disk(s, "d.txt");
+      long base = b.memoryBytes();
+      assertEquals(s.memoryBytes(), base);
+      b.snapshot();
+      b.setText(0, "un testo molto piu' lungo della riga originale");
+      assertTrue(b.undoBytes() > 0);
+      // il costo della sessione (testo modificato) piu' la cronologia
+      assertEquals(s.memoryBytes() + b.undoBytes(), b.memoryBytes());
+      assertTrue(b.memoryBytes() > base);
+      // dopo l'undo lo step vive nel redo: la sua memoria conta ancora
+      assertTrue(b.undo());
+      assertTrue(b.undoBytes() > 0, "i frame di redo tengono le pre-immagini");
+      assertEquals(s.memoryBytes() + b.undoBytes(), b.memoryBytes());
     } finally {
       s.close();
     }

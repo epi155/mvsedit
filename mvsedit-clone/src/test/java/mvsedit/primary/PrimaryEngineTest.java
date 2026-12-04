@@ -1113,6 +1113,61 @@ public class PrimaryEngineTest {
     assertEquals("No data", e.exec(b, "DELETE .zfirst .zlast", 20, 72).message);
   }
 
+  // ---- .ZF/.ZL: gli alias ISPF delle system label ----
+
+  @Test public void zfAndZlAliasesResolveInEveryLabelCommand() {
+    Buffer b = buf("one", "two", "three", "four");
+    PrimaryEngine e = new PrimaryEngine();
+
+    assertEquals("Located .ZF", e.exec(b, "LOCATE .zf", 20, 72).message);
+    assertEquals(0, b.getCursorRow());
+    assertEquals("Located .ZL", e.exec(b, "LOCATE .zl", 20, 72).message);
+    assertEquals(3, b.getCursorRow());
+
+    // con o senza il punto, come .ZFIRST/.ZLAST
+    assertEquals(0, Positions.findLabel(b, ".zf"));
+    assertEquals(3, Positions.findLabel(b, "zl"));
+
+    // FIND usa lo stesso resolver: il range .ZF/.ZL copre tutto il file
+    assertEquals("Found at line 3", e.exec(b, "FIND three .zf .zl", 20, 72).message);
+    assertEquals("4 lines flipped", e.exec(b, "FLIP .zf .zl", 20, 72).message);
+    assertEquals("4 deleted", e.exec(b, "DELETE .zf .zl", 20, 72).message);
+    assertEquals(0, b.size());
+  }
+
+  @Test public void theAliasesAreNotUserLabels() {
+    Buffer b = buf("one", "two");
+    b.line(0).setLabel("ZL");
+    b.line(1).setLabel("ZF");
+    // .ZF/.ZL restano le system label: la prima e l'ultima riga, non i bookmark
+    assertEquals(0, Positions.findLabel(b, ".ZF"));
+    assertEquals(1, Positions.findLabel(b, ".ZL"));
+  }
+
+  // ---- REDO: estensione del clone, riapplica l'ultimo undo ----
+
+  @Test public void redoReappliesTheLastUndoneChange() {
+    Buffer b = buf("one");
+    PrimaryEngine e = new PrimaryEngine();
+    b.snapshot();
+    b.setText(0, "two");
+    b.touch();
+    assertTrue(b.isDirty());
+    assertTrue(b.undo());
+    assertEquals("one", b.line(0).getText());
+    assertFalse(b.isDirty());
+
+    PrimaryEngine.Outcome o = e.exec(b, "REDO", 20, 72);
+    assertTrue(o.ok, o.message);
+    assertEquals("Redone", o.message);
+    assertEquals("two", b.line(0).getText());
+    assertTrue(b.isDirty());
+    // niente da rifare: un messaggio, non un errore
+    PrimaryEngine.Outcome none = e.exec(b, "REDO", 20, 72);
+    assertTrue(none.ok);
+    assertEquals("Nothing to redo", none.message);
+  }
+
   // ---- DELETE per il riferimento ISPF: ALL, X/NX, range di default ----
 
   @Test public void deleteAllRemovesEveryLineInOneUndoStep() {

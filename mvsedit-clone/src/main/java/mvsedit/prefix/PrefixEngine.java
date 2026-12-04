@@ -109,7 +109,7 @@ public class PrefixEngine {
     List<Integer> cc = keysOf(ops, "CC"), mm = keysOf(ops, "MM"), rr = keysOf(ops, "RR"),
         ss = keysOf(ops, "SS"), shl = keysOf(ops, "<<"), shr = keysOf(ops, ">>"),
         chl = keysOf(ops, "(("), chr = keysOf(ops, "))"), hxx = keysOf(ops, "HXX"),
-        oo = keysOf(ops, "OO");
+        oo = keysOf(ops, "OO"), dd = keysOf(ops, "DD");
     List<Integer> aT = new ArrayList<>(), bT = new ArrayList<>(), oT = new ArrayList<>();
     for (Map.Entry<Integer, PrefixParser.Parsed> e : ops.entrySet()) {
       String op = e.getValue().op;
@@ -128,6 +128,10 @@ public class PrefixEngine {
     if (chr.size() % 2 != 0) waiting.addAll(chr);
     if (hxx.size() % 2 != 0) waiting.addAll(hxx); // a block needs both HXX marks
     if (oo.size() % 2 != 0) waiting.addAll(oo);   // OO marks first and last target line
+    // Un DD solitario aspetta il secondo marcatore: cosi' il blocco funziona
+    // anche quando si scorre con F7/F8 o con LOCATE (che esegue i prefissi
+    // prima del comando primario) e i due DD non sono nella stessa schermata.
+    if (dd.size() % 2 != 0) waiting.addAll(dd);
     // destinations in file order: A/B insert, O overlay, OO overlay block
     List<Target> targets = destinations(ops, aT, bT, oT, oo.size() % 2 == 0 ? oo : new ArrayList<>());
     List<Integer> sC = readyRows(ops, "C", waiting), sM = readyRows(ops, "M", waiting);
@@ -139,6 +143,7 @@ public class PrefixEngine {
     dropRows(cc, waiting); dropRows(mm, waiting); dropRows(rr, waiting);
     dropRows(ss, waiting); dropRows(shl, waiting); dropRows(shr, waiting);
     dropRows(chl, waiting); dropRows(chr, waiting); dropRows(hxx, waiting);
+    dropRows(dd, waiting);
     ops.entrySet().removeIf(e -> waiting.contains(e.getKey()));
 
     // a display-only batch (exclude/show/colours) never dirties nor snapshots
@@ -148,14 +153,14 @@ public class PrefixEngine {
 
     // order: labels first (attach to Line objects, travel with moves), then
     // deletes/excludes/shifts/text, then moves/copies (index-safe: work bottom-up where needed)
-    String labelMsg = "", opsMsg = "", shiftMsg = "", splitMsg = "";
+    String labelMsg = "", opsMsg = "", shiftMsg = "", splitMsg = "", deleteMsg = "";
     TextOps textOps = new TextOps();
     SplitCaret split = new SplitCaret();
     try {
       // .name label definitions (session bookmarks, unique: redefine moves)
       labelMsg = applyLabels(b, ops);
       // DD / D
-      applyDelete(b, ops);
+      deleteMsg = applyDelete(b, ops);
       // XX / X (exclude), SS/S (show handled as un-exclude); F/L only mean
       // first/last n on the "not Displayed" row (GapCommands turns them into S)
       applyExclude(b, ops);
@@ -256,7 +261,8 @@ public class PrefixEngine {
     if (fileOp) b.touch();
     b.clamp();
     if (r.message.isEmpty())
-      r.message = !textOps.message.isEmpty() ? textOps.message
+      r.message = !deleteMsg.isEmpty() ? deleteMsg
+          : !textOps.message.isEmpty() ? textOps.message
           : !splitMsg.isEmpty() ? splitMsg
           : !shiftMsg.isEmpty() ? shiftMsg
           : !opsMsg.isEmpty() ? opsMsg
@@ -390,7 +396,7 @@ public class PrefixEngine {
       if (op.equals("C") || op.equals("CC") || op.equals("M") || op.equals("MM"))
         return "MOVE/COPY pending"; // ISPF: the line is not moved until a destination arrives
     }
-    for (String op : new String[] {"RR", "HXX", "OO", "SS", "<<", ">>", "((", "))"})
+    for (String op : new String[] {"DD", "RR", "HXX", "OO", "SS", "<<", ">>", "((", "))"})
       if (countOp(ops, op) % 2 != 0) return "Incomplete " + op + " block - mark two lines";
     return "No source for A/B/O target";
   }
@@ -593,15 +599,50 @@ public class PrefixEngine {
     return msg;
   }
 
-  private void applyDelete(Buffer b, Map<Integer, PrefixParser.Parsed> ops) {
-    List<Integer> rows = new ArrayList<>();
+  private String applyDelete(Buffer b, Map<Integer, PrefixParser.Parsed> ops) {
+    // Intervalli chiusi [from, to]. I DD si accoppiano in ordine di riga
+    // (primo-secondo, terzo-quarto, ...): l'unione dei blocchi e' la stessa
+    // della vecchia ricerca del "DD successivo", ma senza il confronto
+    // quadratico che bloccava i blocchi da milioni di righe.
+    List<int[]> ranges = new ArrayList<>();
+    List<Integer> dd = keysOf(ops, "DD");
+    dd.sort(Integer::compareTo);
+    for (int i = 0; i + 1 < dd.size(); i += 2)
+      ranges.add(new int[] {dd.get(i), dd.get(i + 1)});
     for (Map.Entry<Integer, PrefixParser.Parsed> e : ops.entrySet()) {
-      if (e.getValue().op.equals("DD")) { int from = e.getKey(); int to = blockEnd(ops, e.getKey(), "DD"); for (int i = from; i <= to; i++) if (!rows.contains(i)) rows.add(i); }
-      else if (e.getValue().op.equals("D")) { int n = cnt(e.getValue(), 1); for (int i = 0; i < n; i++) rows.add(e.getKey() + i); }
+      if (!e.getValue().op.equals("D")) continue;
+      int n = cnt(e.getValue(), 1);
+      ranges.add(new int[] {e.getKey(), e.getKey() + n - 1});
     }
-    rows.sort((x, y) -> y - x);
-    for (int idx : rows) if (idx >= 0 && idx < b.size()) b.getLines().remove(idx);
     ops.entrySet().removeIf(e -> e.getValue().op.equals("DD") || e.getValue().op.equals("D"));
+    if (ranges.isEmpty()) return "";
+
+    ranges.sort((x, y) -> Integer.compare(x[0], y[0]));
+    List<int[]> merged = new ArrayList<>();
+    for (int[] r : ranges) {
+      if (r[0] < 0) r[0] = 0;
+      if (!merged.isEmpty() && r[0] <= merged.get(merged.size() - 1)[1] + 1) {
+        int[] last = merged.get(merged.size() - 1);
+        if (r[1] > last[1]) last[1] = r[1];
+      } else {
+        merged.add(r);
+      }
+    }
+
+    // Dal basso: gli indici dei blocchi sopra non cambiano.
+    long deleted = 0;
+    boolean undoDropped = false;
+    for (int k = merged.size() - 1; k >= 0; k--) {
+      int from = merged.get(k)[0];
+      int to = Math.min(merged.get(k)[1], b.size() - 1);
+      if (to < from) continue;
+      int count = to - from + 1;
+      deleted += count;
+      if (!b.removeRows(from, count)) undoDropped = true;
+    }
+    if (deleted == 0) return "";
+    return deleted + (deleted == 1 ? " line deleted" : " lines deleted")
+        + (undoDropped ? " - too large for UNDO" : "");
   }
 
   /** Nearest same-op row above start (input maps are unordered HashMaps). */

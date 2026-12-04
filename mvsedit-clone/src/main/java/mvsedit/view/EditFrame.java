@@ -67,6 +67,8 @@ public class EditFrame extends JFrame {
   private Runnable onHelp = () -> {};
   private Runnable onHelpPrefix = () -> {};
   private Runnable onHelpPrimary = () -> {};
+  private Runnable onHelpExtensions = () -> {};
+  private Runnable onHelpAbout = () -> {};
   private Runnable onUndo = () -> {};
   private Runnable onRedo = () -> {};
   private Runnable onCut = () -> {};
@@ -421,15 +423,18 @@ public class EditFrame extends JFrame {
   /**
    * The Help menu entries, in order (headless-testable): the keyboard help
    * stays on F1, the prefix line commands and the Command ===> commands have
-   * their own popups.
+   * their own popups (the ISPF commands and the clone extensions are two
+   * pages), and About shows the version and the credits.
    */
   static String[] helpItemNames() {
-    return new String[] { "Keys (F1)", "Line commands", "Primary commands" };
+    return new String[] { "Keys (F1)", "Line commands", "Primary commands",
+        "Primary extensions", "About" };
   }
 
   private JMenuItem[] helpItems() {
     Runnable[] actions = {
-        () -> onHelp.run(), () -> onHelpPrefix.run(), () -> onHelpPrimary.run() };
+        () -> onHelp.run(), () -> onHelpPrefix.run(), () -> onHelpPrimary.run(),
+        () -> onHelpExtensions.run(), () -> onHelpAbout.run() };
     String[] names = helpItemNames();
     JMenuItem[] out = new JMenuItem[names.length];
     for (int i = 0; i < out.length; i++) out[i] = item(names[i], actions[i]);
@@ -508,7 +513,7 @@ public class EditFrame extends JFrame {
 
   /**
    * The Settings entries, in order (headless-testable): Keyboard, Screen,
-   * Fonts, Antialias, Charset Hex, Charset File.
+   * Fonts, Antialias, Selection, Charset Hex, Charset File.
    */
   static String[] settingsItemNames() {
     return new String[] { "Keyboard", "Screen", "Fonts", "Antialias", "Selection",
@@ -1055,6 +1060,8 @@ public class EditFrame extends JFrame {
   public void setOnHelp(Runnable r) { this.onHelp = r; }
   public void setOnHelpPrefix(Runnable r) { this.onHelpPrefix = r; }
   public void setOnHelpPrimary(Runnable r) { this.onHelpPrimary = r; }
+  public void setOnHelpExtensions(Runnable r) { this.onHelpExtensions = r; }
+  public void setOnHelpAbout(Runnable r) { this.onHelpAbout = r; }
   public void setOnUndo(Runnable r) { this.onUndo = r; }
   public void setOnRedo(Runnable r) { this.onRedo = r; }
   public void setOnCut(Runnable r) { this.onCut = r; }

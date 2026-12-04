@@ -46,6 +46,44 @@ public class ClipStoreTest {
     assertEquals(List.of("one", "", "three"), s.load("BUF"));
   }
 
+  @Test public void controlBytesSurviveTheClipboard() throws Exception {
+    // a fixed record is a byte string: 0x0A/0x0D are data, never line breaks
+    List<String> rows = List.of("AB\nCD", "EF\rGH", "IJ\\KL", "lone\\", "N\u0000UL");
+    ClipStore plain = new ClipStore(dir);
+    plain.save("CTRL", rows);
+    assertEquals(rows, plain.load("CTRL"));
+
+    ClipStore encrypted = new ClipStore(dir, new Ctx());
+    encrypted.save("CTRL2", rows);
+    assertEquals(rows, encrypted.load("CTRL2"));
+  }
+
+  @Test public void anEncodedRowIsOnePhysicalLine() throws Exception {
+    ClipStore s = new ClipStore(dir);
+    s.save("CTRL", List.of("A\nB", "C\rD"));
+    String raw = java.nio.file.Files.readString(dir.resolve("CTRL.clip"));
+    assertTrue(raw.contains("A\\nB"), raw);
+    assertTrue(raw.contains("C\\rD"), raw);
+    assertEquals(List.of("A\nB", "C\rD"), s.load("CTRL"));
+  }
+
+  @Test public void rowEscapingRoundTrips() {
+    assertEquals("A\\nB", ClipStore.encodeRow("A\nB"));
+    assertEquals("A\\rB", ClipStore.encodeRow("A\rB"));
+    assertEquals("A\\\\B", ClipStore.encodeRow("A\\B"));
+    assertEquals("A\nB", ClipStore.decodeRow("A\\nB"));
+    assertEquals("A\rB", ClipStore.decodeRow("A\\rB"));
+    assertEquals("A\\B", ClipStore.decodeRow("A\\\\B"));
+    assertEquals("A\\qB", ClipStore.decodeRow("A\\qB")); // unknown escape kept
+    assertEquals("", ClipStore.encodeRow(null));
+    assertEquals("", ClipStore.decodeRow(null));
+  }
+
+  @Test public void bodyBytesCountsTheEscapedRow() {
+    // "A\nB" -> "A\\nB" (4 bytes) + the row separator
+    assertEquals(5, ClipStore.bodyBytes(List.of("A\nB")));
+  }
+
   @Test public void missingBufferIsEmpty() throws Exception {
     ClipStore s = new ClipStore(dir);
     assertTrue(s.load("NOPE").isEmpty());

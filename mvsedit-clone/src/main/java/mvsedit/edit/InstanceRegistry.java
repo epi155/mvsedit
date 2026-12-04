@@ -1,6 +1,7 @@
 package mvsedit.edit;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
@@ -22,12 +23,17 @@ import java.util.List;
  * e' la prova di vita, non il PID (che puo' essere riusato). All'uscita il file
  * viene rimosso; dopo un crash resta, ma la sua liveness e' falsa perche' il
  * lock e' stato rilasciato dal sistema operativo e la prossima scansione lo
- * elimina. L'id non contiene l'host: le clipboard di un'altra macchina sono
- * riconosciute dall'host nell'header e non vengono toccate.
+ * elimina. L'id non contiene l'host: l'host e' scritto nell'intestazione di
+ * lock e chiave pubblica, cosi' i file di un'altra macchina che condivide la
+ * home non vengono mai scambiati per residui.
  *
  * <p>La directory e' iniettabile, quindi la classe e' headless-testabile.
  */
 public final class InstanceRegistry {
+  /** Intestazione scritta nel lock e nella chiave pubblica: registra l'host. */
+  static final String MAGIC = "MVSINST";
+  static final String VERSION = "1";
+
   private final Path dir;
   private final String host;
   private final String id;
@@ -75,6 +81,11 @@ public final class InstanceRegistry {
         r.channel = ch;
         r.lock = l;
         try {
+          // L'host nel lock serve alle altre macchine (home condivisa): un lock
+          // di un altro host non va mai rimosso, perche' la sua liveness non e'
+          // verificabile da qui. force(true): un'altra macchina deve vederlo
+          // subito, non dopo la chiusura del canale.
+          writeIdentity(ch, host);
           r.publishPublicKey();
         } catch (IOException | GeneralSecurityException e) {
           r.close();
@@ -92,6 +103,9 @@ public final class InstanceRegistry {
 
   public String host() { return host; }
 
+  /** Directory del registro (lock e chiavi pubbliche delle istanze). */
+  public Path dir() { return dir; }
+
   /** Chiave pubblica di questa istanza (X.509 Base64). */
   public String publicKeyB64() {
     try {
@@ -106,7 +120,9 @@ public final class InstanceRegistry {
 
   /**
    * Chiave pubblica di un'istanza viva (X.509 Base64), oppure null se il file
-   * non c'e' o non e' leggibile. L'id arriva da {@link #aliveIds()}.
+   * non c'e' o non e' leggibile. L'id arriva da {@link #aliveIds()}. Il formato
+   * nuovo porta una riga d'intestazione con l'host; i file della versione
+   * precedente (solo chiave) restano leggibili.
    */
   public String publicKeyB64(String instanceId) {
     if (instanceId == null) return null;
@@ -114,8 +130,12 @@ public final class InstanceRegistry {
     Path p = dir.resolve(instanceId + ".pub");
     try {
       if (!Files.isRegularFile(p)) return null;
-      String s = Files.readString(p, StandardCharsets.US_ASCII).trim();
-      return s.isEmpty() ? null : s;
+      List<String> lines = Files.readAllLines(p, StandardCharsets.US_ASCII);
+      if (lines.isEmpty()) return null;
+      String key = isIdentityLine(lines.get(0))
+          ? (lines.size() > 1 ? lines.get(1).trim() : "")
+          : String.join("\n", lines).trim();
+      return key.isEmpty() ? null : key;
     } catch (IOException e) {
       return null;
     }
@@ -123,7 +143,8 @@ public final class InstanceRegistry {
 
   private void publishPublicKey() throws IOException, GeneralSecurityException {
     String pub = ClipCrypto.encodePublic(keys.getPublic());
-    Files.writeString(pubFile, pub + "\n", StandardCharsets.US_ASCII,
+    Files.writeString(pubFile, MAGIC + " " + VERSION + " " + host + "\n" + pub + "\n",
+        StandardCharsets.US_ASCII,
         StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
         StandardOpenOption.WRITE);
     filePerms(pubFile);
@@ -131,7 +152,11 @@ public final class InstanceRegistry {
 
   /**
    * Id delle istanze vive in questo momento (questa compresa). I lock rilasciati
-   * da processi morti vengono eliminati qui, come effetto collaterale.
+   * da processi morti <b>di questa macchina</b> vengono eliminati qui, come
+   * effetto collaterale. Un lock o una chiave di un altro host non viene mai
+   * toccato: la liveness di un'altra macchina non e' verificabile da qui, e
+   * l'id resta fra i vivi (prudenza: le clipboard che lo nominano non vengono
+   * raccolte).
    */
   public List<String> aliveIds() {
     List<String> out = new ArrayList<>();
@@ -145,6 +170,11 @@ public final class InstanceRegistry {
         if (name.endsWith(".lock")) {
           String other = name.substring(0, name.length() - ".lock".length());
           if (other.equals(id)) continue;
+          String otherHost = hostOfLock(f);
+          if (isForeign(otherHost)) {
+            out.add(other); // altra macchina: non si cancella e si considera viva
+            continue;
+          }
           if (isAlive(f)) out.add(other);
           else {
             deleteQuietly(f);
@@ -157,12 +187,56 @@ public final class InstanceRegistry {
         String name = f.getFileName().toString();
         if (!name.endsWith(".pub")) continue;
         String other = name.substring(0, name.length() - ".pub".length());
-        if (!other.equals(id) && !Files.exists(dir.resolve(other + ".lock"))) deleteQuietly(f);
+        if (other.equals(id) || Files.exists(dir.resolve(other + ".lock"))) continue;
+        if (isForeign(hostOfPub(f))) continue; // chiave di un'altra macchina: intatta
+        deleteQuietly(f);
       }
     } catch (IOException ignored) {
       // scansione best-effort: in caso di errore si tiene solo la propria istanza
     }
     return out;
+  }
+
+  /** True quando l'host letto dal file e' noto e diverso dal nostro. */
+  private boolean isForeign(String otherHost) {
+    return otherHost != null && !otherHost.isEmpty() && !otherHost.equals(host);
+  }
+
+  /** Scrive {@code MVSINST 1 <host>} nel lock e forza la visibilità su disco. */
+  private static void writeIdentity(FileChannel ch, String host) throws IOException {
+    byte[] line = (MAGIC + " " + VERSION + " " + host + "\n").getBytes(StandardCharsets.US_ASCII);
+    ByteBuffer b = ByteBuffer.wrap(line);
+    while (b.hasRemaining()) ch.write(b);
+    ch.force(true);
+  }
+
+  /** True quando la riga e' l'intestazione {@code MVSINST 1 ...}. */
+  private static boolean isIdentityLine(String line) {
+    if (line == null) return false;
+    String[] t = line.trim().split(" ", 3);
+    return t.length >= 2 && MAGIC.equals(t[0]) && VERSION.equals(t[1]);
+  }
+
+  /** Host registrato nel lock, oppure null per un file della versione precedente. */
+  static String hostOfLock(Path lock) {
+    return hostOf(lock);
+  }
+
+  /** Host registrato nella chiave pubblica, oppure null per un file vecchio. */
+  static String hostOfPub(Path pub) {
+    return hostOf(pub);
+  }
+
+  private static String hostOf(Path p) {
+    try {
+      if (!Files.isRegularFile(p)) return null;
+      List<String> lines = Files.readAllLines(p, StandardCharsets.US_ASCII);
+      if (lines.isEmpty() || !isIdentityLine(lines.get(0))) return null;
+      String[] t = lines.get(0).trim().split(" ", 3);
+      return t.length < 3 ? "" : t[2].trim();
+    } catch (IOException | RuntimeException e) {
+      return null;
+    }
   }
 
   private static boolean isAlive(Path f) {

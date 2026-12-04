@@ -24,9 +24,11 @@ import java.util.*;
  *       {@code LABEL*}: the traversal stops there, so a loop never spins.</li>
  * </ul>
  *
- * <p>Only real statements are read: comments (fixed format col 7 = '*' or '/')
- * and quoted literals are skipped, and an inline PERFORM (PERFORM VARYING /
- * UNTIL / n TIMES) is not a call.
+ * <p>Only real statements are read: comments (fixed format col 7 = '*' or '/'),
+ * debugging lines (col 7 = 'D' or 'd', still code), invalid indicator lines
+ * (a compilation error: the line is ignored), continuation lines (col 7 = '-':
+ * not a statement of their own) and quoted literals are skipped, and an inline
+ * PERFORM (PERFORM VARYING / UNTIL / n TIMES) is not a call.
  */
 public final class CobolTree {
   /** Safety net: a pathological program must not hang the editor. */
@@ -252,9 +254,16 @@ public final class CobolTree {
 
   /** True for a comment line: fixed format col 7 = '*' or '/', free format '*'. */
   public static boolean isComment(String line) {
-    if (line == null) return true;
-    if (line.length() > 6 && (line.charAt(6) == '*' || line.charAt(6) == '/')) return true;
-    return line.trim().startsWith("*");
+    return CobolFormat.isComment(line);
+  }
+
+  /**
+   * True when the line holds a real statement to scan: not a comment, not a
+   * continuation and not an invalid indicator line.
+   */
+  static boolean isCode(String line) {
+    return line != null && !CobolFormat.isComment(line)
+        && CobolFormat.kind(line) == CobolFormat.Kind.CODE;
   }
 
   /**
@@ -262,17 +271,18 @@ public final class CobolTree {
    *
    * <p>In the fixed format the statement lives in Area A/B, so the first six
    * columns (the sequence area) are ignored: they can hold blanks, a sequence
-   * number or a user comment. The seventh column is the indicator: a blank
-   * there means the fixed format, so the statement starts after it.
+   * number or a user comment. Column 7 is the indicator: a blank (or {@code D}
+   * for a debugging line) means the fixed format, so the statement starts after
+   * it, and columns 73+ are never scanned.
    *
    * <p>A free format program has no sequence area: there the statement starts
    * at the first non-blank character (a sequence number is still skipped).
    */
   static int stmtStart(String line) {
     if (line == null) return 0;
-    int n = line.length();
-    if (n > 6 && line.charAt(6) == ' ') { // fixed format: Area A starts at col 8
-      int i = 6;
+    int n = CobolFormat.codeEnd(line);
+    if (CobolFormat.isFixed(line)) { // fixed format: Area A starts at col 8
+      int i = 7;
       while (i < n && line.charAt(i) == ' ') i++;
       return i;
     }
@@ -290,7 +300,7 @@ public final class CobolTree {
 
   /** Word starting at {@code i}: {@code [start,end)} or null. */
   static int[] wordAt(String line, int i) {
-    int n = line.length();
+    int n = CobolFormat.codeEnd(line);
     if (i < 0 || i >= n || !Character.isLetter(line.charAt(i))) return null;
     int s = i;
     while (i < n && isWordChar(line.charAt(i))) i++;
@@ -301,9 +311,10 @@ public final class CobolTree {
   static int skipQuoted(String line, int i) {
     char q = line.charAt(i);
     int j = i + 1;
-    while (j < line.length()) {
+    int n = CobolFormat.codeEnd(line);
+    while (j < n) {
       if (line.charAt(j) == q) {
-        if (j + 1 < line.length() && line.charAt(j + 1) == q) { j += 2; continue; }
+        if (j + 1 < n && line.charAt(j + 1) == q) { j += 2; continue; }
         return j + 1;
       }
       j++;
@@ -328,7 +339,8 @@ public final class CobolTree {
    * (a section).
    */
   public static Def definition(String line) {
-    if (line == null || isComment(line)) return null;
+    if (!isCode(line)) return null;
+    int end = CobolFormat.codeEnd(line);
     int s = stmtStart(line);
     if (s > 10) return null; // Area B: a statement, not a label
     int[] w = wordAt(line, s);
@@ -337,11 +349,11 @@ public final class CobolTree {
     if (name.length() > 30) return null;
     if (KEYWORDS.contains(name.toUpperCase(Locale.ROOT))) return null;
     int i = w[1];
-    while (i < line.length() && line.charAt(i) == ' ') i++;
-    if (i < line.length() && line.charAt(i) == '.') return new Def(name, false);
-    if (line.regionMatches(true, i, "SECTION", 0, 7)) {
+    while (i < end && line.charAt(i) == ' ') i++;
+    if (i < end && line.charAt(i) == '.') return new Def(name, false);
+    if (i + 7 <= end && line.regionMatches(true, i, "SECTION", 0, 7)) {
       int after = i + 7;
-      if (after >= line.length() || !isWordChar(line.charAt(after))) return new Def(name, true);
+      if (after >= end || !isWordChar(line.charAt(after))) return new Def(name, true);
     }
     return null;
   }
@@ -357,20 +369,22 @@ public final class CobolTree {
 
   /** True when the line holds an EXIT statement that ends the paragraph. */
   public static boolean hasExit(String line) {
-    if (line == null || isComment(line)) return false;
+    if (!isCode(line)) return false;
+    int end = CobolFormat.codeEnd(line);
     int s = stmtStart(line);
     int[] w = wordAt(line, s);
     if (w == null || !line.substring(w[0], w[1]).equalsIgnoreCase("EXIT")) return false;
     // EXIT PERFORM closes an inline PERFORM, not the paragraph
     int i = w[1];
-    while (i < line.length() && line.charAt(i) == ' ') i++;
+    while (i < end && line.charAt(i) == ' ') i++;
     int[] w2 = wordAt(line, i);
     return w2 == null || !line.substring(w2[0], w2[1]).equalsIgnoreCase("PERFORM");
   }
 
   /** True when the line ends the program (STOP RUN / GOBACK). */
   public static boolean hasStopRun(String line) {
-    if (line == null || isComment(line)) return false;
+    if (!isCode(line)) return false;
+    int end = CobolFormat.codeEnd(line);
     int s = stmtStart(line);
     int[] w = wordAt(line, s);
     if (w == null) return false;
@@ -378,7 +392,7 @@ public final class CobolTree {
     if (word.equals("GOBACK")) return true;
     if (!word.equals("STOP")) return false;
     int i = w[1];
-    while (i < line.length() && line.charAt(i) == ' ') i++;
+    while (i < end && line.charAt(i) == ' ') i++;
     int[] w2 = wordAt(line, i);
     return w2 != null && line.substring(w2[0], w2[1]).equalsIgnoreCase("RUN");
   }
@@ -396,8 +410,8 @@ public final class CobolTree {
   public static void scanCalls(List<String> lines, int idx, int end, List<Call> out) {
     if (lines == null || idx < 0 || idx >= lines.size()) return;
     String line = lines.get(idx);
-    if (line == null || isComment(line)) return;
-    int i = stmtStart(line), n = line.length(); // the sequence area is ignored
+    if (!isCode(line)) return;
+    int i = stmtStart(line), n = CobolFormat.codeEnd(line); // cols 1-6 and 73+ are ignored
     while (i < n) {
       char c = line.charAt(i);
       if (c == '\'' || c == '"') { i = skipQuoted(line, i); continue; }
@@ -462,7 +476,7 @@ public final class CobolTree {
     for (int k = idx + 1; k <= last && k <= idx + 10; k++) {
       String l = lines.get(k);
       if (l == null) continue;
-      if (l.toUpperCase(Locale.ROOT).contains("END-EXEC")) break; // the end of the block
+      if (CobolFormat.upper(CobolFormat.codeArea(l)).contains("END-EXEC")) break; // the end of the block
       String prog = programOperand(l, 0);
       if (prog != null) return prog;
     }
@@ -472,14 +486,16 @@ public final class CobolTree {
   /** The content of the PROGRAM(...) operand of a line, or null. */
   static String programOperand(String line, int from) {
     if (line == null) return null;
-    String up = line.toUpperCase(Locale.ROOT);
-    int k = up.indexOf("PROGRAM", Math.max(0, from));
+    int n = CobolFormat.codeEnd(line);
+    int first = CobolFormat.isFixed(line) ? 7 : 0;
+    String up = line.substring(0, n).toUpperCase(Locale.ROOT);
+    int k = up.indexOf("PROGRAM", Math.max(Math.max(0, from), first));
     if (k < 0) return null;
     int p = k + 7;
-    while (p < line.length() && line.charAt(p) == ' ') p++;
-    if (p >= line.length() || line.charAt(p) != '(') return null;
+    while (p < n && line.charAt(p) == ' ') p++;
+    if (p >= n || line.charAt(p) != '(') return null;
     int close = line.indexOf(')', p);
-    if (close < 0) return null;
+    if (close < 0 || close >= n) return null;
     String name = line.substring(p + 1, close).trim();
     if (name.isEmpty()) return null;
     if ((name.startsWith("'") && name.endsWith("'")) || (name.startsWith("\"") && name.endsWith("\"")))
@@ -493,10 +509,11 @@ public final class CobolTree {
     char q = line.charAt(i);
     StringBuilder sb = new StringBuilder();
     int j = i + 1;
-    while (j < line.length()) {
+    int n = CobolFormat.codeEnd(line);
+    while (j < n) {
       char c = line.charAt(j);
       if (c == q) {
-        if (j + 1 < line.length() && line.charAt(j + 1) == q) { sb.append(q); j += 2; continue; }
+        if (j + 1 < n && line.charAt(j + 1) == q) { sb.append(q); j += 2; continue; }
         return sb.toString();
       }
       sb.append(c);
@@ -535,9 +552,8 @@ public final class CobolTree {
   /** Line of the PROCEDURE DIVISION, or -1. */
   public static int procedureDivision(List<String> lines) {
     for (int i = 0; i < lines.size(); i++) {
-      String l = lines.get(i);
-      if (l == null || isComment(l)) continue;
-      if (l.toUpperCase(Locale.ROOT).contains("PROCEDURE DIVISION")) return i;
+      if (CobolFormat.upper(CobolFormat.codeArea(lines.get(i))).contains("PROCEDURE DIVISION"))
+        return i;
     }
     return -1;
   }
@@ -545,10 +561,9 @@ public final class CobolTree {
   /** Value of PROGRAM-ID ("" when the program has none). */
   public static String programId(List<String> lines) {
     for (int i = 0; i < lines.size(); i++) {
-      String l = lines.get(i);
-      if (l == null || isComment(l)) continue;
-      String up = l.toUpperCase(Locale.ROOT);
-      int k = up.indexOf("PROGRAM-ID");
+      String l = CobolFormat.codeArea(lines.get(i));
+      if (l.isEmpty()) continue;
+      int k = CobolFormat.upper(l).indexOf("PROGRAM-ID");
       if (k < 0) continue;
       int i2 = k + "PROGRAM-ID".length();
       while (i2 < l.length() && l.charAt(i2) == ' ') i2++;

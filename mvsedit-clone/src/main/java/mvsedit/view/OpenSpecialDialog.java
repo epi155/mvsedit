@@ -45,6 +45,18 @@ public final class OpenSpecialDialog {
    */
   public static Result show(Component owner, String directory, String defaultCharset,
                             List<String> fileCharsets, List<String> hexCharsets) {
+    return show(owner, directory, defaultCharset, fileCharsets, hexCharsets, false);
+  }
+
+  /**
+   * Come {@link #show(Component, String, String, List, List)} ma con la
+   * casella <i>View</i> gia' selezionata (comando {@code VIEW}).
+   *
+   * @param viewDefault true per aprire in sola lettura salvo deselezione
+   */
+  public static Result show(Component owner, String directory, String defaultCharset,
+                            List<String> fileCharsets, List<String> hexCharsets,
+                            boolean viewDefault) {
     if (java.awt.GraphicsEnvironment.isHeadless()) return null;
 
     final List<String> textNames = OpenSpecialOptions.textCharsetNames(fileCharsets);
@@ -62,6 +74,7 @@ public final class OpenSpecialDialog {
     chooser.setDialogTitle(Messages.get("file.dialog.openSpecial"));
 
     JCheckBox view = new JCheckBox(Messages.get("open.special.view"));
+    view.setSelected(viewDefault);
     JCheckBox fixed = new JCheckBox(Messages.get("open.special.fixed"));
     JComboBox<String> charsets = new JComboBox<>();
     JTextField lrecl = new JTextField(String.valueOf(OpenSpecialOptions.DEFAULT_LRECL), 10);

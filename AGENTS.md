@@ -22,14 +22,17 @@ Reference material in the working tree (screenshots, IBM documentation,
 sample text and COBOL files, design notes) is **not** a build input and not part
 of the project. Refer to it generically in code, tests and docs:
 "screenshots provided", "IBM documentation", "reference examples". Do not add
-file names of that material to the documentation.
+file names of that material to the documentation. The only exceptions are the
+three documentation images in `mvsedit-clone/docs/` (`screenshot_mvsedit.png`,
+`screenshot_tree.png`, `screenshot_struct.png`): they are project assets,
+referenced by the module READMEs with a relative path.
 
 ## Commands
 
 Run from the repository root unless stated otherwise.
 
-- `mvn test` — headless suite of both modules (about 15 s): `mvsedit-clone`
-  ~1394 tests, `mvsedit-installer` 23 unit tests.
+- `mvn test` — headless suite of both modules (about 20 s): `mvsedit-clone`
+  ~1994 tests, `mvsedit-installer` 51 unit tests.
 - `mvn verify` — adds the installer integration test (`InstallIntegrationIT`,
   failsafe): a full install/uninstall in a temporary directory.
 - `mvn package` — both modules. The editor jar is **obfuscated** (R8): classes
@@ -210,7 +213,8 @@ publishes the artifacts.
 - `io.view` — `FileLineReader`, `LineIndexer`, `LineIndex`, `RowCache`,
   `ViewSession`, `OpenPolicy`, `FixedLineReader` (fixed records, O(1)), `RowText`.
 - `io.disk` — `DiskEditSession` (piece table: `SrcBlock` rows of the original +
-  `TxtBlock` cells; stable row ids; flags keyed by id; streaming save),
+  `TxtBlock` cells; `SortBlock`/`SortSource` for the lazy external SORT; stable
+  row ids; flags keyed by id; streaming save),
   `RowJournal` (append-only UTF-16BE journal, AES-128-GCM, in the swap directory),
   `DiskSpace` (swap/save free-space policy), `SwapLocation` (journal directory:
   `--swap-dir`, `MVSEDIT_SWAP_DIR`, default = `java.io.tmpdir` unless it is
@@ -220,19 +224,31 @@ publishes the artifacts.
   prompt is a `JDialog` built from a `JOptionPane`: it centres on
   the owner window when there is one, otherwise on the screen saved by
   `WindowPlace.screenFor` (the primary one is only the last fallback).
+- `sort` — the external SORT temporary files: `SortFiles` (encrypted `run`/`ord`
+  creation, permissions, stale cleanup), `SortRun` (block records), `Order` +
+  `ArrayOrder`/`StoreOrder` (permutation in memory or on disk).
 - `scroll` (`ScrollEngine`/`WheelScroll`), `prefix`
   (`PrefixParser`/`PrefixEngine`/`ShiftOps`/`ClipPaste`),
-  `primary` (`PrimaryParser`/`PrimaryEngine`/`Positions`/`ScanPump`), `edit`
+  `primary` (`PrimaryParser`/`PrimaryEngine`/`Positions`/`ScanPump`/
+  `StartSpec`/`TrimSpec`/`StructureSpec`), `edit`
   (`RectBlock`, `RectMark`, `FlowBlock`, `FlowMark`, `Selection`,
   `SelectionBlock`, `DeleteResult`, `WordSelect`, `WordNav`, `SysClip`, `ClipStore`,
   `ClipService`, `CutSpec`, `PasteSpec`, `ClipCrypto`, `InstanceRegistry`,
-  `ClipGc`, `ClipSession`).
+  `ClipGc`, `ClipSession`, `OpenFiles`, `PathRef`, `EditSpec`, `CopySpec`,
+  `CopyService`, `CreateSpec`, `CreateService`, `GridTyping`, `TrimText`).
 - `highlight` — one `Highlighter` per language (`COBOL`, `BMS`, `JCL`, `REXX`,
   `ISPF_PANEL`, `C/C++`, `Java`, `XML`, `HTML`, `YAML`, `JSON`, `SQL`, `Bash`,
   `Batch`, `Properties`, `CSS`, `JavaScript`, `TypeScript`, `LaTeX`) plus
   `LanguageDetect`, `Language`, `Highlighters`, `BlockState`, `HighlightCache`.
+  `LanguageDetect` also recognizes a pure copybook (a data level + a data
+  clause, no DIVISION) for a file without a known extension.
   `CobolKeywords` loads the COBOL reserved-word list from `/cobol-keywords.txt`.
-- `cobol` — `CobolTree`, `TreeText` (PERFORM/CALL/LINK tree).
+- `cobol` — `CobolTree`, `TreeText` (PERFORM/CALL/LINK tree), `CobolLayout`
+  (fixed-format copybook parser + record layout), `StructureSelect` (record and
+  boundary selection for STRUCT), `LayoutText` (the STRUCT table).
+- `diff` — `Diff` (pure line alignment and unified rendering), `DiffSource`
+  (disk side of Compare: text or fixed records, same charset/LRECL),
+  `CompareSpec` (operand of the `COMPARE` command).
 - `i18n` — `Messages`: localized popup text from the resource bundle `mvsedit`
   (English base + `mvsedit_it`), with `MessageFormat` parameters.
 - `control` — `EditController` (keyboard dispatcher + 3270 cursor/lock state
@@ -240,11 +256,11 @@ publishes the artifacts.
   `OpenPrompt`, `OpenSpecialOptions` (pure validation of View/Fixed/LRECL/
   charset and the merged charset list).
 - `view` — rendering: `EditFrame`, `EditPanel`, `BlockCaret`, `Fonts`,
-  `ScreenGeometry`, `ScreenGrid`, `TreeWindow`, `AppIcon`, `RowFlags`,
-  `HighlightCache`, `PosReadout`, `RecordWidth`, `CharsetSelectDialog`,
-  `HexView`, `MarkerRules`, `TabsRow`, `MaskRow`, `HelpText`, `TabBar`,
-  `TabModel`, `TabLabel`, `TabStripLayout`, `ColumnsIndicator`,
-  `OpenSpecialDialog`, ...
+  `ScreenGeometry`, `ScreenGrid`, `TreeWindow`, `StructureWindow`, `AppIcon`,
+  `RowFlags`, `HighlightCache`, `PosReadout`, `RecordWidth`,
+  `CharsetSelectDialog`, `HexView`, `MarkerRules`, `TabsRow`, `MaskRow`,
+  `HelpText`, `TabBar`, `TabModel`, `TabLabel`, `TabStripLayout`,
+  `ColumnsIndicator`, `OpenSpecialDialog`, ...
 - Resources: `help.txt`, `mvsedit.properties` / `mvsedit_it.properties`
   (popup text), `cobol-keywords.txt` (COBOL reserved words), `ispf-e-128.png`,
   `left-24.png`, `right-24.png`.
@@ -260,9 +276,12 @@ Swing components — the test suite never constructs a `JFrame`.
 - **Popup/dialog text is localized** from the Java resource bundles
   `mvsedit.properties` (English base) and `mvsedit_it.properties` (Italian),
   loaded by `mvsedit.i18n.Messages` with
-  `ResourceBundle.getBundle("mvsedit", locale)`. The three Help pages
-  (`HelpText`, keys `help.*`) follow the same rule: each body is one bundle
+  `ResourceBundle.getBundle("mvsedit", locale)`. The five Help pages
+  (`HelpText`, keys `help.*`: keys, line commands, primary commands, primary
+  extensions, about) follow the same rule: each body is one bundle
   value with `\n` line breaks, so the layout is part of the translation.
+  The About page interpolates the version (`{0}`) read from the jar manifest
+  by `mvsedit.AppVersion`, with `development` as the fallback outside a jar.
 - Use `Messages.get("key")` for plain text and `Messages.format("key", args)`
   for messages with parameters ({@code {0}}, {@code {1}}, ...). Add every new
   key to **both** bundles; `MessagesTest` checks that the key sets match.
@@ -381,11 +400,56 @@ Swing components — the test suite never constructs a `JFrame`.
   `closeTabWithSave` switches to the tab being closed only for the save dialogs
   and then restores the previous one (`closeTab(index, restore)`); when the
   active tab itself closes, the neighbour rule of `TabModel.remove` decides.
+- **`START` is a window command handled by the controller, like `MODEL`**:
+  `EditController.doCommandEnter` intercepts `START` before `PrimaryEngine`
+  because it opens a tab, not a buffer operation. `StartSpec` (pure, in
+  `mvsedit.primary`) parses `START [FB [n]] [charset]`: no operands inherit
+  charset + LRECL + fixed from the current tab (`charsetSave` for text,
+  `buf.getReadCharset()` for fixed), `V`/`VB` force text and `F`/`FB` fixed
+  with LRECL 80 when `n` is omitted (the `B` suffix is a no-op). A charset
+  alone keeps the current format and LRECL; text requires
+  `CharsetRules.selectable(FILE)` (no EBCDIC/UTF-16/stateful), fixed requires
+  `FixedCharsets.fixedValue` (single-byte one-to-one, group-A EBCDIC gets
+  `-B`), and the **inherited** charset is revalidated the same way (an error
+  in the status bar and no tab, e.g. `START F` from a UTF-8 tab). The new tab
+  is empty (`addTab`), then `applyOpeningCharset(cs, fixed ? cs : null)` runs
+  even without an explicit charset, because `addTab` starts from the global
+  preferences and would not inherit the current tab's charset; for fixed it
+  also aligns `Charset Hex`, `FIND X'..'` and the hex nibbles. The tab's
+  LRECL/format are set on the fresh `Buffer` (`setFixedLrecl` for fixed, which
+  makes it a file attribute that `setLrecl`/`LRECL` refuse to change later).
+- **`EDIT`/`VIEW` are window commands handled by the controller**: like
+  `START`, `EditController.doCommandEnter` intercepts them before
+  `PrimaryEngine`. `EditSpec` (pure, in `mvsedit.edit`) parses
+  `[path] [CHARSET nome]`; the charset is text-only (`CharsetRules.selectable(
+  FILE)`, no EBCDIC/UTF-16/stateful) because fixed records still come from
+  `Open Special`. `PathRef` (pure) strips paired quotes, expands `~`/`~/...`,
+  resolves a relative path against the active tab's directory (`baseFor(file)`,
+  home when the tab has none) and normalizes; a path of blanks is null. An
+  operand that is a directory opens `OpenSpecialDialog` on it (the `View` box
+  preselected for `VIEW`); a missing path only reports `File not found` and
+  opens no tab. `EditController.replaceableTab(Buffer, Path)` is the tab rule:
+  no file, not dirty, and no row with text (a row of spaces counts, a single
+  empty row does not). An existing EDIT tab is switched to; `VIEW` prefers an
+  existing VIEW tab and then an EDIT tab. The explicit charset is applied to
+  the new tab through `OpenSpecialOptions`; without it the active tab's
+  `charsetSave` is inherited when still text-selectable, else the active
+  `Charset File` (a fixed tab can hold EBCDIC there). No operation is allowed
+  in VIEW, where `ViewPolicy` lists `EDIT`/`VIEW` as read-only-safe.
 - **The paint must stay O(visible rows), not O(file)**: read row flags from the
   line (`RowFlags`, never a whole-buffer `boolean[]`) and let `HighlightCache`
   keep the highlighter state per line. A repaint on a 100k-line file cost 30 ms
   (4 snapshots of the flags + re-lexing from line 0 + counting the pending
   rows); it is now ~0.9 ms. Do not reintroduce a per-paint scan of the buffer.
+  **Each painted row is read once**: `EditPanel.paintComponent` builds a
+  `paintTexts` map for the duration of the pass and `rowText(row)` serves the
+  data line, the two hex rows of the same record and the highlighter from it (a
+  disk EDIT decrypts the journal at every `buf.text(row)`, so the same record
+  used to cost three reads). `HighlightCache.tokens` takes an optional
+  `IntFunction<String>` for exactly this; rows outside the window are still read
+  from the buffer to carry the block state and are **not** retained, so the map
+  (and the memory) stays bound to the visible page. Outside the paint
+  `paintTexts` is null and `rowText` falls back to `buf.text`.
 - **Undo is a delta log, not a buffer snapshot**: `Buffer.snapshot()` opens a
   step; `undo()`/`redo()` apply the recorded inverse/forward operations.
   Structural changes are recorded by the list returned by `Buffer.getLines()`
@@ -402,6 +466,28 @@ Swing components — the test suite never constructs a `JFrame`.
   (tests assert it stays small on a huge buffer). In-memory EDIT keeps the whole
   file; EDIT on disk keeps the untouched rows in the original file and only the
   changed ones in the piece table/journal.
+- **`REDO` is a clone extension**: ISPF has no redo, so the primary command
+  `REDO` (and `Ctrl+Shift+Z` / `Edit > Redo`) re-applies the last undone change
+  through the same `doRedo()` path (`denyIfView`, `Buffer.redo()`,
+  `afterUndoRedo`). `PrimaryEngine` also recognizes it as a fallback so it can
+  be tested headless; it is not in the VIEW whitelist, so in a VIEW it blocks
+  the keyboard like the other editing commands.
+- **Bulk deletes go through `Buffer.removeRows(from, count)`**: DD..DD, D[n],
+  `DELETE`, a CUT/MOVE block and the Text-mode `FlowBlock.delete` remove a
+  whole range in one undo op and one piece-table drop
+  (`DiskEditSession.removeRange` removes the covering blocks, so deleting
+  millions of original rows costs one block, not one remove per row). Never
+  loop `getLines().remove` over a range: `PrefixEngine.applyDelete` used to do
+  that (plus `rows.contains(i)`, O(n²)) and a 10M-row DD froze the editor at
+  100% CPU. A single remove keeps up to `MAX_UNDO_DELETE_ROWS` = 100 000
+  pre-images; a larger one calls `discardUndoForLargeChange()` (history
+  dropped, buffer stays dirty, status `- too large for UNDO`), because a step
+  from before the deletion could no longer reach the saved content.
+- **A lone `DD` is pending, like `CC`/`MM`**: the first `Enter` keeps it in the
+  prefix area, so the block works when the two marks are screens apart (F7/F8)
+  or when a `LOCATE`/`FIND` runs on the same `Enter` (prefix commands run
+  first). `D` is the single-row delete. Repeating the same lone `DD` does not
+  delete a line; `RESET COMMAND` drops it.
 - **The modified flag follows the undo timeline, not just the last edit**: each
   closed step gets a monotonic `state` id (`0` = loaded content), `currentState`
   is the state on screen, `cleanState` the one written by SAVE
@@ -434,6 +520,63 @@ Swing components — the test suite never constructs a `JFrame`.
   `windowWidth` between `MIN_WIDTH` and `MAX_WIDTH`. The old fixed 900x600 and
   `Fonts.grid()` ignored the user's font choice; do not reintroduce them.
   `columns` and `windowWidth` are pure and tested headless.
+- **COBOL fixed-format reading is shared**: `CobolFormat` classifies every
+  line for `CobolLayout` (STRUCT) and `CobolTree` (TREE/JTREE). Columns 1-6 and
+  73+ are ignored; column 7 is the indicator: blank = code, `D`/`d` = debugging
+  line (still code), `*`/`/` = comment, `-` = continuation, any other character
+  = compilation error (the whole line is ignored). `CobolLayout.codeArea` is
+  the fixed-only extraction used by STRUCT: never free format (a level at
+  column 1 is not code) and a `*` in columns 1-6 is sequence area, not a
+  comment. `CobolTree` also reads free-format programs: a line is fixed when
+  columns 1-6 hold only blanks/digits or column 7 holds an indicator, otherwise
+  it is free (a `*` in column 1 is a free-format comment), and every scan is
+  limited to column 72 in the fixed format (`stmtStart`, `wordAt`,
+  `programOperand`, `literalContent`, `programId`, `procedureDivision`).
+  `TREE` skips a continuation line (it is not an independent statement);
+  `STRUCT` appends its segment to the previous logical statement without a
+  space.
+- **`STRUCT`/`STRUCTURE` are the COBOL layout of a copybook, not a GOTO**:
+  `EditController.tryStructure` intercepts them like `TREE` (so they work in
+  VIEW); `StructureSpec` (pure) parses `[group-01] [labela labelb]`,
+  `StructureSelect` (pure) selects the record and its boundaries, `CobolLayout`
+  parses the data entries, `LayoutText` renders the table and
+  `StructureWindow` shows it read-only. Only a **level-01** name is accepted (a
+  05/77 name and an 88 are errors); the first occurrence in the label range
+  (the whole file without labels) is used. Without a name the range must
+  contain exactly one level-01 record, otherwise the command reports
+  `STRUCT: name required (N level-01 records)`. The labels only limit the
+  search: the structure runs from the record to the next level 01, the next
+  level 77, a `SECTION`/`DIVISION` header or the end of the file, and only that
+  half-open range is parsed (`CobolLayout.parseRange`), so a `COPY` before the
+  record or after the next one does not matter while a `COPY` inside the
+  structure refuses the command. The source is read in the **fixed format**
+  (see the shared bullet above): columns 1-6 are ignored, column 7 is the
+  indicator, columns 8-72 are the code and columns 73+ are ignored
+  (`CobolLayout.codeArea` is the only extraction). Do not reintroduce
+  free-format parsing: a level at column 1 is not code. Pictures are normalized
+  by `CobolLayout.normalizePicture`, the only normalization point: the repeat
+  counts always lose their non-significant leading zeros (`9(00013)` →
+  `9(13)`) and a plain picture (`S 9 X A N G V P` only) is compressed to the
+  parenthesized form (`9999999999999V99` → `9(13)V9(2)`); an edited picture
+  keeps its symbols and separators and only its counts are normalized. Sizes
+  are computed from the normalized picture. `OCCURS` goes in the
+  clauses column, `LEN` is one occurrence and `END` is the last byte of all the
+  occurrences. `SYNC` is reported and never applied; 66/88 entries are not
+  storage (an 88 name has its own message). `CobolLayout` sizes `COMP` 2/4/8,
+  `COMP-3` (digits+2)/2, `COMP-1`/`COMP-2` 4/8 (the `COMPUTATIONAL-1/2/3`
+  aliases are equivalent), `BINARY-*` 1/2/4/8, `NATIONAL`/`DISPLAY-1` and
+  `PIC G` two bytes per position, `SIGN LEADING SEPARATE`/`SIGN TRAILING
+  SEPARATE` one more (embedded overpunch none) and `POINTER`/`INDEX` 4. `BIT`
+  and `OBJECT REFERENCE` are explicitly unsupported (`??`, zero length), never
+  a guessed size. The `TYPE` column uses the **File Manager codes**:
+  `AN` alphanumeric (`PIC X`/`A`), `ZD` zoned decimal (`PIC 9`/`S9`, edited
+  pictures), `BI` binary (`COMP`/`COMP-4`/`COMP-5`/`BINARY-*`), `PD` packed
+  decimal (`COMP-3`/`PACKED-DECIMAL`), `FP` floating point (`COMP-1`/`COMP-2`),
+  `DB` DBCS (`PIC G`/`DISPLAY-1`), `NA` national (`PIC N`/`NATIONAL`), `GR`
+  group, `PT` pointer, `IX` index and `??` unsupported/unknown. `DISPLAY-1` is
+  kept separate from `NATIONAL` in `usageOf` so the two codes stay distinct.
+  Do not reintroduce a fixed 900x600 window:
+  `StructureWindow.columns` sizes the frame like `TreeWindow`.
 - VIEW keeps memory constant: only the shown rows are in memory (plus a bounded
   record cache and a window of highlighter states). A jump into a never-read
   area beyond 20000 rows restarts from a neutral state instead of reading the
@@ -454,10 +597,21 @@ Swing components — the test suite never constructs a `JFrame`.
   charset is one-to-one (or a group-A `-B` variant) and the file is too large
   for the in-memory EDIT; a row over `DiskEditSession.MAX_EDIT_LINE_BYTES`
   falls back to VIEW after indexing (`EditController.diskReady`). The swap
-  journal is deleted on close; `save`
-  streams every row into `AtomicFile.writeText` (atomic temp+rename) and, when
-  the rename fails because the file is still open (Windows), closes the reader,
-  rewrites the temp file, moves it and rebases the session on the saved file.
+  journal is deleted on close; `save` writes every row into a temp file in the
+  target's directory (`FileAttributes.tempFile`), checks the size and the
+  attributes and only then moves it atomically. Only a **move** failure is
+  retried, and only when the target is the session's own file
+  (`Files.isSameFile`): the reader is closed and the **same** temp is moved
+  again (Windows keeps the file busy). If the second move also fails the reader
+  is reopened, so the original rows stay readable, and the second exception is
+  thrown with the first as suppressed; a write/size/attribute error is never
+  retried and leaves the reader open. Saving to another path never closes the
+  reader and never rebases. A successful retry rebases the session on the saved
+  file: the new baseline is opened first, then every per-id row state
+  (excluded, ruler/bnds/tabs/mask/hex, `TE`, pending `I`/`I[n]`, labels,
+  `=CHG>`) is migrated from the old row order to `enc(row)` and only then are
+  the piece table and `nextId` reset, so flags follow the text and the old
+  positive ids are not inherited by later inserts.
   If the journal cap or the disk runs out, the text simply stays in memory: the
   edit is never lost. The journal is **encrypted**: every record is
   AES-128-GCM with a random 16-byte key generated per session, never persisted,
@@ -474,7 +628,13 @@ Swing components — the test suite never constructs a `JFrame`.
   private). In a shared directory (`/tmp`) the journal is created with
   `Files.createTempFile` (`O_EXCL`, random `edit-<pid>-*.jrnl`), so another
   user cannot pre-create a file or symlink with that name. No AES/GCM provider
-  means no journal (text stays in memory), never plaintext.
+  means no journal (text stays in memory), never plaintext. A read that fails
+  (corrupt/truncated record, failed tag) is **not** an exception thrown at the
+  editor: the row reads as empty and the session sets `textLost`, and
+  `save`/`saveFixed` then refuse to write (`edit journal read failed`) and
+  delete the temp file, so a damaged journal can never replace real text with
+  blank rows in the target. The flag is sticky: the lost text does not come
+  back.
 - **The large-file prompt has three outcomes**: `OpenPrompt.Choice`
   (`VIEW`, `EDIT`, `CANCEL`) with `open.disk.view`/`open.disk.edit`/
   `open.disk.cancel`; `View` and `Edit` stay English in every locale, only
@@ -505,14 +665,160 @@ Swing components — the test suite never constructs a `JFrame`.
   longer exist.
 - **The in-memory EDIT budget is per window, not per file**: with tabs
   `OpenPolicy` subtracts `Buffer.memoryBytes()` of the other tabs (in-memory
-  text + undo, VIEW cache budgets, disk-edit text) from the 55% heap before
+  text + undo/redo, VIEW cache budgets, disk-edit text + its undo/redo) from
+  the 55% heap before
   applying the `1.2 * size + 1800 * lines + 64 MiB` formula. `memoryBytes()` is
   a conservative estimate, not an exact count; `OpenPrompt.open/openFixed` and
   `Adapters.loadAsync` take `usedBytes` and `openTabs`, and the controller
-  computes them (`Replace` excludes the buffer it is about to discard). VIEW
+  computes them (`Replace` excludes the buffer it is about to discard). The
+  undo estimate (`undoBytes`) counts the redo deck too, because after an undo
+  the step still holds its pre-images — that is where an EDIT-on-disk deletion
+  keeps the removed rows. VIEW
   caches are also split: `OpenPolicy.viewCacheBytes` gives
   `min(64 MiB, heap/16)/tabs`, at least 4 MiB. This is what keeps N tabs from
   each assuming 55% of the heap and from caching 64 MiB apiece.
+- **An open file is tracked against external changes, never overwritten
+  silently**: two pure helpers own the logic. `FileStamp` captures identity
+  (`toRealPath`, falling back to the absolute normalized path for a file that
+  does not exist yet), `fileKey`, size and `mtime`, and `FileStamp.compare`
+  returns `UNCHANGED`/`MODIFIED`/`DELETED`/`UNREADABLE` (two missing or two
+  unreadable stamps count as unchanged, so polling does not spam). `FileWatch`
+  keeps the last stamp per canonical identity and `poll()` emits one event per
+  file that really changed. `FileMonitor` (daemon, `DEFAULT_INTERVAL_MS` = 2000)
+  polls off the EDT, refcounts each identity (two tabs on one file share a
+  single `stat`), delivers on the EDT and is closed in `shutdown`. The periodic
+  task is **lazy**: it is created by the first `track` (`ensureRunning`) and
+  cancelled by the last `untrack` (`stopWhenIdle`), so a window with no tab does
+  not wake the thread every interval for an empty list (`isPolling` exposes the
+  state to the tests); `pollNow` still works while idle. Polling is
+  preferred to `WatchService`: it works on NFS/SMB and does not miss the inode
+  replacement of the atomic save. Each `EditController.Tab` keeps `identity`,
+  `stamp`, `ignoredStamp` (last state accepted with Keep), `promptedStamp`
+  (already shown), `diskChanged` and the `restoreTop/Left/Row/Col` of a reload;
+  `trackTab` runs after the first `switchTab` and in `addTab`, `retrackTab` on
+  Open/Replace/Save As and `markSaved` after every successful save path.
+  `FileConflict` (pure) builds the action list: `RELOAD` first for a clean
+  buffer, `KEEP` first for a dirty one, no `Reload` for a deleted/unreadable
+  file, then `SAVE_AS` and `CANCEL`; labels and messages come from the
+  `file.conflict.*` keys. `checkBeforeSave` re-captures the stamp before every
+  write and prompts when it differs from `ignoredStamp` (else `stamp`), so a
+  change the monitor missed cannot be destroyed; `Keep` only allows that one
+  save, a later change prompts again. The stamp carried by a `FileMonitor` event
+  is only an indication: it was captured off the EDT and a `SAVE` may have
+  aligned the tab in the meantime, so `onDiskChanged` calls the pure
+  `freshDiskChange` (same `sameStamp` rules as the comparison) and **re-captures**
+  the file, prompting only if the current state differs from `ignoredStamp` and
+  `stamp`. `reloadTab` reopens the file with the tab's read charset, format and
+  VIEW/EDIT mode (`editLarge=true`, no large-file prompt), keeps the position
+  and restarts undo from the reloaded baseline; it reports `DONE`/`CANCELLED`/
+  `FAILED`, so a cancelled reload is never mistaken for a successful one (the
+  caller says the change stays pending / the save is aborted, and a failed
+  reload keeps its own message).
+  Only the active tab prompts; a background change is stored and asked on
+  `switchTab`. Inside one window the duplicate guard (`editingTab`, canonical
+  identity + `fileKey`, VIEW tabs excluded) blocks a second EDIT of the same
+  file.
+- **Cross-window coordination is advisory, through `~/.mvsedit/open`**:
+  `OpenFiles` (`mvsedit.edit`, headless-testable with an injected directory and
+  liveness supplier) keeps one `<instanceId>.files` per window with the
+  canonical paths of its EDIT tabs (VIEW tabs are not registered: they cannot
+  overwrite anything). Each write is a temp file + `ATOMIC_MOVE`, `0600` in a
+  `0700` directory, one path per line with `\\`, `\n`, `\r` escaped; the header
+  carries the host, so two machines sharing a home do not warn each other.
+  Liveness is the `FileLock` of `InstanceRegistry` (the same one as the
+  clipboard), never a PID: `otherOwners` deletes the files of dead instances
+  and stray `.tmp` files on every scan. Because a window can start while a scan
+  is running, neither `collectIn` nor `otherOwners` deletes an entry without
+  re-reading the alive list once: a fresh window must not lose its own
+  `<id>.files`. `OpenFiles.collect()` is the explicit
+  GC of the directory: it runs when the registry is created (`get()`) and in
+  `close()`, removing the `.files` of dead instances **of this host** (a crash
+  leaves them behind) and `.tmp` files older than `TMP_MAX_AGE_MS` = 1 h (a
+  fresh one may be another window's atomic write in progress). Files whose
+  header names another host are never touched: local liveness says nothing
+  about them. `EditController.trackTab`/`retrackTab`/
+  `closeTab`/`shutdown` keep the entry in sync (Open, Replace, Save As, reload),
+  and `crossWindowOk` asks `OpenElsewhere` before an EDIT open when another live
+  window has the file; since the other window is another JVM it cannot be
+  brought forward, so the dialog offers `Open Anyway`/`Cancel` and defaults to
+  Cancel. `VIEW` requests skip the check. The clipboard session provides the
+  registry (`ClipSession.baseDir()`, `ClipSession.registry()`); if it is
+  unavailable the registry is null and only the in-window guard remains.
+- **Compare is a read-only diff, never a merge**: `FileConflict.Action.COMPARE`
+  sits after Reload/Keep (only for a modified file), and
+  `askConflictDecision` opens `DiffWindow` and re-asks, so comparing never
+  resolves the conflict by itself. `DiffSource.read` reads the disk side with
+  the tab's read charset (fixed: same LRECL, records without trailing `0x00`)
+  up to 32 MiB, and `DiffSource.fromBuffer` reads the editor side with the same
+  limits: it refuses more than `MAX_LINES` rows **before** materializing them
+  and stops after the same 32 MiB of characters, so a 10M-row EDIT-on-disk tab
+  is refused instead of being copied into a list. `Diff` aligns the rows with an
+  exact Hirschberg LCS up to `MAX_CELLS` = 40M (positional fallback above it),
+  refuses more than `MAX_LINES` = 200k rows, and `render` produces a unified
+  diff with line numbers and `@@` hunks (3 lines of context). `DiffWindow` is a
+  read-only `JTextArea` with the editor font, selectable/copyable, `Esc` closes;
+  its body goes through `DiffWindow.cap` (20k lines, 4 MiB of characters) so
+  the `StringBuilder` + `String` + `Document` copies stay bounded, with the
+  localized `diff.truncated` note from the controller when it really cut
+  something (the summary is computed on the full diff). `Diff.rows`/`summary`/
+  `render`, `DiffSource.fromBuffer` and `DiffWindow.cap/width/height/columns`
+  are pure and unit-tested.
+- **The `COMPARE` primary command is the same diff, editor vs a chosen file**:
+  `EditController.doCommandEnter` intercepts it before `PrimaryEngine` (like
+  `EDIT`/`VIEW`). `CompareSpec` (pure) parses `COMPARE [path]` (one path,
+  quoted paths allowed; no `TEXT`/`FIXED` operands). Without a path the
+  controller opens a native file chooser from `startDir()`; with a path it uses
+  `PathRef` (active tab directory, `~`, quotes) and refuses a missing or
+  non-regular file. The comparison is homogeneous with the active tab: text
+  uses the tab's `getReadCharset()` and `lrecl = 0`; fixed uses the same LRECL
+  and strips trailing `0x00` (`DiffSource.read`). The editor side goes through
+  `DiffSource.fromBuffer` first, so an oversized buffer is refused without
+  reading the target. The result is shown in `DiffWindow` (read-only, `Esc`);
+  identical files only report `No differences with <name>`, and a read error or
+  the line/byte cap is a status message. The command never changes the buffer
+  or the file; `ViewPolicy` already lists it as read-only-safe.
+- **`COPY` puts an external file into the buffer** (ISPF semantics: it is not a
+  save and not `SAVE AS`): `EditController.doCommandEnter` intercepts it like
+  `CUT`/`PASTE`, because it consumes the `A`/`B` line commands, and refuses it
+  in VIEW. `CopySpec` (pure) parses `COPY [path] [AFTER|BEFORE label]
+  [CHARSET name]`: one path (quotes for spaces), one destination, and a
+  text-only charset (`CharsetRules.selectable(FILE)`); `ASCII`/`EBCDIC`/`UTF8`
+  are refused because they are families, not charsets. Without a path the
+  controller opens a native chooser from `startDir()`; a path goes through
+  `PathRef` (active tab directory, `~`, quotes). The file is read as text with
+  the explicit charset or the tab's `getReadCharset()` (`DiffSource.read(...,
+  lrecl = 0)`, same 32 MiB / 200k-row cap), so a fixed tab still copies text
+  lines. `CopyService` (pure) validates everything before touching the buffer:
+  a source line that does not fit a fixed tab's LRECL refuses the whole command
+  (`COPY would exceed FIXED record of N bytes`, never a truncation), and the
+  destination is a label (`.ZF`/`.ZL` included) or `A`/`B`/`A[n]`/`B[n]` marks
+  (only A/B: `O`/`OO` belong to PASTE); an empty buffer (`size() == 0`) needs no
+  destination, a non-empty one without one is an error. Label and marks
+  together are an error, like PASTE. A successful COPY is one undo step and
+  consumes the marks; a failed one keeps them for correction. Pending
+  `I[n]`/`TS`/`TE` blocks are closed first with `closePendingAndRemap`,
+  exactly like CUT/PASTE.
+- **`CREATE`/`REPLACE` write a file from a selection, they do not change the
+  target tab**: `EditController.doCommandEnter` intercepts them before
+  `PrimaryEngine`. `CreateSpec` (pure) parses `CREATE|REPLACE [path] [labela
+  labelb] [CHARSET name]`; `CreateService.select` (pure) resolves the inclusive
+  label range, the `C`/`CC`/`M`/`MM` marks through `PrefixEngine.cutSource`, or
+  the whole buffer when there is neither (like CUT). Range and marks together
+  are an error; an `M` selection is a move, so the rows are removed from the
+  buffer as one undo step **only after** a successful write. `CreateService.
+  write` is atomic (`AtomicFile.writeText`, or `writeRecords` with
+  `FixedRecordAdapter` for a fixed tab) and `replace=false` throws
+  `FileAlreadyExistsException` when the target exists. A target equal to the
+  current file is refused with "use SAVE", a file open for EDIT in another tab
+  (`editingTab`) or in another live window (`OpenFiles.otherOwners`) is refused
+  too; a VIEW tab of the same file does not block. The explicit `CHARSET` is a
+  text charset for a text tab (`CharsetRules.selectable(FILE)`) and a fixed
+  one-to-one name for a fixed tab (`FixedCharsets.fixedValue`); without it the
+  tab's Charset File (text) or read charset (fixed) is used. `ViewPolicy` allows
+  CREATE/REPLACE in VIEW for a `C`/range selection; the controller refuses
+  `M`/`MM` there. A failed command keeps the marks for correction, a successful
+  one consumes them; pending `I[n]`/`TS`/`TE` blocks are closed first with
+  `closePendingAndRemap`.
 - In a VIEW a row is materialized up to 4 MB; beyond that the head is shown and
   the open message says so.
 - Fixed records (`--lrecl`) are independent of VIEW: `Buffer.fixedLrecl > 0`
@@ -544,14 +850,15 @@ Swing components — the test suite never constructs a `JFrame`.
   the reader with `ViewSession.startFixed` (no index, row `i` at `i * LRECL`),
   `srcText` uses `ViewSession.logicalText` (real bytes, no synthetic padding,
   trailing `0x00` stripped) and `Buffer.rowBytes` asks `DiskEditSession.rowBytes`
-  for an untouched record. `saveFixed`/`saveFixedClosed` stream the records
-  through `FixedRecordAdapter.record` + `AtomicFile.writeRecords`: an untouched
-  `SrcBlock` record is copied byte for byte (a short last record is
+  for an untouched record. `saveFixed` streams the records through
+  `FixedRecordAdapter.record` and the same temp/attributes/size/move path as
+  `save` (including the close-retry and the state-migrating rebase): an
+  untouched `SrcBlock` record is copied byte for byte (a short last record is
   zero-padded), a `TxtBlock` row is encoded and padded to LRECL, and a row that
   no longer fits or an unmappable character is an explicit error that leaves
-  the original file untouched. The rename-failure path (Windows) closes the
-  reader, rewrites the temp file and rebases on the saved file with
-  `ViewSession.startFixed` (`rebaseOnFixed`). The status message says
+  the original file untouched. The rename-failure path (Windows) reopens the
+  reader on failure and rebases on success with `ViewSession.startFixed`
+  (`rebaseOnFixed`). The status message says
   `N records`.
 - **Fixed EDIT is binary**: each on-disk record is exactly LRECL bytes, encoded
   with the read charset and padded with `0x00`, with no line terminator;
@@ -753,6 +1060,58 @@ Swing components — the test suite never constructs a `JFrame`.
   and distinct unmappable characters keep a deterministic order. Keys are
   computed once per row per field before the O(n log n) sort; the comparator
   never encodes. `SortKey` is pure and headless-testable.
+- **A large `SORT` in EDIT on disk is an external merge, never a rewritten
+  buffer**: `SortPolicy.decide` returns `IN_MEMORY`, `EXTERNAL` (only disk
+  EDIT) or `REFUSE`; `PrimaryEngine.sortExternal` reads the range through
+  `ExternalSort.Rows` (`b.text`, `b.isExcluded` for X/NX) in `chunkRows`
+  blocks, writes each block to an encrypted `SortRun` in the swap directory
+  and k-way merges them (`MAX_FANIN` 32). The permutation is an `Order`:
+  `ArrayOrder` (`int[]`, 4 byte/row) while it fits `orderBudget`, otherwise
+  `StoreOrder` (pages of 1024 `int`, AES-128-GCM, nonce = page offset, AAD =
+  page index, small LRU cache; `indexOf` is O(n)). `SortSpace.plan` decides
+  between runs with keys and runs with only `pos` (keys recomputed during the
+  merge); when neither fits it reports `SORT: not enough swap space`
+  (`SortSpace.RESERVE` 64 MiB, `FACTOR` 2.5). The temporary files
+  (`sort-<pid>-*.run/.ord`, `0600` in a `0700` dir, `Files.createTempFile`)
+  carry no clear text; `SortFiles.cleanStale` removes the files of dead
+  processes at open and `close`/release deletes the live ones. Do not
+  reintroduce plaintext runs or a `byte[]` per row.
+- **The external SORT result is applied lazily by the piece table**:
+  `DiskEditSession.installSort(from, to, order, left, right)` replaces the
+  range with one `SortBlock`, which composes each output row
+  `prefisso(base[o]) + medio(base[order[o]]) + suffisso(base[o])` exactly like
+  the in-memory BOUNDS path; the text is never written into the journal and
+  the ids/flags of a row are those of the middle row (`idAt`). BOUNDS can be
+  partial: prefix and suffix stay with the output slot, only the middle moves.
+  A `SortBlock` is split/removed like any block and `SortSource` refcounts it;
+  the last unref closes the `Order`, frees the source cells (only the
+  never-materialized ones clear their flags — a materialized row has a real
+  cell with the same id) and lets the nested `SortBlock`s of a previous SORT
+  release their own sources. `setText` on a sorted row materializes that one
+  row into a normal cell (`materializeSortRow`) and marks the source position
+  `taken`. `adoptReader`/`close` close the orders without touching the flags
+  (the save path remaps them); `memoryBytes()` includes the order. The
+  external path calls `Buffer.discardUndo()` (the SORT is not recorded row by
+  row) and reports `Sorted - too large for UNDO`; Esc reports
+  `Sort interrupted` and leaves the buffer untouched. Saving to another path
+  does not rebase, so the block (and its temp file) lives until the range is
+  removed or the tab closes; that is by design.
+- **`TRIM` is a two-pass command over the logical text**: `TrimSpec` (pure)
+  parses `TRIM [labela labelb] [X|NX]` (whole file without operands, hyphenated
+  ranges, `.ZFIRST`/`.ZLAST`), and `TrimText` (pure) decides the trailing
+  blanks. Only `0x20` counts: a tab is content, and `NULLS ON` formal padding
+  is not text, so it is never touched. The first pass counts the rows that
+  change and estimates the undo pre-images; with nothing to change the command
+  reports `No trailing blanks` **without** opening an undo step, so a pending
+  redo survives. Above `PrimaryEngine.MAX_UNDO_TRIM_ROWS` = 100 000 changed
+  rows or the undo budget the history is dropped before applying
+  (`discardUndo`, `... - too large for UNDO`), like the external SORT. The
+  apply pass goes through `Buffer.setText` (one undo step, delta log), so the
+  row flags and the pending `I[n]`/`TS`/`TE` blocks stay valid. The scan pump
+  makes it interruptible: an Esc in the first pass changes nothing, one in the
+  second keeps the rows already trimmed and says `(interrupted)`. Fixed
+  records are refused (the padding is `0x00`, the record length is fixed) and
+  VIEW blocks the command through `ViewPolicy`.
 - **RESET operands**: `ResetSpec` (pure) parses `RESET`/`RES` in any operand
   order (`CHANGE`, `COMMAND`, `ERROR`, `EXCLUDED`, `FIND`, `HIDE`, `LABEL`,
   `SOURCE`, `SPECIAL`, `ALL`) plus an inclusive range of two labels or two
@@ -778,7 +1137,8 @@ Swing components — the test suite never constructs a `JFrame`.
   only place that decides the selection and mutates the buffer, `ClipPaste`
   only applies A/B/O/OO marks or an explicit position. `Positions` is the
   single label/position resolver (also used by `PrimaryEngine`); `.ZFIRST`/
-  `.ZLAST` are positions, `.ZCSR` is not supported. A `CUT` with no marks and
+  `.ZLAST` are positions (the ISPF aliases `.ZF`/`.ZL` work too), `.ZCSR` is
+  not supported. A `CUT` with no marks and
   no range copies the whole file, excluded rows included; `X`/`NX` filter the
   selection; a move (`M/MM`) removes only the rows actually copied. `APPEND`
   re-snapshots the recipients so a late joiner can read the clip after a
@@ -795,28 +1155,43 @@ Swing components — the test suite never constructs a `JFrame`.
 - **Clipboard lifetime is per session and the body is encrypted**:
   `InstanceRegistry` proves liveness with a `FileLock` per instance
   (`~/.mvsedit/inst/<pid>-<random>.lock`) and publishes the instance public
-  key in `<id>.pub`, not with a PID (reuse would be wrong). Every instance
+  key in `<id>.pub`, not with a PID (reuse would be wrong). Both files start
+  with `MVSINST 1 <host>`: a shared home may be mounted on several machines, and
+  the liveness of a foreign instance cannot be checked here, so a foreign lock
+  is **never** deleted and its id counts as alive (prudent: clips naming it are
+  not collected) and a foreign `.pub` is left alone. Files without the header
+  (previous version) are treated as local; `publicKeyB64` still reads their bare
+  key. Every instance
   generates an ephemeral EC P-256 key pair at start-up; the private key never
-  touches the disk. `ClipStore` writes a v3 header
-  (`ISRCLIP 3 <lines> <creator> <host> <recipientCount>`) followed by one
+  touches the disk. `ClipStore` writes a v4 header
+  (`ISRCLIP 4 <lines> <creator> <host> <recipientCount>`) followed by one
   `R <id> <ephemeralPub> <wrapIv> <wrappedKey>` line per recipient, an `IV`
   line and the AES-128-GCM body (`D` Base64 chunks). The content key is random
   per save and wrapped for each recipient with ECDH-ES (ephemeral key + SHA-256
   KDF + AES-GCM); the header is the body AAD, so a metadata edit fails the
   tag. The recipients are the instances alive at save time.
+  **The body is binary-safe per row**: each logical row is written on one
+  physical line with `\\`, `\n` and `\r` escaped (`ClipStore.encodeRow`), so a
+  fixed record keeps its 0x0A/0x0D bytes. It used to replace them with spaces
+  (`clean`), which silently corrupted `CUT`/`PASTE` on fixed records; never
+  reintroduce a line-based cleaning. `bodyBytes` counts the escaped form.
   `ClipStore.readableBySession` refuses a clip whose recipients do not include
   the current instance: a window opened after the CUT is a late joiner and
   cannot read it until a window that can (i.e. one of the recipients) re-saves
   it with `CUT ... APPEND`/`REPLACE`, which refreshes the recipient list.
   `ClipGc` deletes a clip whose recipients are all dead (or that has no
-  recipients), skips clips whose host differs, and removes v1/v2/corrupt files
-  (plain text of an older version). `ClipSession` is the process singleton: it
-  runs the GC at start-up and at exit, releasing its own lock before the exit
-  pass (otherwise it would keep its own clips alive forever). A crash skips
-  the hook; the next start-up GC removes the orphans. If the registry cannot be
-  created (read-only home) `ClipStore.defaultStore` falls back to a per-process
-  key pair, so clips are still encrypted but not shared and are collected at
-  the next start.
+  recipients), skips clips whose host differs, and removes v1/v2/v3/corrupt
+  files (older versions, whose v3 body lost the control bytes). `ClipSession` is
+  the process singleton: it runs the GC at start-up and at exit, releasing its
+  own lock before the exit pass (otherwise it would keep its own clips alive
+  forever). The singleton does not keep a closed session: `close()` releases
+  lock and key, removes its shutdown hook and clears the static, so a later
+  request opens a fresh one (two windows in one JVM, tests); `openAt` closes the
+  registry if start-up fails halfway. A crash skips the hook; the next
+  start-up GC removes the orphans.
+  If the registry cannot be created (read-only home) `ClipStore.defaultStore`
+  falls back to a per-process key pair, so clips are still encrypted but not
+  shared and are collected at the next start.
 - **Long scans are cooperatively cancellable**: `FIND`, `FIND ALL`,
   `CHANGE ALL` and `EXCLUDE ALL` call the injected `PrimaryEngine.Pump` every
   `SCAN_PUMP_ROWS` (1000) rows; `true` means "Esc pressed, stop here like at
@@ -833,6 +1208,12 @@ Swing components — the test suite never constructs a `JFrame`.
   the replacements already made in the second pass, `EXCLUDE ALL` keeps the
   rows already hidden; the messages end with `interrupted` /
   `(interrupted)`. Tests install no pump, so the scan runs to the end.
+- **A regular expression is compiled once per command**: `FindSpec.regexPattern`
+  caches the compiled `Pattern` (invalid ones stay a parse error), so
+  `FIND R'..'`/`RC'..'` no longer recompiles it for every row or every match
+  (`FindMatcher.lengthAt` is called per hit and used to pay `Pattern.compile`
+  each time). A new `FIND`/`RFIND` parses a new spec, so the cache cannot go
+  stale across commands; `readNeedle` resets it when the string changes.
 - **The scan progress is flushed, not just repainted**: the scan owns the EDT,
   so an asynchronous `repaint()` would only be painted after it ends. The
   `PrimaryEngine` progress callback calls `EditFrame.setStatus` +
@@ -865,7 +1246,11 @@ antialias (default `HRGB`), window place, `charset.find` (Charset Hex, default
 lists (`charset.hex.list`, `charset.file.list`).
 
 - Not preferences, but user state written outside the preferences: the
-  internal CUT/PASTE buffers in `~/.mvsedit/clip/`, and the EDIT-on-disk journal
+  internal CUT/PASTE buffers in `~/.mvsedit/clip/`, the open-files registry in
+  `~/.mvsedit/open/` (one `<instanceId>.files` per live window, EDIT tabs only;
+  removed on exit, dead entries and stale `.tmp` files collected by
+  `OpenFiles.collect()` at startup and exit), and the
+  EDIT-on-disk journal
   in the swap directory (one `edit-*.jrnl` per open buffer, deleted on close;
   stale journals of dead processes are removed when a new one is opened, both
   in the current directory and in `~/.mvsedit/swap` when that is not the one in
@@ -904,13 +1289,14 @@ lists (`charset.hex.list`, `charset.file.list`).
 - Internal CUT/PASTE buffers are per-user files under `~/.mvsedit/clip/*.clip`
   (atomic write, `0600` in a `0700` directory) precisely so they are shared
   across those separate JVMs; they are NOT the system clipboard and not part of
-  the file. The v3 header records creator, host and the recipients; the body is
+  the file. The v4 header records creator, host and the recipients; the body is
   AES-128-GCM with a per-save content key, wrapped for each recipient with
-  ECDH-ES (EC P-256). The instance locks and public keys live in
+  ECDH-ES (EC P-256), and each row is escaped (`\\`, `\n`, `\r`) so a fixed
+  record keeps its 0x0A/0x0D bytes. The instance locks and public keys live in
   `~/.mvsedit/inst/`. The files are session data, not preferences: `ClipGc`
   removes them when no live instance can read them (at start-up and exit) and
-  `PASTE ... DELETE` removes one on request. v1/v2 plain-text clips are removed
-  at the first start of the new version.
+  `PASTE ... DELETE` removes one on request. v1/v2/v3 clips are removed at the
+  first start of the new version.
 
 ## Testing conventions
 
@@ -933,8 +1319,9 @@ lists (`charset.hex.list`, `charset.file.list`).
 | `README.md` (root) | English | user | project overview, modules, quick start, docs index |
 | `mvsedit-clone/README.md` | English | user | the editor: presentation and features, no internals |
 | `mvsedit-clone/README_it.md` | Italian | user | translation of the module README |
+| `mvsedit-clone/docs/` | — | user | documentation screenshots used by the module READMEs (editor, TREE, STRUCT) |
 | `mvsedit-installer/README.md` | English | user | installer options and behaviour |
-| `mvsedit-clone/src/main/resources/help.txt` | English | user | condensed quick reference (summary of the manual); the key, line-command and primary-command popup texts live in `view/HelpText.java` |
+| `mvsedit-clone/src/main/resources/help.txt` | English | user | condensed quick reference (summary of the manual); the key, line-command, primary-command, primary-extension and About popup texts live in `view/HelpText.java` |
 | `CHANGELOG.md` (root) | English | user/developer | release history (Keep a Changelog) |
 | `AGENTS.md` (this file) | English | developer/AI | build, architecture, invariants, conventions |
 

@@ -134,9 +134,24 @@ public final class HighlightCache {
    * @param last the last row to carry the state to (the last wanted row)
    */
   public Map<Integer, List<Token>> tokens(Buffer buf, Language lang, Set<Integer> need, int last) {
+    return tokens(buf, lang, need, last, null);
+  }
+
+  /**
+   * Come {@link #tokens(Buffer, Language, Set, int)} ma con una sorgente di
+   * testo esplicita: il paint la usa per leggere una sola volta la riga
+   * dipinta (un EDIT su disco la decifra dal journal) invece di rileggerla
+   * dopo l'highlighting. La sorgente viene chiamata solo per le righe che
+   * servono; nessun testo fuori dalla finestra viene trattenuto.
+   *
+   * @param textOf testo della riga, oppure null per {@code buf.text}
+   */
+  public Map<Integer, List<Token>> tokens(Buffer buf, Language lang, Set<Integer> need, int last,
+                                          java.util.function.IntFunction<String> textOf) {
     Map<Integer, List<Token>> out = new HashMap<>();
     if (buf == null || lang == null || lang == Language.NONE || lang == Language.AUTO) return out;
     if (need == null || need.isEmpty()) return out;
+    java.util.function.IntFunction<String> text = textOf == null ? buf::text : textOf;
     if (language != lang) clear();              // the state belongs to the lexer
     language = lang;
     highlighter = Highlighters.forLanguage(lang);
@@ -159,9 +174,9 @@ public final class HighlightCache {
       // in VIEW il testo non cambia (sola lettura): non c'e' niente da
       // invalidare. Se cambia il numero di righe la sessione e' un'altra.
       if (bufSize != viewRows) { forgetView(); viewRows = bufSize; }
-      tokensView(buf, need, first, to, out);
+      tokensView(need, first, to, out, text);
     } else {
-      tokensEdit(buf, need, first, to, bufSize, out);
+      tokensEdit(buf, need, first, to, bufSize, out, text);
     }
     return out;
   }
@@ -170,7 +185,8 @@ public final class HighlightCache {
   // EDIT: prefisso, il testo e' immutabile e si confronta per identita'
   // ---------------------------------------------------------------------
   private void tokensEdit(Buffer buf, Set<Integer> need, int first, int last,
-      int bufSize, Map<Integer, List<Token>> out) {
+      int bufSize, Map<Integer, List<Token>> out,
+      java.util.function.IntFunction<String> textOf) {
     if (size > bufSize) size = bufSize;         // the buffer shrank
     ensure(bufSize);
     // 1. the first changed line truncates the cache: the state after it changed
@@ -181,7 +197,7 @@ public final class HighlightCache {
     int start = Math.min(first, size);
     BlockState work = start > 0 ? after[start - 1].copy() : new BlockState();
     for (int i = start; i <= last && i < bufSize; i++) {
-      String text = buf.text(i);
+      String text = textOf.apply(i);
       List<Token> toks = highlighter.tokens(text, work);
       lexed[i] = text;
       BlockState prev = i > 0 ? after[i - 1] : null;
@@ -205,8 +221,8 @@ public final class HighlightCache {
   // ---------------------------------------------------------------------
   // VIEW: finestra limitata + checkpoint sparsi
   // ---------------------------------------------------------------------
-  private void tokensView(Buffer buf, Set<Integer> need, int first, int last,
-      Map<Integer, List<Token>> out) {
+  private void tokensView(Set<Integer> need, int first, int last,
+      Map<Integer, List<Token>> out, java.util.function.IntFunction<String> textOf) {
     int start;
     BlockState work;
     boolean exact;   // lo stato di partenza e' quello vero del file
@@ -243,7 +259,7 @@ public final class HighlightCache {
     for (int i = start; i <= last; i++) {
       // il checkpoint i-esimo e' lo stato ALL'INIZIO della riga i
       if (exact && i > 0 && i % checkpointStep == 0) putCheckpoint(i, work.copy());
-      String text = buf.text(i);
+      String text = textOf.apply(i);
       List<Token> toks = highlighter.tokens(text, work);
       if (need.contains(i)) out.put(i, toks);
       BlockState afterI = prev.sameAs(work) ? prev : work.copy();

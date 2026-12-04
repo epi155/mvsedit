@@ -53,7 +53,9 @@
           <!-- ricostruisci sempre il jar: il contenuto di classesDirectory cambia
                a seconda del profilo attivo (normale o output di R8) -->
           <forceCreation>true</forceCreation>
-          <archive><manifest><mainClass>mvsedit.App</mainClass></manifest></archive>
+          <archive><manifest><mainClass>mvsedit.App</mainClass>
+            <addDefaultImplementationEntries>true</addDefaultImplementationEntries>
+          </manifest></archive>
         </configuration>
       </plugin>
     </plugins>

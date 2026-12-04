@@ -231,6 +231,18 @@ public class SortCommandTest {
     assertEquals("b", text(b, 2));
   }
 
+  @Test public void anOversizedSortIsRefusedInsteadOfOOM() {
+    String[] rows = new String[20_000];
+    java.util.Arrays.fill(rows, "X".repeat(80));
+    Buffer b = buf(rows);
+    PrimaryEngine e = new PrimaryEngine();
+    e.heap = () -> 1_000_000L; // budget minimo: 16 MiB, la stima e' piu' alta
+    PrimaryEngine.Outcome o = e.exec(b, "SORT", 20, 72);
+    assertFalse(o.ok);
+    assertTrue(o.message.contains("too large"), o.message);
+    assertEquals("X".repeat(80), text(b, 0)); // nulla e' stato toccato
+  }
+
   @Test public void anEmptyBufferIsSafe() {
     Buffer b = new Buffer();
     PrimaryEngine.Outcome o = sort(b, "SORT");

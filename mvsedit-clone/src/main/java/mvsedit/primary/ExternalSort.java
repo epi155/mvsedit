@@ -1,0 +1,364 @@
+package mvsedit.primary;
+
+import mvsedit.sort.Order;
+import mvsedit.sort.SortFiles;
+import mvsedit.sort.SortRun;
+
+import java.io.IOException;
+import java.nio.charset.Charset;
+import java.nio.file.FileStore;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.PriorityQueue;
+
+/**
+ * Merge sort esterno del comando SORT per un buffer in EDIT su disco.
+ *
+ * <p>Il percorso in memoria costruisce una chiave per ogni riga e tiene tutte
+ * le pre-immagini undo: su un file da milioni di righe e' un OOM. Qui le righe
+ * vengono lette a blocchi: ogni blocco e' ordinato e scritto in un run cifrato
+ * ({@link SortRun}); i run vengono poi fusi a gruppi (k-way, stabile) fino a
+ * produrre la sola permutazione finale ({@link Order}). Il testo non viene mai
+ * riscritto: la permutazione viene applicata pigramente dalla piece table.
+ *
+ * <p>La stabilita' e' quella del SORT in memoria: a parita' di chiavi vince la
+ * posizione originale piu' bassa ({@code pos} crescente come spareggio). Le
+ * chiavi sono costruite una volta per riga con il <i>Charset Hex</i>; se lo
+ * spazio su disco non basta, i run conservano i soli {@code pos} e le chiavi
+ * vengono ricalcolate dal buffer durante il merge.
+ *
+ * <p>Headless: non tocca Swing e non conosce il buffer, solo
+ * {@link Rows}/{@link Feedback}.
+ */
+public final class ExternalSort {
+  /** Run fusi in un solo passo: oltre, si fanno passi intermedi. */
+  public static final int MAX_FANIN = 32;
+  /** Righe fra due controlli di interruzione. */
+  public static final int PUMP_ROWS = 1000;
+  /** Righe minime di un blocco (sotto, troppi run). */
+  static final int MIN_CHUNK = 1000;
+  /** Righe massime di un blocco (limita gli array del blocco). */
+  static final int MAX_CHUNK = 2_000_000;
+
+  /** Accesso alle righe del range: posizione locale, partecipazione e testo. */
+  public interface Rows {
+    int size();
+
+    boolean participates(int local);
+
+    String text(int local);
+  }
+
+  /** Avanzamento e interruzione (Esc). */
+  public interface Feedback {
+    void progress(long done, long total);
+
+    boolean cancelled();
+
+    Feedback NONE = new Feedback() {
+      @Override public void progress(long done, long total) { }
+      @Override public boolean cancelled() { return false; }
+    };
+  }
+
+  /** Esito del merge: {@code order} oppure un errore/interruzione. */
+  public static final class Result {
+    public final Order order;
+    public final String error;
+    public final boolean cancelled;
+
+    private Result(Order order, String error, boolean cancelled) {
+      this.order = order;
+      this.error = error;
+      this.cancelled = cancelled;
+    }
+
+    static Result ok(Order o) { return new Result(o, null, false); }
+    static Result error(String m) { return new Result(null, m, false); }
+    static Result cancelled() { return new Result(null, null, true); }
+  }
+
+  private ExternalSort() {}
+
+  /** Spazio libero nella cartella di swap (0 se non determinabile). */
+  public static long freeBytes(Path dir) {
+    try {
+      FileStore fs = Files.getFileStore(dir);
+      return fs.getUsableSpace();
+    } catch (IOException | RuntimeException e) {
+      return 0;
+    }
+  }
+
+  /** Byte per riga di un blocco in memoria: chiavi, record e overhead. */
+  static long chunkRowBytes(int keyWidth) {
+    return 4L * Math.max(0, keyWidth) + 96L;
+  }
+
+  /** Righe per blocco in base al budget di memoria. */
+  static int chunkRows(long memoryBudget, int keyWidth) {
+    long perRow = chunkRowBytes(keyWidth);
+    long n = perRow <= 0 ? MAX_CHUNK : memoryBudget / perRow;
+    if (n < MIN_CHUNK) n = MIN_CHUNK;
+    if (n > MAX_CHUNK) n = MAX_CHUNK;
+    return (int) n;
+  }
+
+  /**
+   * Esegue il merge esterno.
+   *
+   * @param dir          cartella dei file temporanei (swap)
+   * @param rows         righe del range, in ordine originale
+   * @param fields       campi di ordinamento
+   * @param charset      <i>Charset Hex</i> per le chiavi
+   * @param memoryBudget byte per il blocco in memoria e per l'ordine
+   * @param freeBytes    spazio libero nella cartella di swap
+   * @param fb           avanzamento e interruzione
+   */
+  public static Result sort(Path dir, Rows rows, List<SortSpec.Field> fields, Charset charset,
+                            long memoryBudget, long freeBytes, Feedback fb) {
+    return sort(dir, rows, fields, charset, memoryBudget, freeBytes,
+        orderBudget(memoryBudget), fb);
+  }
+
+  /**
+   * Variante con il budget dell'ordine esplicito (test: forza l'ordine su
+   * disco anche su range piccoli).
+   */
+  static Result sort(Path dir, Rows rows, List<SortSpec.Field> fields, Charset charset,
+                     long memoryBudget, long freeBytes, long orderBudget, Feedback fb) {
+    Feedback f = fb == null ? Feedback.NONE : fb;
+    int n = rows.size();
+    if (n <= 0) {
+      try {
+        return Result.ok(Order.writer(dir, 0, 0).finish());
+      } catch (IOException e) {
+        return Result.error("SORT: cannot create the temporary order");
+      }
+    }
+    int keyWidth = 0;
+    for (SortSpec.Field field : fields) {
+      keyWidth += Math.max(0, field.end - field.start + 1);
+    }
+    SortSpace.Plan space = SortSpace.plan(freeBytes, n, keyWidth);
+    if (space.mode == SortSpace.Mode.REFUSE) {
+      return Result.error("SORT: not enough swap space");
+    }
+    boolean withKeys = space.mode == SortSpace.Mode.KEYS;
+    // Il merito del merge deve essere conteggiato una volta sola per il progresso.
+    long total = 0;
+    for (int i = 0; i < n; i++) if (rows.participates(i)) total++;
+    if (total <= 1) {
+      try {
+        Order.Writer w = Order.writer(dir, n, orderBudget);
+        for (int o = 0; o < n; o++) w.set(o, o);
+        return Result.ok(w.finish());
+      } catch (IOException e) {
+        return Result.error("SORT: cannot create the temporary order");
+      }
+    }
+
+    int chunkRows = chunkRows(Math.max(1024, memoryBudget), keyWidth);
+    List<SortRun> runs = new ArrayList<>();
+    List<Entry> chunk = new ArrayList<>(Math.min(chunkRows, 65_536));
+    long done = 0;
+    try {
+      for (int local = 0; local < n; local++) {
+        if (!rows.participates(local)) continue;
+        String text = rows.text(local);
+        int[][] keys = keys(text, fields, charset);
+        chunk.add(new Entry(local, keys));
+        done++;
+        if (chunk.size() >= chunkRows) {
+          runs.add(writeRun(dir, fields, withKeys, chunk));
+          chunk = new ArrayList<>(Math.min(chunkRows, 65_536));
+        }
+        if (done % PUMP_ROWS == 0) {
+          f.progress(done, total);
+          if (f.cancelled()) return abort(runs, null);
+        }
+      }
+      if (!chunk.isEmpty()) runs.add(writeRun(dir, fields, withKeys, chunk));
+      chunk = null;
+
+      while (runs.size() > MAX_FANIN) {
+        List<SortRun> next = new ArrayList<>();
+        try {
+          for (int i = 0; i < runs.size(); i += MAX_FANIN) {
+            List<SortRun> group = new ArrayList<>(
+                runs.subList(i, Math.min(runs.size(), i + MAX_FANIN)));
+            next.add(mergeToRun(dir, group, fields, charset, withKeys, rows, f));
+          }
+        } catch (IOException | RuntimeException e) {
+          for (SortRun r : next) r.close();
+          throw e;
+        }
+        for (SortRun r : runs) r.close();
+        runs = next;
+        if (f.cancelled()) return abort(runs, null);
+      }
+
+      Order order = finalMerge(dir, runs, n, fields, charset, withKeys, rows, f,
+          orderBudget);
+      for (SortRun r : runs) r.close();
+      return Result.ok(order);
+    } catch (Cancelled ignored) {
+      return abort(runs, null);
+    } catch (IOException | RuntimeException e) {
+      return abort(runs, Result.error("SORT: temporary file error"));
+    }
+  }
+
+  private static long orderBudget(long memoryBudget) {
+    return Math.min(64L * 1024 * 1024, Math.max(4L * 1024 * 1024, memoryBudget / 4));
+  }
+
+  private static Result abort(List<SortRun> runs, Result result) {
+    for (SortRun r : runs) r.close();
+    return result == null ? Result.cancelled() : result;
+  }
+
+  private static int[][] keys(String text, List<SortSpec.Field> fields, Charset charset) {
+    int[][] keys = new int[fields.size()][];
+    for (int k = 0; k < fields.size(); k++) {
+      SortSpec.Field field = fields.get(k);
+      keys[k] = SortKey.of(text, field.start, field.end, charset);
+    }
+    return keys;
+  }
+
+  private static int compare(int[][] a, int posA, int[][] b, int posB,
+                             List<SortSpec.Field> fields) {
+    for (int k = 0; k < fields.size(); k++) {
+      int c = SortKey.compare(a[k], b[k]);
+      if (c != 0) return fields.get(k).asc ? c : -c;
+    }
+    return Integer.compare(posA, posB); // stabile: la posizione originale vince
+  }
+
+  private static SortRun writeRun(Path dir, List<SortSpec.Field> fields, boolean withKeys,
+                                  List<Entry> chunk) throws IOException {
+    chunk.sort((x, y) -> compare(x.keys, x.pos, y.keys, y.pos, fields));
+    SortRun run = SortRun.create(dir, fields.size(), withKeys);
+    try {
+      for (Entry e : chunk) run.write(e.pos, e.keys);
+      run.finishWriting();
+      return run;
+    } catch (IOException | RuntimeException e) {
+      run.close();
+      throw e;
+    }
+  }
+
+  /** Una riga del blocco in memoria. */
+  private static final class Entry {
+    final int pos;
+    final int[][] keys;
+
+    Entry(int pos, int[][] keys) {
+      this.pos = pos;
+      this.keys = keys;
+    }
+  }
+
+  /** Stato di un cursore nel merge: record corrente e chiavi (anche ricalcolate). */
+  private static final class Node {
+    final SortRun.Cursor cursor;
+    final SortRun.Record record;
+    final int[][] keys;
+
+    Node(SortRun.Cursor cursor, SortRun.Record record, int[][] keys) {
+      this.cursor = cursor;
+      this.record = record;
+      this.keys = keys;
+    }
+  }
+
+  private static SortRun mergeToRun(Path dir, List<SortRun> group,
+                                    List<SortSpec.Field> fields, Charset charset,
+                                    boolean withKeys, Rows rows, Feedback fb)
+      throws IOException {
+    SortRun out = SortRun.create(dir, fields.size(), withKeys);
+    try {
+      PriorityQueue<Node> pq = openCursors(group, fields, charset, withKeys, rows);
+      long done = 0;
+      Node first;
+      while ((first = pq.poll()) != null) {
+        out.write(first.record.pos, first.keys);
+        done++;
+        if (done % PUMP_ROWS == 0) {
+          if (fb.cancelled()) throw new Cancelled();
+        }
+        advance(pq, first, fields, charset, withKeys, rows);
+      }
+      out.finishWriting();
+      return out;
+    } catch (IOException | RuntimeException e) {
+      out.close();
+      throw e;
+    }
+  }
+
+  private static Order finalMerge(Path dir, List<SortRun> runs, int n,
+                                  List<SortSpec.Field> fields, Charset charset,
+                                  boolean withKeys, Rows rows, Feedback fb,
+                                  long orderBudget) throws IOException {
+    Order.Writer writer = Order.writer(dir, n, orderBudget);
+    try {
+      PriorityQueue<Node> pq = openCursors(runs, fields, charset, withKeys, rows);
+      for (int o = 0; o < n; o++) {
+        if (!rows.participates(o)) {
+          writer.set(o, o);
+          continue;
+        }
+        Node node = pq.poll();
+        if (node == null) throw new IOException("sort merge exhausted");
+        writer.set(o, node.record.pos);
+        advance(pq, node, fields, charset, withKeys, rows);
+        if (o % PUMP_ROWS == 0) {
+          if (fb.cancelled()) {
+            writer.abort();
+            throw new Cancelled();
+          }
+        }
+      }
+      return writer.finish();
+    } catch (IOException | RuntimeException e) {
+      writer.abort();
+      throw e;
+    }
+  }
+
+  private static PriorityQueue<Node> openCursors(List<SortRun> runs,
+                                                 List<SortSpec.Field> fields, Charset charset,
+                                                 boolean withKeys, Rows rows)
+      throws IOException {
+    PriorityQueue<Node> pq = new PriorityQueue<>(Math.max(1, runs.size()),
+        (x, y) -> compare(x.keys, x.record.pos, y.keys, y.record.pos, fields));
+    for (SortRun run : runs) {
+      SortRun.Cursor c = run.cursor();
+      SortRun.Record r = c.next();
+      if (r == null) continue;
+      int[][] keys = r.keys != null ? r.keys : keys(rows.text(r.pos), fields, charset);
+      pq.add(new Node(c, r, keys));
+    }
+    return pq;
+  }
+
+  private static void advance(PriorityQueue<Node> pq, Node node,
+                              List<SortSpec.Field> fields, Charset charset,
+                              boolean withKeys, Rows rows) throws IOException {
+    SortRun.Record r = node.cursor.next();
+    if (r == null) return;
+    int[][] keys = r.keys != null ? r.keys : keys(rows.text(r.pos), fields, charset);
+    pq.add(new Node(node.cursor, r, keys));
+  }
+
+  /** Interruzione richiesta dall'utente (Esc). */
+  static final class Cancelled extends RuntimeException {
+    Cancelled() { super("cancelled", null, false, false); }
+  }
+}

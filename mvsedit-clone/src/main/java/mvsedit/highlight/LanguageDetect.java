@@ -47,6 +47,7 @@ public final class LanguageDetect {
   public static Language fromContent(Buffer buf) {
     if (buf == null) return Language.NONE;
     int checked = 0;
+    boolean copybookEntry = false, copybookClause = false;
     for (int i = 0; i < buf.size() && checked < 40; i++) {
       String t = buf.text(i).trim();
       if (t.isEmpty()) continue;
@@ -54,6 +55,11 @@ public final class LanguageDetect {
       String u = t.toUpperCase();
       if (u.contains("IDENTIFICATION DIVISION") || u.contains("PROGRAM-ID")
           || u.contains("WORKING-STORAGE") || u.contains("PROCEDURE DIVISION")) return Language.COBOL;
+      // A pure COBOL copybook has no divisions: recognize a data description
+      // entry (level + name, optional fixed-format sequence number) together
+      // with a data clause, and let the language be COBOL when both appear.
+      if (u.matches("^(\\d{1,6}\\s+)?\\d{1,2}\\s+[A-Z0-9_-]+.*")) copybookEntry = true;
+      if (u.matches(".*\\b(PIC|PICTURE|REDEFINES|OCCURS|USAGE)\\b.*")) copybookClause = true;
       if (u.contains("DFHMSD") || u.contains("DFHMDI") || u.contains("DFHMDF")) return Language.BMS;
       if (u.contains("/* REXX") || (u.startsWith("/*") && u.contains("REXX"))) return Language.REXX;
       if (u.startsWith(")ATTR") || u.startsWith(")BODY") || u.startsWith(")PANEL")
@@ -88,6 +94,7 @@ public final class LanguageDetect {
       // --- CSS: a rule with a selector, a property and a semicolon ---
       if (t.matches(".*\\{[^}]*:[^;{}]*;.*")) return Language.CSS;
     }
+    if (copybookEntry && copybookClause) return Language.COBOL;
     return Language.NONE;
   }
 

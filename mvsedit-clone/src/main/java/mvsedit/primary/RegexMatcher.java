@@ -9,21 +9,20 @@ import java.util.regex.Pattern;
  * manual lists ({@code . * ? + | \ [] [^] {m} {m,u} {m,} ()}). Case-insensitive
  * by default, exact with RC. Pure, no Swing.
  *
- * The pattern is compiled with {@link FindSpec#pattern}; callers must treat a
+ * The pattern is compiled with {@link FindSpec#pattern} and cached in the spec
+ * (one compile per command); callers must treat a
  * syntax error as a parse-time error (see FindSpec.readNeedle). Matches with
  * zero length are ignored so a repeat scan always makes progress.
  */
 public final class RegexMatcher {
   private RegexMatcher() {}
 
-  static int flags(FindSpec s) {
-    return s.caseSensitive ? 0 : (Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
-  }
-
-  /** Compiled pattern, or null when the expression does not compile. */
+  /**
+   * Pattern del comando, compilato una volta sola (cache nella {@link FindSpec}):
+   * una scansione su N righe non deve ricompilare l'espressione N volte.
+   */
   public static Pattern compile(FindSpec s) {
-    try { return Pattern.compile(s.pattern, flags(s)); }
-    catch (RuntimeException e) { return null; }
+    return s == null ? null : s.regexPattern();
   }
 
   /** Length of the match anchored at idx (0-based), or -1 when none starts there. */

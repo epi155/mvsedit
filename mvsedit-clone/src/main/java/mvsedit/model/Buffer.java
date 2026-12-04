@@ -14,6 +14,13 @@ public class Buffer {
   public static final int MAX_UNDO_FRAMES = 50;
   /** Memory the undo history may hold (pre-images and removed lines). */
   public static final long DEFAULT_UNDO_BUDGET = 64L * 1024 * 1024;
+  /**
+   * Righe massime che una singola cancellazione tiene come pre-immagine per
+   * l'undo. Oltre questa soglia la storia viene scartata (la cancellazione
+   * resta, ma non e' annullabile): clonare milioni di righe, soprattutto in
+   * EDIT su disco, bloccherebbe la session e consumerebbe tutta la memoria.
+   */
+  public static final int MAX_UNDO_DELETE_ROWS = 100_000;
 
   private final List<Line> lines = new ArrayList<>();
   /** {@link #getLines()}: the same list, but every structural change is
@@ -399,13 +406,13 @@ public class Buffer {
    * Stima della memoria heap occupata da questo buffer, usata dal controller
    * per togliere dai budget dei tab successivi (vedi
    * {@link mvsedit.io.view.OpenPolicy}). Non e' un conteggio esatto: testo
-   * UTF-16 (2 byte per char), un overhead per riga, la cronologia undo e, per
-   * VIEW / EDIT su disco, i budget delle sessioni. Headless e O(righe) solo
+   * UTF-16 (2 byte per char), un overhead per riga, la cronologia undo/redo e,
+   * per VIEW / EDIT su disco, i budget delle sessioni. Headless e O(righe) solo
    * per i buffer in memoria; VIEW e disco rispondono con i loro contatori.
    */
   public long memoryBytes() {
     if (view != null) return view.memoryBytes();
-    if (disk != null) return disk.memoryBytes();
+    if (disk != null) return disk.memoryBytes() + undoBytes();
     long n = 64L * lines.size() + undoBytes();
     for (Line l : lines) n += 2L * l.getText().length();
     return n;
@@ -430,6 +437,71 @@ public class Buffer {
   public void removeLine(int at) { getLines().remove(at); }
   /** Replace a row (SORT); recorded by the open undo step. */
   public void replaceLine(int at, Line l) { getLines().set(at, l); }
+
+  /**
+   * Cancella in blocco {@code count} righe a partire da {@code from}, in un
+   * solo passo di undo. E' il percorso delle cancellazioni grandi (DD..DD,
+   * D[n], DELETE): in memoria e' una sola {@code subList().clear()}, in EDIT su
+   * disco la piece table perde l'intervallo in O(blocchi) senza materializzare
+   * le righe originali.
+   *
+   * <p>Oltre {@link #MAX_UNDO_DELETE_ROWS} righe non si salvano le
+   * pre-immagini: la storia dell'undo viene scartata perche' un undo
+   * precedente non potrebbe comunque ricostruire lo stato senza le righe
+   * cancellate.
+   *
+   * @return {@code true} quando la cancellazione e' annullabile, {@code false}
+   *         quando la storia e' stata scartata
+   */
+  public boolean removeRows(int from, int count) {
+    if (view != null || count <= 0) return true;
+    int n = size();
+    if (from < 0) { count += from; from = 0; }
+    if (from < 0 || from >= n) return true;
+    if ((long) from + count > n) count = n - from;
+    if (count <= 0) return true;
+
+    if (count > MAX_UNDO_DELETE_ROWS) {
+      discardUndoForLargeChange();
+      if (disk != null) disk.removeRange(from, count);
+      else lines.subList(from, from + count).clear();
+      return false;
+    }
+
+    if (disk != null) {
+      List<Line> removed = new ArrayList<>(count);
+      for (int i = 0; i < count; i++) {
+        Line l = disk.line(from + i);
+        removed.add(l == null ? new Line("") : l.clone());
+      }
+      disk.removeRange(from, count);
+      recordRemoveRows(from, removed);
+    } else {
+      List<Line> removed = new ArrayList<>(lines.subList(from, from + count));
+      lines.subList(from, from + count).clear();
+      recordRemoveRows(from, removed);
+    }
+    return true;
+  }
+
+  /** La storia non puo' ricostruire una cancellazione troppo grande: si
+   *  riparte da qui, e il buffer resta modificato (lo stato pulito non e' piu'
+   *  raggiungibile). */
+  private void discardUndoForLargeChange() {
+    undo.clear();
+    redo.clear();
+    frame = null;
+    floorState = currentState;
+    stateLost = true;
+    refreshDirty();
+  }
+
+  /**
+   * Scarta la storia undo di una modifica che non registra pre-immagini per
+   * riga (il SORT esterno su disco): il buffer resta modificato e gli stati
+   * precedenti non sono piu' raggiungibili.
+   */
+  public void discardUndo() { discardUndoForLargeChange(); }
 
   /** Change the text of a row (marks it changed) and record the old text. */
   public void setText(int row, String text) { changeText(row, text, true); }
@@ -758,6 +830,15 @@ public class Buffer {
     frame.bytes += o.bytes();
   }
 
+  /** Una sola operazione per un intero intervallo rimosso (bulk delete). */
+  private void recordRemoveRows(int at, List<Line> removed) {
+    if (frame == null || removed.isEmpty()) return;
+    Op o = new Op(OP_REMOVE, at);
+    o.lines = removed;
+    frame.ops.add(o);
+    frame.bytes += o.bytes();
+  }
+
   private void recordReplace(int at, Line before, Line after) {
     if (frame == null) return;
     Op o = new Op(OP_REPLACE, at);
@@ -896,10 +977,16 @@ public class Buffer {
     floorState = 0;
   }
 
-  /** Estimated bytes held by the undo history (tests and diagnostics). */
+  /**
+   * Estimated bytes held by the undo/redo history (tests and diagnostics).
+   * Both directions count: after an undo the step lives in the redo deck but
+   * still holds its pre-images, and an EDIT-on-disk buffer's removed rows are
+   * exactly there.
+   */
   public long undoBytes() {
     long n = frame == null ? 0 : frame.bytes;
     for (UndoFrame f : undo) n += f.bytes;
+    for (UndoFrame f : redo) n += f.bytes;
     return n;
   }
 

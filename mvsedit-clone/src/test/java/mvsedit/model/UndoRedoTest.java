@@ -161,4 +161,27 @@ public class UndoRedoTest {
     assertTrue(b.undo());
     assertEquals(List.of("a"), texts(b));
   }
+
+  @Test public void bulkDeleteIsOneUndoStep() {
+    Buffer b = buf("a", "b", "c", "d", "e");
+    b.snapshot();
+    assertTrue(b.removeRows(1, 3));
+    assertEquals(List.of("a", "e"), texts(b));
+    assertTrue(b.undo());
+    assertEquals(List.of("a", "b", "c", "d", "e"), texts(b));
+  }
+
+  @Test public void aDeleteTooLargeForUndoDropsTheHistory() {
+    int n = Buffer.MAX_UNDO_DELETE_ROWS + 10;
+    Buffer b = new Buffer();
+    for (int i = 0; i < n; i++) b.getLines().add(new Line("row " + i));
+    b.snapshot();
+    b.setText(0, "changed"); // a step that would otherwise be undoable
+    b.snapshot();
+    assertFalse(b.removeRows(0, Buffer.MAX_UNDO_DELETE_ROWS + 5), "history must be dropped");
+    assertEquals(5, b.size());
+    assertTrue(b.isDirty());
+    assertFalse(b.undo(), "the huge delete is not undoable");
+    assertEquals(5, b.size(), "undo left the content alone");
+  }
 }

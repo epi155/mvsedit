@@ -111,7 +111,7 @@ public final class FlowBlock {
       return DeleteResult.refused("DELETE would exceed FIXED record of " + b.getLrecl() + " bytes");
     b.snapshot();
     b.setText(first, merged);
-    for (int r = last; r > first; r--) b.getLines().remove(r);
+    b.removeRows(first + 1, last - first);
     b.touch();
     return DeleteResult.done(first, firstFrom);
   }

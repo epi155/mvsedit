@@ -13,8 +13,9 @@ import java.util.Set;
  * registrati nel suo header. Quando nessuno dei destinatari e' piu' vivo la
  * chiave di contenuto non e' piu' ricostruibile (nessuna privata disponibile) e
  * la clipboard e' indecifrabile, quindi viene rimossa. Le clipboard legacy
- * (formato v1/v2, senza cifratura) vengono rimosse: sono testo in chiaro di una
- * versione precedente. Le clipboard create su un altro host non vengono
+ * (formato v1/v2/v3) vengono rimosse: sono testo in chiaro o corpo di una
+ * versione precedente (il v3 perdeva i byte 0x0A/0x0D nelle clipboard). Le
+ * clipboard create su un altro host non vengono
  * toccate, perche' la liveness dei loro destinatari non e' verificabile da qui.
  *
  * <p>Logica pura rispetto al filesystem (usa solo {@link ClipStore}), quindi
@@ -40,7 +41,7 @@ public final class ClipGc {
     for (String name : store.names()) {
       ClipStore.Header h = store.header(name);
       if (h == null || h.legacy) {
-        // file corrotto o formato v1/v2: testo in chiaro di una versione precedente
+        // file corrotto o formato precedente (v1/v2/v3)
         removed += delete(store, name);
         continue;
       }

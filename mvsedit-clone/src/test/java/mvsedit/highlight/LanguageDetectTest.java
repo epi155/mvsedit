@@ -116,6 +116,20 @@ public class LanguageDetectTest {
     assertEquals(Language.NONE, LanguageDetect.fromContent(buf("hello world")));
   }
 
+  @Test public void aPureCopybookIsRecognizedWithoutAnExtension() {
+    assertEquals(Language.COBOL, LanguageDetect.fromContent(buf(
+        "01 CUSTOMER-RECORD.",
+        "   05 CUST-ID PIC X(08).",
+        "   05 ADDRESS.",
+        "      10 STREET PIC X(25).")));
+    assertEquals(Language.COBOL, LanguageDetect.fromContent(buf(
+        "000100 01 R.",
+        "000200     05 A PIC X(4).")));
+    // a level entry alone is not enough, nor is a clause alone
+    assertEquals(Language.NONE, LanguageDetect.fromContent(buf("01 SOMETHING.")));
+    assertEquals(Language.NONE, LanguageDetect.fromContent(buf("PIC X(4)")));
+  }
+
   @Test public void precedence() {
     Buffer b = buf("       IDENTIFICATION DIVISION.");
     // override wins over everything

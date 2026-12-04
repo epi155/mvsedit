@@ -2,6 +2,7 @@ package mvsedit.io.disk;
 
 import mvsedit.io.Adapters;
 import mvsedit.model.Buffer;
+import mvsedit.model.Line;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -9,7 +10,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -173,5 +176,68 @@ class FixedDiskEditTest {
     assertEquals(2 * LRECL, saved.length);
     assertArrayEquals(rec("A", 0), Arrays.copyOfRange(saved, 0, LRECL));
     assertArrayEquals(rec("C", 0), Arrays.copyOfRange(saved, LRECL, 2 * LRECL));
+  }
+
+  @Test void aFailedRenameKeepsAFixedSessionReadable(@TempDir Path tmp) throws Exception {
+    Path f = tmp.resolve("f.dat");
+    byte[] original = concat(rec("A", 0), rec("B", 0));
+    Files.write(f, original);
+    DiskEditSession s = DiskEditSession.openFixed(f, StandardCharsets.ISO_8859_1, LRECL,
+        tmp.resolve("swap"), 1024 * 1024);
+    try {
+      s.setText(1, "BB", true);
+      s.setExcluded(1, true);
+      s.setMoverForTest((src, target) -> { throw new IOException("busy"); });
+      IOException e = assertThrows(IOException.class, () -> s.saveFixed(f, null));
+      assertEquals("busy", e.getMessage());
+      // lettore riaperto sul file originale, flag ancora sulla riga giusta
+      assertEquals("A", s.text(0));
+      assertEquals("BB", s.text(1));
+      assertTrue(s.isExcluded(1));
+      assertTrue(s.hasChangedRows());
+      assertArrayEquals(original, Files.readAllBytes(f));
+    } finally {
+      s.close();
+    }
+  }
+
+  @Test void aFixedRenameRetriedWithTheReaderClosedRebases(@TempDir Path tmp) throws Exception {
+    Path f = tmp.resolve("f.dat");
+    Files.write(f, concat(rec("A", 0), rec("B", 0)));
+    DiskEditSession s = DiskEditSession.openFixed(f, StandardCharsets.ISO_8859_1, LRECL,
+        tmp.resolve("swap"), 1024 * 1024);
+    try {
+      s.setText(1, "BB", true);
+      s.insert(2, new Line("C"));
+      s.setExcluded(1, true);
+      s.setLabel(1, "TAG");
+      AtomicInteger calls = new AtomicInteger();
+      s.setMoverForTest((src, target) -> {
+        if (calls.getAndIncrement() == 0) throw new IOException("busy");
+        Files.move(src, target, StandardCopyOption.REPLACE_EXISTING);
+      });
+      s.saveFixed(f, null);
+
+      assertEquals(2, calls.get());
+      assertEquals(3 * LRECL, Files.size(f));
+      assertEquals("A", s.text(0));
+      assertEquals("BB", s.text(1));
+      assertEquals("C", s.text(2));
+      assertTrue(s.isExcluded(1));
+      assertEquals("TAG", s.label(1));
+      assertFalse(s.hasChangedRows());
+      // record originale intatto: padding 0x00 conservato
+      byte[] saved = Files.readAllBytes(f);
+      assertArrayEquals(rec("A", 0), Arrays.copyOfRange(saved, 0, LRECL));
+      assertArrayEquals(rec("BB", 0), Arrays.copyOfRange(saved, LRECL, 2 * LRECL));
+      assertArrayEquals(rec("C", 0), Arrays.copyOfRange(saved, 2 * LRECL, 3 * LRECL));
+
+      // nessun id positivo salvato torna su un inserimento successivo
+      s.insert(3, new Line("D"));
+      assertFalse(s.isExcluded(3));
+      assertNull(s.label(3));
+    } finally {
+      s.close();
+    }
   }
 }

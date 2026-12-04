@@ -56,6 +56,54 @@ public class PrefixEngineTest {
     assertEquals(4, b.size());
   }
 
+  @Test public void aSingleDdWaitsForTheSecondMark() {
+    Buffer b = buf("A", "B", "C", "D");
+    Map<Integer,String> m = new HashMap<>(); m.put(1, "DD");
+    PrefixEngine.Result r = new PrefixEngine().apply(b, m);
+    assertFalse(r.ok);
+    assertEquals(4, b.size(), "nothing deleted yet");
+    assertEquals("DD", r.pending.get(1));
+    assertTrue(r.message.contains("Incomplete DD block"), r.message);
+  }
+
+  @Test public void twoDdMarksDeleteTheBlockInBetween() {
+    Buffer b = buf("A", "B", "C", "D", "E", "F");
+    Map<Integer,String> m = new HashMap<>(); m.put(1, "DD"); m.put(4, "DD");
+    PrefixEngine.Result r = new PrefixEngine().apply(b, m);
+    assertTrue(r.ok, r.message);
+    assertEquals(2, b.size());
+    assertEquals("A", b.text(0));
+    assertEquals("F", b.text(1));
+    assertTrue(r.message.startsWith("4 lines deleted"), r.message);
+  }
+
+  @Test public void aPendingDdPairsWithASecondOneAfterAScrollOrLocate() {
+    Buffer b = buf("A", "B", "C", "D", "E", "F", "G", "H");
+    // first Enter: one DD stays pending (as after a scroll/LOCATE)
+    Map<Integer,String> first = new HashMap<>(); first.put(1, "DD");
+    PrefixEngine.Result r1 = new PrefixEngine().apply(b, first);
+    assertEquals(8, b.size());
+    // second Enter: the mark is still there, the new one completes the block
+    Map<Integer,String> both = new HashMap<>(r1.pending);
+    both.put(6, "DD");
+    PrefixEngine.Result r2 = new PrefixEngine().apply(b, both);
+    assertTrue(r2.ok, r2.message);
+    assertEquals(2, b.size());
+    assertEquals("A", b.text(0));
+    assertEquals("H", b.text(1));
+  }
+
+  @Test public void ddAndDInTheSameBatchAreMerged() {
+    Buffer b = buf("A", "B", "C", "D", "E", "F");
+    Map<Integer,String> m = new HashMap<>();
+    m.put(1, "DD"); m.put(3, "DD"); // deletes 1..3
+    m.put(4, "D2");                  // deletes 4..5, overlapping/extending
+    PrefixEngine.Result r = new PrefixEngine().apply(b, m);
+    assertTrue(r.ok, r.message);
+    assertEquals(1, b.size());
+    assertEquals("A", b.text(0));
+  }
+
   @Test public void aBlankPrefixCellIsNotACommand() {
     Buffer b = buf("A", "B", "C");
     Map<Integer,String> m = new HashMap<>();

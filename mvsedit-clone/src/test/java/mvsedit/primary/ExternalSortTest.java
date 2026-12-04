@@ -1,0 +1,188 @@
+package mvsedit.primary;
+
+import mvsedit.sort.Order;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Il merge esterno del SORT: ordine, stabilita', modalita' e interruzione. */
+class ExternalSortTest {
+  private static final long MB = 1024 * 1024;
+
+  /** Righe in memoria con la partecipazione al sort (X/NX) opzionale. */
+  static final class TextRows implements ExternalSort.Rows {
+    final String[] texts;
+    final boolean[] participants;
+
+    TextRows(String[] texts) { this(texts, null); }
+
+    TextRows(String[] texts, boolean[] participants) {
+      this.texts = texts;
+      this.participants = participants;
+    }
+
+    @Override public int size() { return texts.length; }
+    @Override public boolean participates(int local) {
+      return participants == null || participants[local];
+    }
+    @Override public String text(int local) { return texts[local]; }
+  }
+
+  private static List<SortSpec.Field> field(int start, int end, boolean asc) {
+    return List.of(new SortSpec.Field(start, end, asc ? 1 : -1));
+  }
+
+  /** Ordine atteso: posizioni partecipanti ordinate, assegnate in ordine crescente. */
+  private static int[] expected(TextRows rows, List<SortSpec.Field> fields) {
+    int n = rows.size();
+    List<Integer> part = new ArrayList<>();
+    for (int i = 0; i < n; i++) if (rows.participates(i)) part.add(i);
+    part.sort((a, b) -> {
+      for (SortSpec.Field f : fields) {
+        int c = SortKey.compare(SortKey.of(rows.texts[a], f.start, f.end, StandardCharsets.ISO_8859_1),
+            SortKey.of(rows.texts[b], f.start, f.end, StandardCharsets.ISO_8859_1));
+        if (c != 0) return f.asc ? c : -c;
+      }
+      return Integer.compare(a, b);
+    });
+    int[] order = new int[n];
+    int k = 0;
+    for (int o = 0; o < n; o++) order[o] = rows.participates(o) ? part.get(k++) : o;
+    return order;
+  }
+
+  private static String[] words(int n) {
+    String[] t = new String[n];
+    for (int i = 0; i < n; i++) {
+      int v = (i * 7919) % 1000;
+      t[i] = String.format("%03d-%d", v, i);
+    }
+    return t;
+  }
+
+  private static void assertOrder(TextRows rows, List<SortSpec.Field> fields, Order order) {
+    int[] exp = expected(rows, fields);
+    assertEquals(exp.length, order.size());
+    for (int i = 0; i < exp.length; i++) {
+      assertEquals(exp[i], order.get(i), "row " + i);
+    }
+  }
+
+  @Test void sortsASmallRangeInOneRun(@TempDir Path dir) throws Exception {
+    TextRows rows = new TextRows(words(200));
+    ExternalSort.Result r = ExternalSort.sort(dir, rows, field(1, 7, true),
+        StandardCharsets.ISO_8859_1, 8 * MB, 1024 * MB, ExternalSort.Feedback.NONE);
+    assertNull(r.error);
+    assertFalse(r.cancelled);
+    try (Order order = r.order) {
+      assertOrder(rows, field(1, 7, true), order);
+    }
+    assertDirectoryEmpty(dir);
+  }
+
+  @Test void mergesManyRunsAndStaysStable(@TempDir Path dir) throws Exception {
+    String[] t = new String[33_000];
+    for (int i = 0; i < t.length; i++) t[i] = String.valueOf(i % 10); // molte chiavi uguali
+    TextRows rows = new TextRows(t);
+    long budget = ExternalSort.chunkRows(8 * MB, 1) * ExternalSort.chunkRowBytes(1);
+    ExternalSort.Result r = ExternalSort.sort(dir, rows, field(1, 1, true),
+        StandardCharsets.ISO_8859_1, budget, 1024 * MB, ExternalSort.Feedback.NONE);
+    assertNull(r.error);
+    try (Order order = r.order) {
+      assertOrder(rows, field(1, 1, true), order);
+    }
+    assertDirectoryEmpty(dir);
+  }
+
+  @Test void theOrderCanLiveOnDisk(@TempDir Path dir) throws Exception {
+    TextRows rows = new TextRows(words(5000));
+    ExternalSort.Result r = ExternalSort.sort(dir, rows, field(1, 3, true),
+        StandardCharsets.ISO_8859_1, 8 * MB, 1024 * MB, 0, ExternalSort.Feedback.NONE);
+    assertNull(r.error);
+    try (Order order = r.order) {
+      assertTrue(order.isStored());
+      assertOrder(rows, field(1, 3, true), order);
+    }
+    assertDirectoryEmpty(dir);
+  }
+
+  @Test void onlyTheParticipatingRowsMove(@TempDir Path dir) throws Exception {
+    // X: partecipano (e si scambiano) solo le righe escluse 0 e 2.
+    TextRows rows = new TextRows(new String[] {"c", "b", "a", "d"},
+        new boolean[] {true, false, true, false});
+    ExternalSort.Result r = ExternalSort.sort(dir, rows, field(1, 1, true),
+        StandardCharsets.ISO_8859_1, 8 * MB, 1024 * MB, ExternalSort.Feedback.NONE);
+    try (Order order = r.order) {
+      assertEquals(2, order.get(0)); // "a"
+      assertEquals(1, order.get(1)); // non partecipa
+      assertEquals(0, order.get(2)); // "c"
+      assertEquals(3, order.get(3)); // non partecipa
+    }
+  }
+
+  @Test void descendingFieldsAreHonoured(@TempDir Path dir) throws Exception {
+    TextRows rows = new TextRows(new String[] {"a", "c", "b"});
+    ExternalSort.Result r = ExternalSort.sort(dir, rows, field(1, 1, false),
+        StandardCharsets.ISO_8859_1, 8 * MB, 1024 * MB, ExternalSort.Feedback.NONE);
+    try (Order order = r.order) {
+      assertOrder(rows, field(1, 1, false), order);
+    }
+  }
+
+  @Test void cancellationDeletesTheTemporaryFiles(@TempDir Path dir) throws Exception {
+    TextRows rows = new TextRows(words(5000));
+    ExternalSort.Result r = ExternalSort.sort(dir, rows, field(1, 3, true),
+        StandardCharsets.ISO_8859_1, 8 * MB, 1024 * MB, new ExternalSort.Feedback() {
+          boolean cancel;
+          @Override public void progress(long done, long total) { if (done >= 2000) cancel = true; }
+          @Override public boolean cancelled() { return cancel; }
+        });
+    assertTrue(r.cancelled);
+    assertNull(r.order);
+    assertDirectoryEmpty(dir);
+  }
+
+  @Test void notEnoughSpaceIsReported() {
+    TextRows rows = new TextRows(words(5000));
+    ExternalSort.Result r = ExternalSort.sort(Path.of("."), rows, field(1, 3, true),
+        StandardCharsets.ISO_8859_1, 8 * MB, 0, ExternalSort.Feedback.NONE);
+    assertNull(r.order);
+    assertTrue(r.error.contains("not enough swap space"), r.error);
+  }
+
+  @Test void withoutKeysTheMergeRecomputesThem(@TempDir Path dir) throws Exception {
+    int n = 5000, kw = 3;
+    long keys = (long) (n * SortSpace.keysPerRow(kw) * SortSpace.FACTOR) + SortSpace.RESERVE;
+    long free = keys - 1;
+    assertEquals(SortSpace.Mode.POSITIONS, SortSpace.plan(free, n, kw).mode);
+    TextRows rows = new TextRows(words(n));
+    ExternalSort.Result r = ExternalSort.sort(dir, rows, field(1, 3, true),
+        StandardCharsets.ISO_8859_1, 8 * MB, free, ExternalSort.Feedback.NONE);
+    assertNull(r.error);
+    try (Order order = r.order) {
+      assertOrder(rows, field(1, 3, true), order);
+    }
+  }
+
+  @Test void anEmptyRangeGivesAnEmptyOrder(@TempDir Path dir) throws Exception {
+    ExternalSort.Result r = ExternalSort.sort(dir, new TextRows(new String[0]), field(1, 1, true),
+        StandardCharsets.ISO_8859_1, 8 * MB, 1024 * MB, ExternalSort.Feedback.NONE);
+    assertNull(r.error);
+    try (Order order = r.order) {
+      assertEquals(0, order.size());
+    }
+  }
+
+  private static void assertDirectoryEmpty(Path dir) throws Exception {
+    try (var files = Files.list(dir)) {
+      assertEquals(0, files.count(), "temporary files left behind");
+    }
+  }
+}

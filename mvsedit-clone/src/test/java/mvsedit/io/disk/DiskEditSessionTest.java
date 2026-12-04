@@ -4,14 +4,21 @@ import mvsedit.highlight.Language;
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
 import mvsedit.view.HighlightCache;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -67,6 +74,28 @@ class DiskEditSessionTest {
       assertEquals("a", s.text(0));
       assertEquals("new", s.text(1));
       assertEquals("c", s.text(2));
+    }
+  }
+
+  @Test void removeRangeDropsAWholeIntervalAtOnce(@TempDir Path dir) throws Exception {
+    Path f = source(dir, "a", "b", "c", "d", "e", "f");
+    try (DiskEditSession s = open(f, dir)) {
+      s.removeRange(1, 3);
+      assertEquals(3, s.size());
+      assertEquals("a", s.text(0));
+      assertEquals("e", s.text(1));
+      assertEquals("f", s.text(2));
+      // boundaries shared with inserted cells and a range past the end
+      s.insert(1, new Line("new"));
+      s.removeRange(0, 2);
+      assertEquals(2, s.size());
+      assertEquals("e", s.text(0));
+      assertEquals("f", s.text(1));
+      s.removeRange(1, 100);
+      assertEquals(1, s.size());
+      assertEquals("e", s.text(0));
+      s.removeRange(5, 1); // out of range: no-op
+      assertEquals(1, s.size());
     }
   }
 
@@ -202,6 +231,35 @@ class DiskEditSessionTest {
     return false;
   }
 
+  @Test void aCorruptJournalNeverDestroysTheFileOnSave(@TempDir Path dir) throws Exception {
+    Path f = source(dir, "a", "b");
+    Path out = dir.resolve("out.txt");
+    try (DiskEditSession s = open(f, dir)) {
+      s.setText(0, "FIRST", true);
+      s.setTextBudget(0); // il testo finisce nel journal
+      assertEquals(0, s.memoryBytes());
+      Path j;
+      try (Stream<Path> st = Files.list(dir.resolve("swap"))) {
+        j = st.findFirst().orElseThrow();
+      }
+      // altera il payload cifrato del primo record: il tag GCM non torna piu'
+      try (java.nio.channels.FileChannel ch =
+               java.nio.channels.FileChannel.open(j, java.nio.file.StandardOpenOption.WRITE)) {
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(new byte[] {(byte) 0xFF});
+        ch.write(b, 14);
+      }
+      // la riga si legge vuota, senza eccezioni, ma il testo e' segnalato perso
+      assertEquals("", s.text(0));
+      assertTrue(s.textLost());
+      // ... e il salvataggio si rifiuta: il file originale resta intatto
+      IOException ex = assertThrows(IOException.class,
+          () -> s.save(out, StandardCharsets.UTF_8));
+      assertTrue(ex.getMessage().contains("journal"));
+      assertFalse(Files.exists(out));
+      assertEquals(List.of("a", "b"), Files.readAllLines(f, StandardCharsets.UTF_8));
+    }
+  }
+
   @Test void emptyFileHasOneEmptyRow(@TempDir Path dir) throws Exception {
     Path f = dir.resolve("empty.txt");
     Files.write(f, new byte[0]);
@@ -335,5 +393,118 @@ class DiskEditSessionTest {
     assertNotNull(Files.list(swap).findFirst().orElse(null));
     s.close();
     assertTrue(Files.list(swap).findAny().isEmpty());
+  }
+
+  /** I temporanei rimasti nella cartella (un salvataggio fallito deve pulirli). */
+  private static List<Path> tempFiles(Path dir) throws IOException {
+    try (Stream<Path> stream = Files.list(dir)) {
+      return stream.filter(p -> p.getFileName().toString().endsWith(".tmp"))
+          .collect(Collectors.toList());
+    }
+  }
+
+  @Test void aFailedRenameKeepsTheTextReadableAndTheOriginalIntact(@TempDir Path dir)
+      throws Exception {
+    Path f = source(dir, "a", "b", "c");
+    try (DiskEditSession s = open(f, dir)) {
+      s.setText(1, "B", true);
+      s.setMoverForTest((tmp, target) -> { throw new IOException("file busy"); });
+      IOException e = assertThrows(IOException.class, () -> s.save(f, StandardCharsets.UTF_8));
+      assertEquals("file busy", e.getMessage());
+      // il lettore e' stato riaperto: nessuna riga del file appare vuota
+      assertEquals("a", s.text(0));
+      assertEquals("B", s.text(1));
+      assertEquals("c", s.text(2));
+      assertTrue(s.hasChangedRows());
+      assertEquals(List.of("a", "b", "c"), Files.readAllLines(f, StandardCharsets.UTF_8));
+      assertTrue(tempFiles(dir).isEmpty(), "temporanei rimasti: " + tempFiles(dir));
+    }
+  }
+
+  @Test void aRenameRetriedWithTheReaderClosedRebasesAndKeepsTheState(@TempDir Path dir)
+      throws Exception {
+    Path f = source(dir, "a", "b", "c");
+    Assumptions.assumeTrue(f.getFileSystem().supportedFileAttributeViews().contains("posix"));
+    Files.setPosixFilePermissions(f, PosixFilePermissions.fromString("rw-------"));
+    try (DiskEditSession s = open(f, dir)) {
+      s.setText(1, "B", true);
+      s.insert(3, new Line("d"));
+      s.setHex(0, true);
+      s.setExcluded(2, true);
+      s.setLabel(2, "END");
+      s.setRulerAbove(1, true);
+      s.setPendingInsert(3, true);
+
+      AtomicInteger calls = new AtomicInteger();
+      s.setMoverForTest((tmp, target) -> {
+        if (calls.getAndIncrement() == 0) throw new IOException("busy");
+        Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+      });
+      s.save(f, StandardCharsets.UTF_8);
+
+      assertEquals(2, calls.get());
+      assertEquals(List.of("a", "B", "c", "d"), Files.readAllLines(f, StandardCharsets.UTF_8));
+      // dopo il rebase: righe leggibili e flag migrate sulla riga giusta
+      assertEquals("a", s.text(0));
+      assertEquals("B", s.text(1));
+      assertEquals("c", s.text(2));
+      assertEquals("d", s.text(3));
+      assertTrue(s.isHex(0));
+      assertTrue(s.isRulerAbove(1));
+      assertTrue(s.isExcluded(2));
+      assertEquals("END", s.label(2));
+      assertTrue(s.isPendingInsert(3));
+      assertFalse(s.hasChangedRows());
+      // gli attributi del file sostituito sono rimasti quelli di prima
+      assertEquals(PosixFilePermissions.fromString("rw-------"),
+          Files.getPosixFilePermissions(f));
+
+      // gli id positivi delle celle salvate non devono tornare su un nuovo insert
+      s.insert(4, new Line("e"));
+      assertFalse(s.isHex(4));
+      assertFalse(s.isRulerAbove(4));
+      assertFalse(s.isExcluded(4));
+      assertNull(s.label(4));
+      assertFalse(s.isPendingInsert(4));
+      assertFalse(s.hasChangedRows());
+    }
+  }
+
+  @Test void aFailedRenameToAnotherPathNeverRebasesOnIt(@TempDir Path dir) throws Exception {
+    Path f = source(dir, "a", "b");
+    Path out = dir.resolve("out.txt");
+    try (DiskEditSession s = open(f, dir)) {
+      s.setText(0, "A", true);
+      s.setMoverForTest((tmp, target) -> { throw new IOException("no"); });
+      assertThrows(IOException.class, () -> s.save(out, StandardCharsets.UTF_8));
+      // il lettore non e' stato chiuso e la sessione legge ancora il file suo
+      assertEquals("A", s.text(0));
+      assertEquals("b", s.text(1));
+      assertTrue(s.hasChangedRows());
+      assertFalse(Files.exists(out));
+      assertEquals(List.of("a", "b"), Files.readAllLines(f, StandardCharsets.UTF_8));
+      assertTrue(tempFiles(dir).isEmpty(), "temporanei rimasti: " + tempFiles(dir));
+    }
+  }
+
+  @Test void aFailedRenameReportsBothAttempts(@TempDir Path dir) throws Exception {
+    Path f = source(dir, "a", "b");
+    try (DiskEditSession s = open(f, dir)) {
+      s.setText(0, "A", true);
+      AtomicInteger calls = new AtomicInteger();
+      s.setMoverForTest((tmp, target) -> {
+        throw new IOException("busy " + (calls.getAndIncrement() + 1));
+      });
+      IOException e = assertThrows(IOException.class, () -> s.save(f, StandardCharsets.UTF_8));
+      assertEquals(2, calls.get()); // chiuso il lettore, un solo nuovo tentativo
+      assertEquals("busy 2", e.getMessage()); // l'eccezione vera, non la prima
+      assertEquals(1, e.getSuppressed().length);
+      assertEquals("busy 1", e.getSuppressed()[0].getMessage());
+      assertEquals("A", s.text(0)); // lettore riaperto
+      assertEquals("b", s.text(1));
+      assertTrue(s.hasChangedRows());
+      assertEquals(List.of("a", "b"), Files.readAllLines(f, StandardCharsets.UTF_8));
+      assertTrue(tempFiles(dir).isEmpty(), "temporanei rimasti: " + tempFiles(dir));
+    }
   }
 }

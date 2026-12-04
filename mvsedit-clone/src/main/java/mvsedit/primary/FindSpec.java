@@ -64,12 +64,38 @@ public class FindSpec {
   /** Operand list with '*' already expanded: handed back for RFIND/RCHANGE. */
   public List<String> resolvedArgs = List.of();
 
+  /**
+   * Regex compilata per questo comando (cache pigra): una scansione FIND R'..'
+   * su N righe non deve compilare la stessa espressione N volte (prima
+   * {@link RegexMatcher#lengthAt} la ricompilava a ogni riga e a ogni match).
+   */
+  private transient Pattern regexCompiled;
+  private transient boolean regexCompiledSet;
+
   /** A fixed-length kind (everything but a regex) knows the match length up front. */
   public boolean isFixed() { return kind != Kind.REGEX; }
   /** Regular expression string: the match length depends on the hit. */
   public boolean isRegex() { return kind == Kind.REGEX; }
   /** Fixed match length, or -1 for a regex (length depends on the hit). */
   public int fixedLength() { return kind == Kind.REGEX ? -1 : needle.length(); }
+
+  /**
+   * Espressione compilata (una sola volta per spec), oppure null se non
+   * compila. La cache vive quanto il comando: una nuova FIND/RFIND riparte da
+   * una spec nuova.
+   */
+  public Pattern regexPattern() {
+    if (!regexCompiledSet) {
+      regexCompiledSet = true;
+      try {
+        regexCompiled = Pattern.compile(pattern, caseSensitive ? 0
+            : (Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE));
+      } catch (PatternSyntaxException e) {
+        regexCompiled = null;
+      }
+    }
+    return regexCompiled;
+  }
 
   /** Token classification result: string slots, operands and their positions. */
   public static final class Toks {
@@ -275,6 +301,8 @@ public class FindSpec {
    * the same way.
    */
   static void readNeedle(FindSpec s, String tok, Charset cs) {
+    s.regexCompiledSet = false; // la stringa sta per cambiare: la cache non vale piu'
+    s.regexCompiled = null;
     s.display = tok;
     int q = firstQuote(tok);
     if (q < 0) { s.needle = tok; s.kind = Kind.TEXT; return; }
@@ -300,11 +328,8 @@ public class FindSpec {
       case "RC":
         s.pattern = inner; s.needle = inner; s.kind = Kind.REGEX;
         s.caseSensitive = type.equals("RC");
-        try {
-          Pattern.compile(inner, s.caseSensitive ? 0 : (Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE));
-        } catch (PatternSyntaxException e) {
+        if (s.regexPattern() == null)
           s.error = "Invalid regular expression '" + inner + "'";
-        }
         break;
       default:
         s.error = "Invalid string '" + tok + "'"; s.needle = inner;

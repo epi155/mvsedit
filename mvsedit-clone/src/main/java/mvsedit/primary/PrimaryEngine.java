@@ -1,9 +1,10 @@
 package mvsedit.primary;
 
+import mvsedit.edit.TrimText;
+import mvsedit.io.disk.DiskEditSession;
 import mvsedit.model.*;
 import mvsedit.scroll.ScrollEngine;
 import mvsedit.view.HexView;
-import mvsedit.view.RowFlags;
 import mvsedit.view.VisibleLines;
 
 import java.nio.charset.Charset;
@@ -98,6 +99,8 @@ public class PrimaryEngine {
 
   /** Orologio delle scansioni (nanoTime): i test lo sostituiscono, nessuna attesa. */
   java.util.function.LongSupplier clock = System::nanoTime;
+  /** Heap usato dalla guardia SORT: i test lo sostituiscono per forzare il rifiuto. */
+  java.util.function.LongSupplier heap = Runtime.getRuntime()::maxMemory;
 
   /**
    * Aggancia la barra di stato: durante FIND/CHANGE su file enormi riceve un
@@ -194,6 +197,8 @@ public class PrimaryEngine {
         case "END": o.requestExit = true; break; // F3 rule: the controller asks to save
         case "CANCEL": case "CAN": o.cancelExit = true; o.message = ""; break;
         case "UNDO": o.message = b.undo() ? "Undone" : "Nothing to undo"; break;
+        // REDO is a clone extension (ISPF has no redo): re-applies the last undo.
+        case "REDO": o.message = b.redo() ? "Redone" : "Nothing to redo"; break;
         // --- profile ---
         case "CAPS": o.message = setCaps(b, a); break;
         case "NUM": case "NUMBER": case "NUMBERS": case "SEQ": case "SEQUENCE": o.message = setNumbers(b, a); break;
@@ -217,10 +222,11 @@ public class PrimaryEngine {
         case "TABS": o.message = setTabs(b, a); break;
         case "PROFILE": o.message = profileStr(b); break;
         case "SORT": o.message = doSort(b, a, o); break;
+        case "TRIM": o.message = doTrim(b, a, o); break;
         case "COPY": case "MOVE": case "CREATE": case "REPLACE":
-          o.message = v + " needs dataset operands on mainframe - not applicable locally (use C/M/R+A/B instead)"; break;
+          o.message = v + " needs a file path on the command row"; break;
         case "LABEL": case ".": o.message = doLabel(b, a); break;
-        case "COMPARE": case "SUBMIT": case "PRINT":
+        case "SUBMIT": case "PRINT":
           o.message = v + " not supported in clone"; break;
         case "HELP": case "?": o.message = "Key help (F1)"; break;
         default: o.ok = false; o.message = "Invalid command '" + v + "'";
@@ -574,17 +580,8 @@ public class PrimaryEngine {
     if (row < 0 || row >= size) return false;
     int top = Math.max(0, b.getTopLine());
     if (row < top) return false;
-    RowFlags flags = RowFlags.of(b);
-    if (flags.excluded(row)) return false; // a hidden row is not on screen
-    // The panel paints a window of SCREEN rows, not of buffer rows: a record
-    // shown in hex costs three rows and the virtual =COLS>/=BNDS>/=TABS>/=MASK>
-    // rows count too, so the data lines on screen can end well before the page
-    // capacity. Ask the same window the paint builds: counting only visible
-    // buffer rows made a found row just below the last painted one look
-    // "visible", so the view never scrolled to it.
     int rows = visibleLines + (top <= 0 ? 1 : 0); // visibleLines = page capacity
-    VisibleLines.Win win = VisibleLines.window(top, rows, size, flags,
-        b.getProfile().hexMode, b.getProfile().hideExcluded);
+    VisibleLines.Win win = VisibleLines.windowFor(b, top, rows);
     return VisibleLines.dataRowIndex(win, row) >= 0;
   }
 
@@ -1126,10 +1123,22 @@ public class PrimaryEngine {
       if (!filter || b.isExcluded(i) == s.xOnly) n++;
     if (n == 0) return "No lines to delete"; // e.g. DELETE ALL X with nothing excluded
     b.snapshot(); // one undo step for the whole block
-    for (int i = to; i >= from; i--)
-      if (!filter || b.isExcluded(i) == s.xOnly) b.getLines().remove(i);
+    // Intervalli contigui dal basso: un DELETE di milioni di righe e' una sola
+    // cancellazione in blocco, non un remove per riga.
+    boolean undoDropped = false;
+    int end = -1;
+    for (int i = to; i >= from; i--) {
+      boolean hit = !filter || b.isExcluded(i) == s.xOnly;
+      if (hit) {
+        if (end < 0) end = i;
+      } else if (end >= 0) {
+        if (!b.removeRows(i + 1, end - i)) undoDropped = true;
+        end = -1;
+      }
+    }
+    if (end >= 0 && !b.removeRows(from, end - from + 1)) undoDropped = true;
     b.touch(); b.clamp();
-    return n + " deleted";
+    return n + " deleted" + (undoDropped ? " - too large for UNDO" : "");
   }
 
   /** The red message for a range operand that does not resolve. */
@@ -1307,19 +1316,48 @@ public class PrimaryEngine {
     if ((s.labela != null || s.labelb != null) && from > to) { o.ok = false; return "Label range is reversed"; }
     // the lines to reorder: X only the excluded ones, NX only the others,
     // without an operand every line of the range takes part
-    List<Integer> idx = new ArrayList<>();
-    for (int i = Math.max(0, from); i <= to && i < b.size(); i++) {
-      boolean ex = b.line(i).isExcluded();
+    int first = Math.max(0, from);
+    int last = Math.min(to, b.size() - 1);
+    int count = 0;
+    for (int i = first; i <= last; i++) {
+      boolean ex = b.isExcluded(i);
       if (s.xOnly && !ex) continue;
       if (s.nxOnly && ex) continue;
-      idx.add(i);
+      count++;
     }
-    if (idx.size() < 2) return "Sorted";
+    if (count < 2) return "Sorted";
+    // La guardia stima chiavi, indici e pre-immagini undo: oltre il budget il
+    // percorso in memoria rischia l'OOM. In EDIT su disco si passa al merge
+    // esterno (run cifrati + ordine applicato pigramente); in memoria il
+    // comando riporta la stima senza allocare nulla (mai un OOM).
+    int keyWidth = 0;
+    for (SortSpec.Field f : fields) keyWidth += Math.max(0, f.end - f.start + 1);
+    SortPolicy.Decision decision = SortPolicy.decide(
+        b.isDiskEdit(), count, keyWidth, b.getLrecl(), heap.getAsLong());
+    if (decision.mode == SortPolicy.Mode.EXTERNAL) {
+      return sortExternal(b, s, fields, first, last, decision, o);
+    }
+    if (decision.mode != SortPolicy.Mode.IN_MEMORY) {
+      o.ok = false;
+      return decision.reason;
+    }
+    int[] idx = new int[count];
+    int n = 0;
+    for (int i = first; i <= last; i++) {
+      boolean ex = b.isExcluded(i);
+      if (s.xOnly && !ex) continue;
+      if (s.nxOnly && ex) continue;
+      idx[n++] = i;
+    }
     // Keys are built once per row with the Charset Hex: the sort is stable and
     // the comparator only walks int[], never the charset, inside O(n log n).
-    List<SortRow> sorted = new ArrayList<>(idx.size());
+    List<SortRow> sorted = new ArrayList<>(count);
     for (int i : idx) {
       Line l = b.line(i);
+      // In EDIT su disco la Line e' pigra e i flag vivono nella sessione: se
+      // una riga sorgente viene sostituita prima della sua lettura, i flag
+      // sarebbero gia' stati cancellati. La copia anticipata li porta con se'.
+      if (b.isDiskEdit()) l = l.clone();
       int[][] keys = new int[fields.size()][];
       for (int k = 0; k < fields.size(); k++) {
         SortSpec.Field f = fields.get(k);
@@ -1335,26 +1373,71 @@ public class PrimaryEngine {
       return 0;
     });
     // the text outside the boundaries does not move
-    List<String> head = new ArrayList<>(), tail = new ArrayList<>();
+    List<String> head = new ArrayList<>(count), tail = new ArrayList<>(count);
     for (int i : idx) {
-      String t = b.line(i).getText();
+      String t = b.text(i);
       int len = t.length();
       head.add(t.substring(0, Math.min(left - 1, len)));
       tail.add(len > right ? t.substring(right) : "");
     }
     b.snapshot();
     // the line objects are permuted: the flags travel with the data
-    for (int k = 0; k < idx.size(); k++) b.getLines().set(idx.get(k), sorted.get(k).line);
+    for (int k = 0; k < idx.length; k++) b.getLines().set(idx[k], sorted.get(k).line);
     // ... and only the bounded part of the record is taken from the new line
-    for (int k = 0; k < idx.size(); k++) {
-      Line l = b.line(idx.get(k));
-      String t = l.getText();
+    for (int k = 0; k < idx.length; k++) {
+      String t = b.text(idx[k]);
       int len = t.length();
       String seg = t.substring(Math.min(left - 1, len), Math.min(right, len));
-      b.setText(idx.get(k), head.get(k) + seg + tail.get(k));
+      b.setText(idx[k], head.get(k) + seg + tail.get(k));
     }
     b.touch();
     return "Sorted";
+  }
+
+  /**
+   * Ramo esterno del SORT per un buffer in EDIT su disco: run cifrati e merge
+   * k-way, poi {@link DiskEditSession#installSort} applica la permutazione in
+   * modo pigro (nessuna riscrittura del journal). La storia undo viene
+   * scartata: una pre-immagine per riga di un range da milioni di righe non
+   * sta in memoria, e il messaggio lo dichiara.
+   */
+  private String sortExternal(Buffer b, SortSpec s, List<SortSpec.Field> fields,
+                              int first, int last, SortPolicy.Decision decision, Outcome o) {
+    DiskEditSession disk = b.getDisk();
+    if (disk == null) { o.ok = false; return decision.reason; }
+    final int base = first;
+    final int n = last - first + 1;
+    ExternalSort.Rows rows = new ExternalSort.Rows() {
+      @Override public int size() { return n; }
+      @Override public boolean participates(int local) {
+        boolean ex = b.isExcluded(base + local);
+        if (s.xOnly && !ex) return false;
+        if (s.nxOnly && ex) return false;
+        return true;
+      }
+      @Override public String text(int local) { return b.text(base + local); }
+    };
+    ScanProgress sp = scan("SORT", 0, n - 1, ScanProgress.Counters.NONE);
+    long free = ExternalSort.freeBytes(disk.swapDir());
+    long budget = Math.max(4L * 1024 * 1024, decision.budgetBytes / 2);
+    ExternalSort.Result r = ExternalSort.sort(disk.swapDir(), rows, fields, charset,
+        budget, free, new ExternalSort.Feedback() {
+          @Override public void progress(long done, long total) { tick(sp, done, 0, 0); }
+          @Override public boolean cancelled() { return pump != null && pump.pump(); }
+        });
+    if (r.cancelled) { o.ok = false; return "Sort interrupted"; }
+    if (r.error != null) { o.ok = false; return r.error; }
+    try {
+      disk.installSort(first, last + 1, r.order,
+          b.getProfile().leftBound, b.getProfile().rightBound);
+    } catch (RuntimeException e) {
+      r.order.close();
+      o.ok = false;
+      return "SORT: temporary file error";
+    }
+    b.discardUndo();
+    b.touch();
+    return "Sorted - too large for UNDO";
   }
 
   /** One row of the sort: its {@link Line} and the keys of every field. */
@@ -1366,6 +1449,91 @@ public class PrimaryEngine {
       this.line = line;
       this.keys = keys;
     }
+  }
+
+  /** Righe massime di un TRIM che conserva la storia undo (oltre: scartata). */
+  public static final int MAX_UNDO_TRIM_ROWS = 100_000;
+
+  /**
+   * TRIM: toglie i blank ({@code 0x20}) in coda al testo logico delle righe
+   * del range. Estensione del clone (ISPF non ha un equivalente).
+   *
+   * <p>Due passate: la prima conta le righe da cambiare e stima le pre-immagini
+   * undo, cosi' un comando senza effetti non apre nessuno step (il redo resta
+   * valido). La seconda applica, con l'avanzamento in barra di stato e la
+   * possibilita' di fermarsi con Esc. Oltre la soglia di righe o di memoria la
+   * storia undo viene scartata prima di applicare: una pre-immagine per riga di
+   * un file enorme non starebbe in heap (stessa semantica del SORT esterno).
+   *
+   * <p>Non tocca l'ordine delle righe, quindi le marche pendenti e i blocchi
+   * {@code I}/{@code TS}/{@code TE} restano validi. I fixed record sono
+   * rifiutati: il padding e' {@code 0x00} e la lunghezza del record e' fissa.
+   */
+  private String doTrim(Buffer b, List<String> a, Outcome o) {
+    TrimSpec s = TrimSpec.parse(a);
+    if (s.error != null) { o.ok = false; return s.error; }
+    if (b.isFixedLrecl()) {
+      o.ok = false;
+      return "TRIM is incompatible with fixed records";
+    }
+    if (b.size() == 0) return "No trailing blanks";
+    int from = 0, to = b.size() - 1;
+    if (s.posa != null) {
+      from = parsePos(b, s.posa);
+      if (from < 0 || from >= b.size()) { o.ok = false; return posError(s.posa); }
+    }
+    if (s.posb != null) {
+      to = parsePos(b, s.posb);
+      if (to < 0 || to >= b.size()) { o.ok = false; return posError(s.posb); }
+    }
+    if (from > to) { o.ok = false; return "Label range is reversed"; }
+    final boolean filter = s.xOnly || s.nxOnly;
+
+    // Passata 1: conteggio e stima, nessuna modifica. Un Esc qui annulla tutto.
+    ScanProgress sp = scan("TRIM", from, to, ScanProgress.Counters.FOUND);
+    int changes = 0;
+    long estimated = 0;
+    boolean interrupted = false;
+    for (int i = from; i <= to; i++) {
+      if ((i - from + 1) % SCAN_PUMP_ROWS == 0) {
+        tick(sp, i - from + 1, changes, 0);
+        if (pump != null && pump.pump()) { interrupted = true; break; }
+      }
+      if (filter && b.isExcluded(i) != s.xOnly) continue;
+      String t = b.text(i);
+      if (TrimText.hasTrailingBlanks(t)) {
+        changes++;
+        estimated += TrimText.undoBytes(t.length());
+      }
+    }
+    if (interrupted) { o.ok = false; return "Trim interrupted"; }
+    if (changes == 0) return "No trailing blanks";
+
+    boolean dropUndo = changes > MAX_UNDO_TRIM_ROWS
+        || estimated > Buffer.DEFAULT_UNDO_BUDGET;
+    if (dropUndo) b.discardUndo();
+    else b.snapshot();
+
+    // Passata 2: applica. Un Esc qui lascia il lavoro gia' fatto e lo dichiara.
+    int done = 0;
+    boolean stopped = false;
+    for (int i = from; i <= to; i++) {
+      if ((i - from + 1) % SCAN_PUMP_ROWS == 0) {
+        tick(sp, i - from + 1, done, 0);
+        if (pump != null && pump.pump()) { stopped = true; break; }
+      }
+      if (filter && b.isExcluded(i) != s.xOnly) continue;
+      String t = b.text(i);
+      if (TrimText.hasTrailingBlanks(t)) {
+        b.setText(i, TrimText.trim(t));
+        done++;
+      }
+    }
+    b.touch();
+    String msg = "Trimmed " + done + " lines";
+    if (stopped) msg += " (interrupted)";
+    if (dropUndo) msg += " - too large for UNDO";
+    return msg;
   }
 
   private String doLabel(Buffer b, List<String> a) {
