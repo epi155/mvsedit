@@ -298,6 +298,14 @@ Swing components — the test suite never constructs a `JFrame`.
 - Strict 3270 semantics: arrows only move the cursor; **text moves only via
   F7/F8 (up/down) and F10/F11 (left/right)**. Writing on a protected cell locks
   the keyboard until Reset (Esc).
+- **The block cursor is frozen, not hidden, when the window loses the focus**:
+  `CursorVisibility.show` (pure) returns true for the focused component, and
+  also for the last focused one while the whole window is inactive. The data
+  panel and the command row are still exactly one cursor: focus moving between
+  components of the same window hides the old one. `EditFrame` tracks
+  `windowActive` with a `WindowFocusListener` and `lastFocus` with the focus
+  adapter; `EditPanel.drawCursor` and `BlockCaret.setKeepWhenInactive` ask
+  `showsInactiveCursor` on every paint, not once at focus loss.
 - **The mouse wheel is a clone extension, not a cursor key**: it scrolls the
   text by `WheelScroll.ROWS` = 3 **data rows** per notch (positive rotation =
   down), independently of the `Scroll ===>` field, through
@@ -932,7 +940,13 @@ Swing components — the test suite never constructs a `JFrame`.
   keeps pre-filling every continuation row with the mask; `Enter` on a row left
   untouched (`InsertPending.untouched`: empty text or exactly the mask template)
   removes it and ends the sequence (`InsertPending.commit`), and
-  `finalizeMulti` drops untouched template rows of `I[n]`/`TS` batches. A typed
+  `finalizeMulti` drops untouched template rows of `I[n]`/`TS` batches. A
+  rectangular paste (`Ctrl+V`) that starts on a bare `I` row marks the whole
+  pasted block as bare pending rows (`InsertPending.markPasted`), so the block
+  is yellow and unnumbered; `InsertPending.bareBlock` finds the contiguous run
+  and `commitBlock` makes the next `Enter` consolidate every pasted row and
+  open a new pending line **after** the block (unlike `I[n]`, which opens none).
+  A typed
   space is content: it makes the text non-empty, so the row is consolidated and
   numbered instead of removed. **A single pending block at a time**: a batch
   containing `I`, `I[n]`, `TS` or `TE` first closes the block still open
@@ -1272,6 +1286,50 @@ lists (`charset.hex.list`, `charset.file.list`).
   label, so the custom entry disappears. `--model` forces the geometry without
   saving it; the `MODEL [n|CxR]` primary command applies and saves it live (the
   Screen submenu is rebuilt by `EditFrame.rebuildScreenMenu`).
+
+- **The `Command ===>` value is a fixed-width window on a longer logical
+  text**: `CmdText` keeps up to `CmdText.MAX` = 512 characters, `CmdRowFilter`
+  always renders only the `cmdW(cols)` slice via `CmdRow.formatWindow`, so the
+  labels never move and the document keeps its `cols` length. A document cell
+  maps to `offset + cell`, so `ScreenCursor` keeps working on screen columns
+  and `EditFrame.commandLeft/Right` scroll the window only when text is hidden
+  on that side (at the real ends the caret still roams the labels as before).
+  `Home` resets the offset; `End` (ERASE EOF) works on the whole logical text;
+  `RETRIEVE` shows the tail with the caret at the end. `Ctrl+Home` is the same
+  as `Home` and `Ctrl+End` puts the caret on `CmdText.lastChar()` (the last
+  non-blank character), scrolling the tail into view; neither goes native to
+  the labels or padding. Growing past
+  `CmdText.MAX` is refused and locks the keyboard with `command field full`
+  (`CmdRowFilter.setOnFull`), while edits on labels keep `protected field`.
+
+- **The command selection is logical; the document selection is only its
+  visible projection**: `CmdText` holds `selAnchor`/`selCaret` (`-1` = none),
+  so the hidden part of a long command stays selectable. `CmdRowFilter`
+  projects the visible slice (`CmdText.visibleSelection`). `Ctrl+A`
+  (`selectAllByArea`) selects the whole logical command from the command field
+  (the window scrolls to the tail), only the real characters of the value from
+  the Scroll field, and does nothing on the labels; `CmdRow.inCmdArea`/
+  `inScrollArea` decide by caret position (the cell right after the command is
+  still command side, the first letter of the ` Scroll ===>` label is not).
+  Shift+Left/Right extend the selection and scroll with it, clamped inside the
+  command or the scroll value (never jumping into the Scroll field).
+  Shift+Home/End (`selectToEdge`) select from the caret, or from the anchor of
+  an existing selection, to the start/end of the logical command text or of the
+  real Scroll value, scrolling the window there; the labels do nothing.
+  `Ctrl+C`/`Ctrl+X` copy/cut the whole logical selection (`SysClip`, internal
+  fallback); typing, Backspace/Delete and paste replace/delete the whole
+  selection atomically, and a result over `CmdText.MAX` restores the text and
+  the selection and locks the keyboard. Plain arrows collapse an active
+  selection to its start/end instead of moving; `Home`, `RETRIEVE`,
+  `setCmdRow`, a geometry change, a click or any caret move clear it. Mouse
+  selection stays native (visible window only).
+
+- **The ` Scroll ===>` label carries one separating blank**:
+  `CmdRow.SCROLL_LABEL = " Scroll ===> "` (13 chars), so a full command never
+  touches the word `Scroll`. On 80 columns the command field is cells 13..61,
+  cell 62 is both the end-of-command caret position and the label's leading
+  blank, the word `Scroll` begins at 63 and the value field is 75..79 (still
+  flush with a one-cell margin on the right).
 
 - The `Scroll ===>` value field is 5 cells wide but accepts at most
   `CmdRow.SCROLL_MAX` = 4 characters; `CmdRowFilter` clips the rest. A valid

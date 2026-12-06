@@ -482,7 +482,10 @@ public class EditPanel extends JComponent {
     repaint();
   }
   public int getBelowBottom() { return belowBottom; }
-  /** Cursor on blank row k (1-based) below the bottom marker; k<=0 clears. */
+  /**
+   * Cursor on blank row k (1-based) below the bottom marker;
+   * {@code k <= 0} clears.
+   */
   public void setBelowBottom(int k, int col) {
     if (k <= 0) { this.belowBottom = 0; }
     else { this.belowBottom = k; this.markerCol = ScreenGrid.addressableCol(col); this.onTopMarker = false; this.onBottomMarker = false; this.onRuler = false; this.onPlace = false; this.onBnds = false; this.onTabs = false; this.onMask = false; this.onHex = false; }
@@ -1184,8 +1187,16 @@ public class EditPanel extends JComponent {
     return MarkerLine.format(label, visibleCols());
   }
 
+  /** True quando il cursore di questo pannello e' congelato (finestra inattiva). */
+  private boolean inactiveCursor() {
+    java.awt.Window w = javax.swing.SwingUtilities.getWindowAncestor(this);
+    return w instanceof EditFrame && ((EditFrame) w).showsInactiveCursor(this);
+  }
+
   private void drawCursor(Graphics g, FontMetrics fm, int cw, int ch, VisibleLines.Win win) {
-    if (!hasFocus()) return;
+    // il cursore del pannello si vede quando ha il focus; se la finestra intera
+    // lo perde resta congelato (inactiveCursor), senza mostrarne due insieme
+    if (!hasFocus() && !inactiveCursor()) return;
     int x, base;
     String glyph;
     if (onRuler) {

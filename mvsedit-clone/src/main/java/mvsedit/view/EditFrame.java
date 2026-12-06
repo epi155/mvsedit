@@ -18,6 +18,8 @@ import java.util.function.Consumer;
 /** 3270-styled frame: real menubar, tab bar, command/scroll fields, data panel, status bar. */
 public class EditFrame extends JFrame {
   private final JTextField cmdRowField = new JTextField();
+  /** Logical command behind the visible window (up to CmdText.MAX chars). */
+  private final CmdText cmdText = new CmdText();
   private final TabBar tabBar = new TabBar();
   private final TabModel tabs = new TabModel();
   private final JLabel statusMsg = new JLabel(" ");
@@ -95,6 +97,8 @@ public class EditFrame extends JFrame {
       if (lastHeader != null) refreshHeader(lastHeader);
     }
   };
+  /** False mentre la finestra e' disattivata: il cursore resta congelato. */
+  private boolean windowActive = true;
 
   public EditFrame(Buffer buf) {
     this(buf, ScreenGeometry.MODEL_80x24, FontSpec.load());
@@ -112,6 +116,18 @@ public class EditFrame extends JFrame {
     setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
     addWindowListener(new WindowAdapter() {
       @Override public void windowClosing(WindowEvent e) { onCloseRequest.run(); }
+    });
+    // Il cursore del terminale non sparisce quando la finestra perde il fuoco:
+    // resta congelato sul componente che l'aveva (vedi showsInactiveCursor).
+    addWindowFocusListener(new java.awt.event.WindowFocusListener() {
+      @Override public void windowGainedFocus(java.awt.event.WindowEvent e) {
+        windowActive = true;
+        repaintCursors();
+      }
+      @Override public void windowLostFocus(java.awt.event.WindowEvent e) {
+        windowActive = false;
+        repaintCursors();
+      }
     });
     getContentPane().setBackground(Color.BLACK);
     setLayout(new BorderLayout());
@@ -131,10 +147,12 @@ public class EditFrame extends JFrame {
     cmdRowField.setBackground(Color.BLACK);
     cmdRowField.setForeground(Color.WHITE);
     cmdRowField.setCaretColor(Color.WHITE);
-    cmdRowField.setCaret(new BlockCaret());
+    BlockCaret cmdCaret = new BlockCaret();
+    cmdCaret.setKeepWhenInactive(() -> showsInactiveCursor(cmdRowField));
+    cmdRowField.setCaret(cmdCaret);
     cmdRowField.setBorder(null);
     cmdRowFilter = new CmdRowFilter(geometry.cols(), null, cmdRowField,
-        () -> getEditPanel() != null && getEditPanel().isInsertMode());
+        () -> getEditPanel() != null && getEditPanel().isInsertMode(), cmdText);
     ((javax.swing.text.AbstractDocument) cmdRowField.getDocument()).setDocumentFilter(cmdRowFilter);
     setCmdRow("", "PAGE");
     cmd.add(cmdRowField, BorderLayout.CENTER);
@@ -737,9 +755,10 @@ public class EditFrame extends JFrame {
   /** Resize to an exact 3270 geometry (fixed-size window, like the mainframe). */
   public void applyGeometry(ScreenGeometry g) {
     if (g == null) return;
-    // preserve values across the span move: read with old cols first
-    String cmd = CmdRow.getCommandText(cmdRowField.getText(), geometry.cols());
-    String scroll = CmdRow.getScrollText(cmdRowField.getText(), geometry.cols());
+    // preserve values across the span move: the logical command survives in
+    // full, the scroll value is read with the old cols first
+    String cmd = cmdText.text();
+    String scroll = getScrollText();
     this.geometry = g;
     cmdRowFilter.setCols(g.cols());
     setCmdRow(cmd, scroll);
@@ -974,14 +993,135 @@ public class EditFrame extends JFrame {
 
   public CmdRowFilter getCmdRowFilter() { return cmdRowFilter; }
   public void setOnCmdViolation(Runnable r) { cmdRowFilter.setOnViolation(r); }
+  /** Command field at its maximum length: a distinct keyboard-lock reason. */
+  public void setOnCmdFull(Runnable r) { cmdRowFilter.setOnFull(r); }
+
+  /** Logical command behind the window (full value, past the visible span). */
+  public CmdText getCmdText() { return cmdText; }
 
   /** Command/scroll values (trimmed). */
-  public String getCommandText() { return CmdRow.getCommandText(cmdRowField.getText(), geometry.cols()); }
+  public String getCommandText() { return cmdText.text().trim(); }
   public String getScrollText() { return CmdRow.getScrollText(cmdRowField.getText(), geometry.cols()); }
 
   /** Rewrite the row preserving values (used on clear and geometry change). */
   public void setCmdRow(String cmd, String scroll) {
-    cmdRowFilter.runBypass(() -> cmdRowField.setText(CmdRow.format(cmd, scroll, geometry.cols())));
+    cmdText.setText(cmd == null ? "" : cmd);
+    cmdText.clampOffset(CmdRow.cmdW(geometry.cols()));
+    renderCmdRow(scroll, CmdRow.cmdStart());
+  }
+
+  /** Re-render the visible window from the logical text and place the caret. */
+  private void renderCmdRow(String scroll, int caretCell) {
+    cmdRowFilter.render(scroll, caretCell);
+  }
+
+  /** HOME on the command row: back to the first character of the whole text. */
+  public void commandHome() {
+    cmdText.clearSelection();
+    cmdText.setOffset(0);
+    renderCmdRow(getScrollText(), CmdRow.cmdStart());
+    cmdRowField.requestFocusInWindow();
+  }
+
+  /**
+   * Ctrl+End in the command field: caret on the last non-blank character of
+   * the whole command, even when it is hidden (the window scrolls there).
+   * The labels and the Scroll field are left alone; plain End keeps the ISPF
+   * erase-to-end-of-line.
+   */
+  public void commandCaretToEnd() {
+    if (!CmdRow.inCmdArea(cmdRowField.getCaretPosition(), geometry.cols())) return;
+    showCommandCaret(cmdText.lastChar());
+    cmdRowField.requestFocusInWindow();
+  }
+
+  /** Show the window around a logical caret (RETRIEVE and ERASE EOF). */
+  public void showCommandCaret(int logical) {
+    cmdText.clearSelection();
+    int width = CmdRow.cmdW(geometry.cols());
+    int off = cmdText.offsetForCaret(logical, width);
+    cmdText.setOffset(off);
+    int cell = Math.max(0, Math.min(width - 1, logical - off));
+    renderCmdRow(getScrollText(), CmdRow.cmdStart() + cell);
+  }
+
+  /** Rewrite only the scroll value, leaving the command window and caret alone. */
+  public void setScrollText(String scroll) {
+    renderCmdRow(scroll, cmdRowField.getCaretPosition());
+  }
+
+  /** Ctrl+A on the command row, by caret area (command / scroll / labels). */
+  public void commandSelectAll() { cmdRowFilter.selectAllByArea(); }
+
+  /** Shift+Home on the command row: select to the start of the caret area. */
+  public void commandSelectToStart() { cmdRowFilter.selectToEdge(false); }
+
+  /** Shift+End on the command row: select to the end of the caret area. */
+  public void commandSelectToEnd() { cmdRowFilter.selectToEdge(true); }
+
+  /** Shift+Left/Right on the command row: extend the logical selection. */
+  public void commandShift(boolean right) { cmdRowFilter.extendSelection(right); }
+
+  /** Ctrl+C with a logical selection (the hidden text included). */
+  public boolean commandCopy() { return cmdRowFilter.copySelection(); }
+
+  /** Ctrl+X with a logical selection (the hidden text included). */
+  public boolean commandCut() { return cmdRowFilter.cutSelection(); }
+
+  /** Paste over the logical selection; false only on a result over 512 chars. */
+  public boolean commandPasteSelection() { return cmdRowFilter.pasteOverSelection(); }
+
+  /** Plain arrows with a selection collapse it to its start/end. */
+  public void collapseCommandSelection(boolean toEnd) {
+    cmdRowFilter.collapseSelection(toEnd);
+  }
+
+  /** Drop the command logical selection (navigation away, HOME, geometry). */
+  public void clearCommandSelection() { cmdRowFilter.clearSelection(); }
+
+  /**
+   * RIGHT on the command row: move the logical caret one char, scrolling the
+   * window when the next character is hidden. Returns {@code false} when the
+   * caret is at the real end (the caller then lets {@code ScreenCursor} move
+   * on to the label / scroll field).
+   */
+  public boolean commandRight() {
+    if (cmdText.hasSelection()) { cmdRowFilter.collapseSelection(true); return true; }
+    int width = CmdRow.cmdW(geometry.cols());
+    int start = CmdRow.cmdStart();
+    int cell = cmdRowField.getCaretPosition() - start;
+    if (cell < 0 || cell >= width) return false;
+    int logical = cmdText.offset() + cell;
+    if (logical >= cmdText.length()) return false;
+    commandCaretTo(logical + 1, width);
+    return true;
+  }
+
+  /**
+   * LEFT on the command row: same rules as {@link #commandRight()}; at the
+   * first character of a window scrolled right it reveals the hidden text.
+   */
+  public boolean commandLeft() {
+    if (cmdText.hasSelection()) { cmdRowFilter.collapseSelection(false); return true; }
+    int width = CmdRow.cmdW(geometry.cols());
+    int start = CmdRow.cmdStart();
+    int cell = cmdRowField.getCaretPosition() - start;
+    if (cell < 0 || cell >= width) return false;
+    int logical = cmdText.offset() + cell;
+    if (logical <= 0) return false;
+    commandCaretTo(logical - 1, width);
+    return true;
+  }
+
+  private void commandCaretTo(int logical, int width) {
+    int start = CmdRow.cmdStart();
+    int off = cmdText.offsetForCaret(logical, width);
+    if (off == cmdText.offset()) {
+      cmdRowField.setCaretPosition(start + (logical - off));
+    } else {
+      cmdText.setOffset(off);
+      renderCmdRow(getScrollText(), start + (logical - off));
+    }
   }
 
   /** Menu override shown; does not itself change key handling. */
@@ -1081,6 +1221,21 @@ public class EditFrame extends JFrame {
     modeLabel.setText(editPanel.isInsertMode() ? "I" : "R");
     refreshReadCharset();
     refreshLrecl();
+  }
+
+  /**
+   * True quando la finestra e' disattivata e {@code c} era l'ultimo componente
+   * con il focus: il suo cursore resta congelato invece di sparire. Un
+   * passaggio di focus interno alla finestra non lo mostra mai due volte.
+   */
+  boolean showsInactiveCursor(java.awt.Component c) {
+    return CursorVisibility.show(false, windowActive, c != null && c == lastFocus);
+  }
+
+  /** Ripaint dei cursori dopo un cambio di focus della finestra. */
+  private void repaintCursors() {
+    cmdRowField.repaint();
+    for (EditPanel p : panels) p.repaint();
   }
 
   private Buffer lastHeader; // last buffer shown, for the charset tag refresh

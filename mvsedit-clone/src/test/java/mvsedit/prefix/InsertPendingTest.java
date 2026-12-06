@@ -1,9 +1,12 @@
 package mvsedit.prefix;
 
+import mvsedit.edit.RectBlock;
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
 import mvsedit.model.TabStops;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -352,5 +355,151 @@ public class InsertPendingTest {
     assertEquals(2, b.size());
     assertEquals("MASK ok", b.line(1).getText());
     assertTrue(b.isDirty());
+  }
+
+  @Test public void aPastedBlockIsAContiguousBareRun() {
+    Buffer b = buffer("X");
+    assertNull(InsertPending.bareBlock(b), "no pending rows");
+    addPending(b, 1, "L1");
+    addPending(b, 2, "L2");
+    addPending(b, 3, "L3");
+    int[] run = InsertPending.bareBlock(b);
+    assertNotNull(run);
+    assertEquals(1, run[0]);
+    assertEquals(3, run[1]);
+    // an I[n] batch is not part of the bare run
+    Buffer m = buffer("X");
+    addPending(m, 1, "L1");
+    addPending(m, 2, "L2");
+    addMulti(m, 3, "batch");
+    int[] only = InsertPending.bareBlock(m);
+    assertNotNull(only);
+    assertEquals(1, only[0]);
+    assertEquals(2, only[1]);
+  }
+
+  @Test public void markPastedTurnsTheWholeBlockPending() {
+    Buffer b = buffer("A", "B", "C");
+    InsertPending.markPasted(b, 0, 3);
+    for (int i = 0; i < 3; i++) {
+      assertTrue(b.isPendingInsert(i));
+      assertFalse(b.isPendingMulti(i));
+    }
+    assertEquals(0, InsertPending.bareBlock(b)[0]);
+    assertEquals(2, InsertPending.bareBlock(b)[1]);
+    InsertPending.markPasted(b, 4, 2); // out of range rows are ignored
+    assertEquals(3, b.size());
+  }
+
+  @Test public void commitBlockConsolidatesEveryRowAndOpensTheNextPending() {
+    Buffer b = new Buffer();
+    for (int i = 0; i < 5; i++) addPending(b, i, "L" + (i + 1));
+    InsertPending.MultiResult m =
+        InsertPending.commitBlock(b, 0, 4, 4, 0);
+    assertNotNull(m);
+    assertEquals(5, m.kept);
+    assertEquals(0, m.removed);
+    assertTrue(m.continued);
+    assertEquals(6, b.size());
+    for (int i = 0; i < 5; i++) {
+      assertEquals("L" + (i + 1), b.line(i).getText());
+      assertFalse(b.line(i).isPendingInsert(), "pasted row " + i + " is consolidated");
+    }
+    assertTrue(b.line(5).isPendingInsert(), "a new pending line follows the block");
+    assertFalse(b.line(5).isPendingMulti());
+    assertEquals(5, m.row);
+    assertEquals(5, b.getCursorRow());
+    assertTrue(b.isDirty());
+    assertEquals("5 lines inserted", m.message());
+    int[] rest = InsertPending.bareBlock(b);
+    assertNotNull(rest);
+    assertEquals(5, rest[0], "only the single continuation row is left pending");
+    assertEquals(5, rest[1]);
+  }
+
+  @Test public void commitBlockKeepsBlankPastedRowsAndContinuesAfterTheBlock() {
+    Buffer b = new Buffer();
+    addPending(b, 0, "L1");
+    addPending(b, 1, "");       // pasted blank line: kept like the other rows
+    addPending(b, 2, "L3");
+    addPending(b, 3, "");
+    InsertPending.MultiResult m = InsertPending.commitBlock(b, 0, 3, 3, 0);
+    assertNotNull(m);
+    assertEquals(4, m.kept);
+    assertEquals(0, m.removed);
+    assertTrue(m.continued);
+    assertEquals(5, b.size());
+    assertEquals("L1", b.line(0).getText());
+    assertEquals("", b.line(1).getText());
+    assertEquals("L3", b.line(2).getText());
+    assertEquals("", b.line(3).getText());
+    assertTrue(b.line(4).isPendingInsert(), "continuation after the pasted block");
+    assertEquals(4, m.row);
+    assertEquals(4, b.getCursorRow());
+  }
+
+  @Test public void commitBlockOfAnAllBlankPasteStillOpensTheContinuation() {
+    Buffer b = new Buffer();
+    addPending(b, 0, "");
+    addPending(b, 1, "");
+    InsertPending.MultiResult m = InsertPending.commitBlock(b, 0, 1, 0, 0);
+    assertNotNull(m);
+    assertEquals(2, m.kept);
+    assertEquals(0, m.removed);
+    assertTrue(m.continued);
+    assertEquals(3, b.size());
+    assertTrue(b.line(2).isPendingInsert());
+    assertEquals(2, b.getCursorRow());
+    assertEquals("2 lines inserted", m.message());
+  }
+
+  @Test public void commitBlockKeepsAnOutsideCaretOnItsOwnLine() {
+    Buffer b = buffer("above", "L1", "L2", "below");
+    b.line(1).setPendingInsert(true);
+    b.line(2).setPendingInsert(true);
+    InsertPending.MultiResult m = InsertPending.commitBlock(b, 1, 2, 0, 2);
+    assertNotNull(m);
+    assertTrue(m.continued);
+    assertEquals(5, b.size());
+    assertEquals(0, m.row, "the caret stays on its own logical line");
+    assertEquals(2, m.col);
+    assertEquals("above", b.line(0).getText());
+    assertEquals("L1", b.line(1).getText());
+    assertEquals("L2", b.line(2).getText());
+    assertTrue(b.line(3).isPendingInsert());
+    assertEquals("below", b.line(4).getText());
+  }
+
+  @Test public void theEmptyFileScenarioPastesFiveLinesAndEnterContinuesAfterThem() {
+    // I on Top of Data in an empty file: one bare pending row.
+    Buffer b = new Buffer();
+    Line p = new Line("");
+    p.setPendingInsert(true);
+    b.getLines().add(p);
+    List<String> clip = List.of("L1", "L2", "L3", "L4", "L5");
+    assertTrue(RectBlock.paste(b, 0, 0, clip));
+    InsertPending.markPasted(b, 0, clip.size());
+    assertEquals(5, b.size());
+    for (int i = 0; i < 5; i++) {
+      assertEquals("L" + (i + 1), b.line(i).getText());
+      assertTrue(b.isPendingInsert(i), "pasted row " + i + " is pending");
+      assertFalse(b.isPendingMulti(i), "pasted rows use the bare-I continuation");
+    }
+    int[] run = InsertPending.bareBlock(b);
+    assertNotNull(run);
+    assertEquals(0, run[0]);
+    assertEquals(4, run[1]);
+
+    InsertPending.MultiResult m = InsertPending.commitBlock(b, run[0], run[1], 4, 1);
+    assertNotNull(m);
+    assertTrue(m.continued);
+    assertEquals(5, m.kept);
+    assertEquals(6, b.size());
+    for (int i = 0; i < 5; i++) {
+      assertFalse(b.isPendingInsert(i), "row " + (i + 1) + " is consolidated");
+      assertEquals("L" + (i + 1), b.line(i).getText());
+    }
+    assertTrue(b.isPendingInsert(5), "the continuation is after the fifth pasted row");
+    assertEquals(5, b.getCursorRow());
   }
 }

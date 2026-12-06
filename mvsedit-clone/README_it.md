@@ -65,7 +65,9 @@ testo. Con zero righe `DOWN`/`TAB` vanno direttamente al marcatore
 Una finestra si apre sempre con il cursore sulla **riga comando** (come `HOME`,
 anche in VIEW e con `--lrecl`): digitare subito il comando, oppure premere
 `Enter` sulla riga vuota per entrare nel testo (sul marcatore `Top of Data` in
-un file vuoto).
+un file vuoto). Quando la finestra perde il fuoco il cursore a blocco resta
+visibile, congelato dov'era, così lo schermo mostra ancora la posizione del
+terminale.
 
 ## Lo schermo
 
@@ -110,6 +112,23 @@ Disposizione:
   del file (in COBOL le sei colonne di sequenza più l'indicatore) sono
   contenuto del file, mostrate dalla colonna 8 del terminale; il prefisso mostra
   il numero di riga generato, come sul mainframe.
+- Anche il **valore di `Command ===>`** è una finestra: accetta fino a **512
+  caratteri** e scorre orizzontalmente dentro il suo spazio fisso, quindi le
+  etichette `Command ===>` / `Scroll ===>` non si spostano mai. Il cursore resta
+  dentro lo span; le frecce sinistra/destra fanno scorrere il testo quando c'è
+  qualcosa di nascosto, `Home` torna all'inizio e `End` cancella fino alla fine
+  dell'intero comando. `Ctrl+Home` ha lo stesso effetto di `Home`; `Ctrl+End`
+  porta il cursore sull'ultimo carattere non blank dell'intero comando,
+  scorrendo la finestra sulla coda, mentre `End` semplice mantiene
+  l'erase-to-end ISPF. Oltre 512 caratteri la tastiera si blocca (`command field
+  full`). La selezione è logica: `Ctrl+A` seleziona tutto il comando (anche la
+  parte nascosta) quando il cursore è nel campo comando e solo il valore reale
+  in `Scroll ===>`; Shift+sinistra/destra la estendono, `Shift+Home`/`Shift+End`
+  selezionano fino all'inizio/fine del comando o del valore reale di
+  `Scroll ===>` in base all'area del cursore (le etichette non fanno nulla),
+  `Ctrl+C`/`Ctrl+X` la copiano/tagliano e la digitazione o l'incolla
+  sostituiscono l'intera selezione, non solo la parte visibile. Uno spazio
+  separa il campo comando dall'etichetta `Scroll ===>`.
 - L'**indicatore `Columns`** nella barra dei tab mostra sempre dove ci si
   trova; i due numeri sono campi fissi di cinque cifre (oltre 99999 si vedono
   solo le cinque cifre basse, come in un campo numerico 3270). Sono colonne del
@@ -271,7 +290,10 @@ Nell'area dati:
 - `Ctrl+C` copia, `Ctrl+X` taglia (svuota le celle), `Ctrl+V` incolla in
   modalità overwrite (estendendo il file). Gli appunti di sistema sono usati in
   entrambe le direzioni, con un fallback interno; taglia/incolla sono
-  annullabili.
+  annullabili. Se l'incolla parte da una riga in sospeso di un `I`, tutto il
+  blocco incollato resta **in sospeso** (giallo, senza numeri di riga) e `Enter`
+  consolida ogni riga incollata e apre la riga in sospeso successiva sotto il
+  blocco.
 - `Ctrl+A` (`Edit > Select All`) seleziona tutto il file, comprese le colonne
   oltre la larghezza del terminale: l'evidenziazione e la copia arrivano alla
   riga più lunga. Gli spazi in coda non vengono selezionati, quindi le righe

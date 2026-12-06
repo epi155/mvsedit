@@ -33,7 +33,7 @@ public class ChangeSpec {
   public final String to;
   /** How string2 was typed, for messages. */
   public final String toDisplay;
-  /** string2 was P'..': = / > / < build the replacement from the matched text. */
+  /** string2 was P'..': {@code = / > / <} build the replacement from the matched text. */
   public final boolean toPicture;
   /** Picture replacement pattern when {@link #toPicture} is true. */
   public final String toPattern;

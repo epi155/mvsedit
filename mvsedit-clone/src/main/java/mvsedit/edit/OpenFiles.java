@@ -23,9 +23,9 @@ import java.util.function.Supplier;
  * propri tab in EDIT; i tab in VIEW non entrano nel registro, perche' non
  * possono sovrascrivere nulla. Prima di aprire un file, {@link #otherOwners}
  * dice quali altre finestre <b>vive</b> lo stanno gia' modificando: la vita di
- * un'istanza e' provata dal {@link FileLock} di {@link InstanceRegistry}, non
- * dal PID, quindi i file di finestre terminate (anche per crash) vengono
- * eliminati alla prima scansione.
+ * un'istanza e' provata dal {@link java.nio.channels.FileLock FileLock} di
+ * {@link InstanceRegistry}, non dal PID, quindi i file di finestre terminate
+ * (anche per crash) vengono eliminati alla prima scansione.
  *
  * <p>Il formato e' testuale con un'intestazione che porta l'host: due macchine
  * che condividono la home non si avvisano a vicenda (i loro lock non sono

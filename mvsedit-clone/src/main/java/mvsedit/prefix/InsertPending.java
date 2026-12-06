@@ -15,6 +15,11 @@ import java.util.List;
  * rows are removed, rows with text keep it and get their line number, and no
  * new pending row is opened.
  *
+ * <p>A rectangular paste that starts on a bare-{@code I} pending line marks the
+ * whole pasted block pending ({@link #markPasted}); the next Enter consolidates
+ * every pasted row and opens the continuation below the block
+ * ({@link #bareBlock}/{@link #commitBlock}).
+ *
  * <p>Pure data helper: no Swing, headless-testable. The pending flags live on
  * {@link Line} (session only, never written to the file).
  */
@@ -44,7 +49,7 @@ public final class InsertPending {
     }
   }
 
-  /** Outcome of finalizing an I[n] (n &gt; 1) batch. */
+  /** Outcome of finalizing an I[n] (n &gt; 1) batch or a pasted pending block. */
   public static final class MultiResult {
     /** Caret row after finalization. */
     public final int row;
@@ -54,12 +59,15 @@ public final class InsertPending {
     public final int kept;
     /** Empty pending rows that were removed. */
     public final int removed;
+    /** True when a new pending line was opened after the block (paste block). */
+    public final boolean continued;
 
-    MultiResult(int row, int col, int kept, int removed) {
+    MultiResult(int row, int col, int kept, int removed, boolean continued) {
       this.row = row;
       this.col = col;
       this.kept = kept;
       this.removed = removed;
+      this.continued = continued;
     }
 
     /** Status-bar message: "2 lines inserted, 3 deleted" / "4 lines deleted". */
@@ -275,6 +283,105 @@ public final class InsertPending {
     b.setCursorCol(col);
     if (removed > 0) b.touch(); // deleting empty rows is a real change
     b.clamp();
-    return new MultiResult(row, col, kept, removed);
+    return new MultiResult(row, col, kept, removed, false);
+  }
+
+  /**
+   * First contiguous run of bare-{@code I} pending rows, or {@code null} when
+   * there is none. A bare {@code I} normally has a single row; a rectangular
+   * paste that starts on it marks the whole pasted block pending, so the run can
+   * be longer. {@code I[n]}/{@code TS} batches ({@code pendingMulti}) are not
+   * part of a bare run.
+   *
+   * @return {@code {from, to}} inclusive row indices
+   */
+  public static int[] bareBlock(Buffer b) {
+    if (b == null) return null;
+    int from = -1, to = -1;
+    for (int i : b.pendingRows()) {
+      if (b.isPendingMulti(i)) continue;
+      if (from < 0) { from = i; to = i; }
+      else if (i == to + 1) to = i;
+      else break; // a second, separate run: only the first one is a block
+    }
+    return from < 0 ? null : new int[] {from, to};
+  }
+
+  /**
+   * Marks the {@code count} rows starting at {@code from} as pending inserted
+   * rows (bare {@code I}, not an {@code I[n]} batch). Used by the rectangular
+   * paste when it starts on a pending row, so the whole pasted block is yellow
+   * and unnumbered until {@code Enter}.
+   */
+  public static void markPasted(Buffer b, int from, int count) {
+    if (b == null || count <= 0) return;
+    for (int i = 0; i < count; i++) {
+      int row = from + i;
+      if (row >= 0 && row < b.size()) b.setPendingInsert(row, true);
+    }
+  }
+
+  /**
+   * Commit a contiguous run of bare-{@code I} pending rows (a pasted block):
+   * every pasted row loses the pending flag and gets its line number (blank
+   * rows included: the paste wrote them explicitly), and a fresh pending line
+   * is opened after the last row, exactly like the bare-{@code I} continuation
+   * applied to the whole block.
+   *
+   * <p>When the caret is inside the block it moves to the new pending line;
+   * when it is outside, it keeps its own logical line across the inserted
+   * continuation.
+   *
+   * @return null when the range holds no bare-{@code I} pending row
+   */
+  public static MultiResult commitBlock(Buffer b, int from, int to,
+      int caretRow, int caretCol) {
+    if (b == null) return null;
+    from = Math.max(0, from);
+    to = Math.min(to, b.size() - 1);
+    if (from > to) return null;
+    boolean caretInside = caretRow >= from && caretRow <= to;
+    Line caretLine = (!caretInside && caretRow >= 0 && caretRow < b.size())
+        ? b.line(caretRow) : null;
+    String tpl = b.getProfile().mask.template(b.getLrecl());
+    Line lastKept = null;
+    int kept = 0;
+    for (int i = to; i >= from; i--) {
+      if (i < 0 || i >= b.size()) continue;
+      Line l = b.line(i);
+      if (!l.isPendingInsert() || l.isPendingMulti()) continue;
+      l.setPendingInsert(false);
+      l.setPendingMulti(false);
+      if (lastKept == null) lastKept = l; // highest index kept: iterating down
+      kept++;
+    }
+    if (kept == 0) return null;
+    int row, col = 0;
+    int at = b.indexOf(lastKept);
+    if (at < 0) at = Math.min(from, Math.max(0, b.size() - 1));
+    Line next = new Line("");
+    b.getProfile().mask.applyTo(next, b.getLrecl());
+    next.setPendingInsert(true);
+    int insertAt = Math.min(at + 1, b.size());
+    b.getLines().add(insertAt, next);
+    boolean masked = !tpl.isEmpty();
+    int tab = firstTabColumn(b.getProfile().tabs, next.getText());
+    int nb = firstNonBlank(lastKept.getText());
+    col = tab >= 0
+        ? Math.min(tab, Math.max(0, b.dataWidth() - 1))
+        : masked
+            ? Math.max(0, Mask.firstNonBlank(next.getText()) + 1)
+            : Math.min(nb, Math.max(0, b.dataWidth() - 1));
+    row = insertAt;
+    if (caretLine != null) {
+      int idx = b.indexOf(caretLine);
+      if (idx >= 0) { row = idx; col = Math.max(0, caretCol); }
+    }
+    if (b.size() == 0) row = 0;
+    b.setCursorRow(row);
+    b.setCursorCol(col);
+    b.touch(); // the continuation pending line is a real change
+    b.clamp();
+    return new MultiResult(row, col, kept, 0, true);
   }
 }

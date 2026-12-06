@@ -2189,6 +2189,7 @@ public class EditController {
   private void wire() {
     JTextField cmdRow = frame.getCmdRowField();
     frame.setOnCmdViolation(() -> keyboardLock("protected field"));
+    frame.setOnCmdFull(() -> keyboardLock("command field full"));
 
     // Enter anywhere on the command row executes (via bindChrome below).
     // 3270 chrome keys: arrows move the cursor, never the text. Enter on the
@@ -2438,12 +2439,69 @@ public class EditController {
     });
     im.put(KeyStroke.getKeyStroke(KeyEvent.VK_LEFT, 0), "cLeft");
     am.put("cLeft", new AbstractAction() {
-      @Override public void actionPerformed(java.awt.event.ActionEvent e) { chromeAct(() -> { ScreenCursor c = cursorFromUI(); c.left(cursorView()); applyCursor(c); }); }
+      @Override public void actionPerformed(java.awt.event.ActionEvent e) {
+        chromeAct(() -> {
+          // the command row scrolls its logical text before roaming the labels
+          if (f == frame.getCmdRowField() && frame.commandLeft()) return;
+          ScreenCursor c = cursorFromUI(); c.left(cursorView()); applyCursor(c);
+        });
+      }
     });
     im.put(KeyStroke.getKeyStroke(KeyEvent.VK_RIGHT, 0), "cRight");
     am.put("cRight", new AbstractAction() {
-      @Override public void actionPerformed(java.awt.event.ActionEvent e) { chromeAct(() -> { ScreenCursor c = cursorFromUI(); c.right(cursorView()); applyCursor(c); }); }
+      @Override public void actionPerformed(java.awt.event.ActionEvent e) {
+        chromeAct(() -> {
+          if (f == frame.getCmdRowField() && frame.commandRight()) return;
+          ScreenCursor c = cursorFromUI(); c.right(cursorView()); applyCursor(c);
+        });
+      }
     });
+    // Shift+Left/Right: logical selection inside the command/scroll field
+    im.put(KeyStroke.getKeyStroke(KeyEvent.VK_LEFT, KeyEvent.SHIFT_DOWN_MASK), "cSelLeft");
+    am.put("cSelLeft", new AbstractAction() {
+      @Override public void actionPerformed(java.awt.event.ActionEvent e) {
+        chromeAct(() -> frame.commandShift(false));
+      }
+    });
+    im.put(KeyStroke.getKeyStroke(KeyEvent.VK_RIGHT, KeyEvent.SHIFT_DOWN_MASK), "cSelRight");
+    am.put("cSelRight", new AbstractAction() {
+      @Override public void actionPerformed(java.awt.event.ActionEvent e) {
+        chromeAct(() -> frame.commandShift(true));
+      }
+    });
+    // Shift+Home/End: select to the edge of the command/Scroll value by area
+    im.put(KeyStroke.getKeyStroke(KeyEvent.VK_HOME, KeyEvent.SHIFT_DOWN_MASK), "cSelHome");
+    am.put("cSelHome", new AbstractAction() {
+      @Override public void actionPerformed(java.awt.event.ActionEvent e) {
+        chromeAct(() -> frame.commandSelectToStart());
+      }
+    });
+    im.put(KeyStroke.getKeyStroke(KeyEvent.VK_END, KeyEvent.SHIFT_DOWN_MASK), "cSelEnd");
+    am.put("cSelEnd", new AbstractAction() {
+      @Override public void actionPerformed(java.awt.event.ActionEvent e) {
+        chromeAct(() -> frame.commandSelectToEnd());
+      }
+    });
+    // Ctrl+A/C/X/V on the command row (native fallback when no logical selection)
+    bindChromeCtrl(f, KeyEvent.VK_A, "cSelectAll", () -> frame.commandSelectAll());
+    bindChromeCtrl(f, KeyEvent.VK_C, "cCopyCmd", () -> {
+      if (!frame.commandCopy()) nativeAction(f, javax.swing.text.DefaultEditorKit.copyAction);
+    });
+    bindChromeCtrl(f, KeyEvent.VK_X, "cCutCmd", () -> {
+      if (!frame.commandCut()) nativeAction(f, javax.swing.text.DefaultEditorKit.cutAction);
+    });
+    bindChromeCtrl(f, KeyEvent.VK_V, "cPasteCmd", () -> {
+      if (!frame.getCmdText().hasSelection()) {
+        nativeAction(f, javax.swing.text.DefaultEditorKit.pasteAction);
+      } else if (!frame.commandPasteSelection()) {
+        keyboardLock("command field full");
+      }
+    });
+    // Ctrl+Home is the same as Home; Ctrl+End goes to the last non-blank
+    // character of the logical command (the native actions would jump to the
+    // row labels and padding instead).
+    bindChromeCtrl(f, KeyEvent.VK_HOME, "cHomeCtrl", () -> gotoCommand());
+    bindChromeCtrl(f, KeyEvent.VK_END, "cEndCtrl", () -> frame.commandCaretToEnd());
     im.put(KeyStroke.getKeyStroke(KeyEvent.VK_TAB, 0), "cTab");
     am.put("cTab", new AbstractAction() {
       @Override public void actionPerformed(java.awt.event.ActionEvent e) { chromeTab(false); }
@@ -2512,6 +2570,33 @@ public class EditController {
     }
   }
 
+  /**
+   * Ctrl+key on the command row: bound on the field so it wins over the native
+   * WHEN_FOCUSED actions (select-all/copy/cut/paste). Ctrl and Meta both work,
+   * like the clipboard shortcuts of the grid.
+   */
+  private void bindChromeCtrl(JTextField f, int vk, String name, Runnable r) {
+    InputMap im = f.getInputMap();
+    ActionMap am = f.getActionMap();
+    int[] masks = { java.awt.event.InputEvent.CTRL_DOWN_MASK,
+        java.awt.event.InputEvent.META_DOWN_MASK };
+    for (int mask : masks) {
+      String key = name + mask;
+      im.put(KeyStroke.getKeyStroke(vk, mask), key);
+      am.put(key, new AbstractAction() {
+        @Override public void actionPerformed(java.awt.event.ActionEvent e) { chromeAct(r); }
+      });
+    }
+  }
+
+  /** Run the field's own action (the native copy/cut/paste fallback). */
+  private static void nativeAction(JTextField f, String action) {
+    javax.swing.Action a = f.getActionMap().get(action);
+    if (a != null)
+      a.actionPerformed(new java.awt.event.ActionEvent(
+          f, java.awt.event.ActionEvent.ACTION_PERFORMED, action));
+  }
+
   /** Any write attempt on a protected chrome row locks the keyboard. */
   private void lockTyping(JTextField f) {
     f.addKeyListener(new KeyAdapter() {
@@ -2565,7 +2650,7 @@ public class EditController {
     try { m = ScrollMode.parseStrict(raw); }
     catch (IllegalArgumentException e) { return null; } // unreachable: complete() parsed it
     if (!full.equals(raw == null ? "" : raw.trim().toUpperCase()))
-      frame.setCmdRow(frame.getCommandText(), full);
+      frame.setScrollText(full); // only the scroll value: command window untouched
     return m;
   }
 
@@ -2938,9 +3023,9 @@ public class EditController {
   private void showRetrieved(String cmd) {
     if (cmd == null) return;
     frame.setCmdRow(cmd, frame.getScrollText());
-    JTextField f = frame.getCmdRowField();
-    f.setCaretPosition(Math.min(f.getText().length(), CmdRow.cmdStart() + cmd.length()));
-    f.requestFocusInWindow();
+    // caret at the end of the whole command, window scrolled to show it
+    frame.showCommandCaret(Math.min(cmd.length(), CmdText.MAX));
+    frame.getCmdRowField().requestFocusInWindow();
     panel.repaint();
   }
 
@@ -4552,7 +4637,12 @@ public class EditController {
   }
 
   /** Focus cycle helpers: HOME -> command input -> data (caret placed, never selected). */
-  private void gotoCommand() { escArmed = false; panel.clearMarkers(); panel.clearSelection(); focusCaret(frame.getCmdRowField(), mvsedit.view.CmdRow.cmdStart()); }
+  private void gotoCommand() {
+    escArmed = false;
+    panel.clearMarkers();
+    panel.clearSelection();
+    frame.commandHome(); // the whole text starts at the first cell, window offset 0
+  }
 
   /**
    * A command typed on the {@code Command ===>} row has been consumed: the
@@ -4561,6 +4651,7 @@ public class EditController {
    * highlight must stay).
    */
   private void caretToCommand() {
+    frame.clearCommandSelection();
     focusCaret(frame.getCmdRowField(), CmdRow.cmdStart());
   }
 
@@ -4664,6 +4755,22 @@ public class EditController {
       Line cur = (buf.isEdit() && panel.getGridRow() >= 0 && panel.getGridRow() < buf.size())
           ? buf.line(panel.getGridRow()) : null;
       boolean onSingle = cur != null && cur.isPendingInsert() && !cur.isPendingMulti();
+      // A rectangular paste that started on a bare-I line leaves the whole
+      // pasted block pending (a contiguous bare run): Enter commits all of it
+      // and opens the next pending line below, like the bare-I continuation.
+      int[] pasted = InsertPending.bareBlock(buf);
+      if (pasted != null && pasted[1] > pasted[0]) {
+        InsertPending.MultiResult m = InsertPending.commitBlock(buf, pasted[0],
+            pasted[1], panel.getGridRow(), panel.getGridCol());
+        if (m != null) {
+          frame.refreshHeader(buf);
+          syncGridCursor(m.row, m.col);
+          repositionFindMark();
+          say(m.message(), false);
+          panel.repaint();
+          return true;
+        }
+      }
       // On a pending insert line with software tabs, Enter walks the tabs of
       // that same line: the next field strictly right of the caret, without
       // wrapping. The line is committed (or removed when blank) only when the
@@ -4998,6 +5105,7 @@ public class EditController {
   }
 
   private void applyCursor(ScreenCursor c) {
+    if (frame.getCmdText().hasSelection()) frame.clearCommandSelection();
     switch (c.getArea()) {
       case COMMAND: focusCaret(frame.getCmdRowField(), c.getCol()); break;
       case TOPMARK:
@@ -5259,10 +5367,15 @@ public class EditController {
     int r = panel.getGridRow(), c = panel.getGridCol();
     int startCell = 0;
     if (r >= 0 && r < buf.size()) startCell = TextColumns.cellOfColumn(buf.text(r), c);
+    // A paste that starts on a bare-I pending row turns the whole pasted block
+    // into pending rows (yellow, no numbers) until Enter consolidates them.
+    boolean pendingStart = r >= 0 && r < buf.size()
+        && buf.isPendingInsert(r) && !buf.isPendingMulti(r);
     if (!RectBlock.paste(buf, r, c, data)) {
       say("Paste would exceed FIXED record of " + buf.getLrecl() + " bytes", true);
       return;
     }
+    if (pendingStart) InsertPending.markPasted(buf, r, data.size());
     int w = 0;
     for (String s : data) w = Math.max(w, TextColumns.count(s));
     int lastRow = r + data.size() - 1;
@@ -5391,12 +5504,26 @@ public class EditController {
     switch (c.getArea()) {
       case COMMAND: {
         JTextField f = frame.getCmdRowField();
-        String upd = CmdRow.eraseTail(f.getText(), f.getCaretPosition(), frame.getGeometry().cols());
-        if (upd == null) { keyboardLock("protected field"); return; }
+        int cols = frame.getGeometry().cols();
+        int cs = CmdRow.cmdStart();
+        int cw = CmdRow.cmdW(cols);
+        int ss = CmdRow.scrollStart(cols);
         int caret = f.getCaretPosition();
-        frame.getCmdRowFilter().runBypass(() -> f.setText(upd));
-        f.setCaretPosition(Math.max(0, Math.min(caret, upd.length())));
-        panel.repaint(); return;
+        if (caret >= cs && caret < cs + cw) {
+          // ERASE EOF works on the logical command, not only on the window
+          int logical = frame.getCmdText().offset() + (caret - cs);
+          frame.getCmdText().eraseToEnd(logical);
+          frame.showCommandCaret(logical); // keep the cursor cell, the tail is gone
+          panel.repaint(); return;
+        }
+        if (caret >= ss && caret < ss + CmdRow.SCROLL_W) {
+          String sc = frame.getScrollText();
+          int cut = Math.max(0, Math.min(sc.length(), caret - ss));
+          frame.setScrollText(sc.substring(0, cut)); // command window untouched
+          f.setCaretPosition(caret);
+          panel.repaint(); return;
+        }
+        keyboardLock("protected field"); return;
       }
       case TOPMARK:
       case BOTMARK: {

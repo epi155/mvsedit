@@ -5,7 +5,7 @@ package mvsedit.primary;
  * a picture of length n matches n consecutive characters that satisfy the
  * per-position class. Special characters, per the manual:
  *
- * <pre>
+ * <pre>{@code
  * =  any character
  * ¬  any character that is not a blank
  * .  any character that cannot be displayed
@@ -15,7 +15,7 @@ package mvsedit.primary;
  * <  any lowercase alphabetic character
  * >  any uppercase alphabetic character
  * $  any special character, neither alphabetic nor numeric
- * </pre>
+ * }</pre>
  *
  * Any other character represents itself (blanks included). Pure, no Swing.
  */

@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
-/** ISPF panel definition: )SECTIONS, &variables, attribute bytes, comments. */
+/** ISPF panel definition: )SECTIONS, &amp;variables, attribute bytes, comments. */
 public class PanelHighlighter extends AbstractHighlighter {
   static final Set<String> SECTIONS = words(
       ")ATTR", ")BODY", ")MODEL", ")INIT", ")REINIT", ")PROC", ")END", ")HELP", ")LIST");

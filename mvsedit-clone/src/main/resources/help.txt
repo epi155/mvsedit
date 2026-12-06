@@ -34,6 +34,19 @@ SCREEN
   Status bar   charset | message | R/C, I/R, LRECL
   The 72-column text area is a window, not a limit: F10/F11 scroll up to the
   record length. The Columns indicator always shows the current file column.
+  The Command ===> value is a window too: it accepts up to 512 characters and
+  scrolls horizontally inside its fixed span, while the labels stay in place.
+  The cursor never leaves the span; typing past 512 locks the keyboard
+  ("command field full"). Ctrl+Home is the same as Home; Ctrl+End goes to the
+  last non-blank character of the whole command (the tail scrolls into view),
+  while plain End keeps the ISPF erase-to-end. Ctrl+A selects the whole command
+  (hidden text too)
+  from the command field and only the value from Scroll ===>; Shift+arrows
+  extend the selection, Shift+Home/End select to the start/end of the command
+  or of the Scroll value by area (the labels do nothing), Ctrl+C/Ctrl+X copy/cut
+  it and typing or paste replaces the whole selection, visible or not.
+  When the window loses the focus the block cursor stays visible, frozen on the
+  field that had it; a focus move inside the window still shows one cursor.
 
 KEYBOARD (3270 rules)
   Arrows move the cursor ONLY. Text moves with F7/F8 (up/down) and F10/F11
@@ -77,6 +90,9 @@ SHORTCUTS
   Ctrl+S  Save          Ctrl+Q  Quit (save, discard or stay, per modified tab)
   Ctrl+Z / Ctrl+Shift+Z  Undo/Redo
   Ctrl+C / Ctrl+X / Ctrl+V  Copy / Cut / Paste (system clipboard)
+  A paste that starts on a pending I row keeps the whole pasted block pending
+  (yellow, no line numbers); Enter consolidates it and opens the next pending
+  row below the block.
   Ctrl+A  Select All: the whole file, beyond the terminal width, trailing
   spaces trimmed (fixed records: the full LRECL rectangle); over 8 MiB it is
   refused (Selection too large).

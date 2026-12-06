@@ -24,7 +24,8 @@ import java.util.Arrays;
  *
  * <p>{@code pos} e' la posizione locale nel range (0..n-1): con le chiavi nel
  * run il merge non rilegge il testo; senza chiavi (file troppo grandi) il merge
- * le ricalcola dal buffer tramite {@link ExternalSort.Rows}.
+ * le ricalcola dal buffer tramite
+ * {@link mvsedit.primary.ExternalSort.Rows ExternalSort.Rows}.
  */
 public final class SortRun implements AutoCloseable {
   /** Dimensione del blocco in chiaro (molti record per cifratura). */

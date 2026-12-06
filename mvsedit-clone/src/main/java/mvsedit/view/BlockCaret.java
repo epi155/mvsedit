@@ -9,8 +9,20 @@ import java.awt.*;
  * Fixed (never blinks): white cell with the dark-gray glyph on top.
  */
 public class BlockCaret extends DefaultCaret {
+  /** Extra paint condition for a frozen cursor while the window is inactive. */
+  private java.util.function.BooleanSupplier keepWhenInactive = () -> false;
+
   public BlockCaret() {
     setBlinkRate(0);
+  }
+
+  /**
+   * Keep painting the block when the whole window loses the focus (the caret
+   * is otherwise hidden by {@link DefaultCaret#focusLost}). The supplier is
+   * asked on every paint, so an internal focus move still hides it.
+   */
+  public void setKeepWhenInactive(java.util.function.BooleanSupplier keep) {
+    keepWhenInactive = keep == null ? () -> false : keep;
   }
 
   @Override protected synchronized void damage(Rectangle r) {
@@ -34,7 +46,10 @@ public class BlockCaret extends DefaultCaret {
 
   @Override public void paint(Graphics g) {
     JTextComponent c = getComponent();
-    if (c == null || !isVisible()) return;
+    if (c == null) return;
+    // the block is frozen (still painted) when the window is inactive and this
+    // field was the last one with the focus
+    if (!isVisible() && !keepWhenInactive.getAsBoolean()) return;
     try {
       Rectangle r = c.modelToView(getDot());
       if (r == null) return;

@@ -10,6 +10,26 @@ together under the same tag.
 
 ### Added
 
+- The `Command ===>` field accepts up to **512 characters** and scrolls
+  horizontally inside its fixed span: the `Command ===>` / `Scroll ===>` labels
+  never move and the cursor stays in the span, instead of locking the keyboard
+  when the visible space is full. Left/right arrows scroll the text when
+  something is hidden, `Home` returns to the start, `End` erases to the end of
+  the whole command and `RETRIEVE` shows the tail of a long command.
+  `Ctrl+Home` behaves like `Home` and `Ctrl+End` puts the cursor on the last
+  non-blank character of the whole command (hidden tail included); plain `End`
+  keeps the ISPF erase-to-end. Growing
+  past 512 characters locks the keyboard (`command field full`). `Ctrl+A`
+  selects the whole logical command from the command field (hidden text
+  included) and only the real value from `Scroll ===>`; Shift+left/right extend
+  the selection, `Shift+Home`/`Shift+End` select to the start/end of the
+  command text or of the real `Scroll ===>` value by caret area (the labels do
+  nothing), `Ctrl+C`/`Ctrl+X` copy/cut it and typing or pasting replaces
+  the whole selection atomically, restoring it and locking the keyboard when the
+  result would pass 512. Plain arrows collapse the selection; `Home`,
+  `RETRIEVE` and a geometry change clear it. The `Scroll ===>` label now starts
+  with a separating blank, so a full command never touches it. Clone extension:
+  ISPF has no scrolling command line.
 - `Help > About` shows the running version (read from the jar manifest, with a
   `development` fallback when the classes are not packaged) and the credits:
   the editor aims to provide the same facilities as the mainframe ISPF/PDF
@@ -206,6 +226,14 @@ together under the same tag.
 
 ### Changed
 
+- The 3270 block cursor no longer disappears when the whole window loses the
+  focus: the component that had it (the data area or the command row) keeps
+  painting it in place, so the terminal still shows where the cursor is. A focus
+  move between components of the same window still shows only one cursor.
+- A rectangular paste (`Ctrl+V`) that starts on a pending `I` row keeps the
+  whole pasted block pending (yellow, six apostrophes, no line numbers) instead
+  of leaving only the first row pending; `Enter` consolidates every pasted row
+  and opens the next pending row below the block.
 - `Help > Primary commands` is split in two pages: `Primary commands` lists
   the ISPF commands (with their usage) and `Primary extensions` holds the clone
   extensions (`TREE`/`JTREE`, `STRUCT`/`STRUCTURE`, `TRIM`, `START`, `REDO`,

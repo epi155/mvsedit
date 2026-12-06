@@ -63,7 +63,8 @@ marker.
 A window always opens with the cursor on the **command line** (like `HOME`,
 also in VIEW and with `--lrecl`): type the command at once, or press `Enter` on
 the empty line to move into the text (on the `Top of Data` marker in an empty
-file).
+file). When the window loses the focus the block cursor stays visible, frozen
+where it was, so the screen still shows the terminal position.
 
 ## The screen
 
@@ -106,6 +107,22 @@ Layout:
   column 72 up to the record length. Columns 1-7 of the file (in COBOL the six
   sequence columns plus the indicator) are file content, shown from terminal
   column 8; the prefix shows the generated row number, as on the mainframe.
+- The **`Command ===>` value** is a window too: it accepts up to **512
+  characters** and scrolls horizontally inside its fixed span, so the
+  `Command ===>` / `Scroll ===>` labels never move. The cursor stays inside the
+  span; left/right arrows scroll the text when something is hidden, `Home`
+  returns to the start and `End` erases to the end of the whole command.
+  `Ctrl+Home` has the same effect as `Home`; `Ctrl+End` goes to the last
+  non-blank character of the whole command, scrolling the tail into view, while
+  plain `End` keeps its ISPF erase-to-end. Typing
+  past 512 locks the keyboard (`command field full`). The selection is logical:
+  `Ctrl+A` selects the whole command (hidden part too) when the cursor is in the
+  command field and only the real value in `Scroll ===>`; Shift+left/right
+  extend it, `Shift+Home`/`Shift+End` select to the start/end of the command or
+  of the real `Scroll ===>` value by caret area (the labels do nothing),
+  `Ctrl+C`/`Ctrl+X` copy/cut it and typing or pasting replaces the
+  whole selection, not just the visible part. A leading blank separates the
+  command field from the `Scroll ===>` label.
 - The **`Columns` indicator** in the tab bar always shows where you are; its
   two numbers are fixed five-digit fields (beyond 99999 only the low five
   digits show, like a 3270 numeric field). They are file columns, not pages or
@@ -263,7 +280,10 @@ In the data area:
   start of the word).
 - `Ctrl+C` copies, `Ctrl+X` cuts (clears the cells), `Ctrl+V` pastes in
   overwrite mode (extending the file). The system clipboard is used both ways,
-  with an internal fallback; cut/paste are undoable.
+  with an internal fallback; cut/paste are undoable. When the paste starts on a
+  pending `I` row the whole pasted block stays **pending** (yellow, no line
+  numbers) and `Enter` consolidates every pasted row and opens the next pending
+  row below the block.
 - `Ctrl+A` (`Edit > Select All`) selects the whole file, columns beyond the
   terminal width included: the highlight and the copy reach the longest row.
   Trailing spaces are not selected, so the copied rows stop at their last

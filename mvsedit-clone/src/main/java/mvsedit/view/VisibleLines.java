@@ -158,12 +158,12 @@ public final class VisibleLines {
     return Math.min(end + 1, size);
   }
 
-  /** Prev non-excluded buffer index <= i (-1 = none). */
+  /** Prev non-excluded buffer index {@code <= i} (-1 = none). */
   public static int prevData(boolean[] excluded, int i, int size) {
     return prevData(RowFlags.of(excluded, null, null, null), i, size);
   }
 
-  /** Prev non-excluded buffer index <= i (-1 = none). */
+  /** Prev non-excluded buffer index {@code <= i} (-1 = none). */
   public static int prevData(RowFlags flags, int i, int size) {
     int k = Math.min(i, size - 1);
     if (k < 0) return -1;
@@ -258,7 +258,7 @@ public final class VisibleLines {
   /**
    * As above, plus the BOUNDS line command: a record flagged in {@code bnds}
    * is preceded by a virtual {@code =BNDS>} row (the boundary definition line)
-   * showing the '<' and '>' markers on the current bound columns. The virtual
+   * showing the {@code <} and {@code >} markers on the current bound columns. The virtual
    * row and its line are drawn together or not at all.
    */
   public static Win window(int topLine, int rows, int size, boolean[] excluded,
