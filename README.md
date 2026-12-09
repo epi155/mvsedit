@@ -35,7 +35,7 @@ Optional command-line switches:
 | `--view` | open the file read-only |
 | `--edit-large` | edit a file too large for memory directly on disk (no prompt) |
 | `--charset NAME` | charset of this tab: text takes any `Charset File` charset, fixed (`--lrecl`) a single-byte one |
-| `--lrecl N` | read the file as fixed-length records of `N` bytes (EDIT when the charset is one-to-one, otherwise VIEW with a notice) |
+| `--lrecl N` | read the file as fixed-length records of `N` bytes, `1..32760` (EDIT when the charset is one-to-one, otherwise VIEW with a notice) |
 | `--model N\|CxR` | force the 3270 screen model for this window |
 | `--at X Y` | place the window at these screen coordinates |
 

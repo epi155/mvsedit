@@ -6,6 +6,7 @@ import mvsedit.charset.FixedCharsets;
 import mvsedit.control.EditController;
 import mvsedit.control.OpenPrompt;
 import mvsedit.control.OpenSpecialOptions;
+import mvsedit.control.StartupPolicy;
 import mvsedit.io.FixedPolicy;
 import mvsedit.io.disk.SwapLocation;
 import mvsedit.model.Buffer;
@@ -13,6 +14,7 @@ import mvsedit.view.ScreenGeometry;
 
 import javax.swing.*;
 import java.nio.charset.Charset;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 
@@ -106,9 +108,10 @@ public class App {
           try {
             n = Integer.parseInt(v);
           } catch (NumberFormatException e) {
-            return c.fail("--lrecl must be an integer > 0: " + v);
+            return c.fail("--lrecl must be an integer in 1.." + Buffer.MAX_FIXED_LRECL + ": " + v);
           }
-          if (n < 1) return c.fail("--lrecl must be an integer > 0: " + v);
+          if (n < 1 || n > Buffer.MAX_FIXED_LRECL)
+            return c.fail("--lrecl must be an integer in 1.." + Buffer.MAX_FIXED_LRECL + ": " + v);
           c.lrecl = n;
         } else if ("--model".equals(a)) {
           if (i + 1 >= args.length) return c.fail("--model needs a value");
@@ -172,6 +175,11 @@ public class App {
     if (swapWarning != null) System.err.println(swapWarning);
     Buffer buf;
     if (file != null) {
+      Path requested = file;
+      // Se il file esiste gia' e l'apertura fallisce, il buffer di ripiego NON
+      // deve restare legato al percorso: SAVE lo troncherebbe. Un file che
+      // ancora non esiste e' invece nuovo e puo' restare legato (SAVE lo crea).
+      boolean existedBefore = Files.exists(requested);
       try {
         // GUI: la decisione EDIT/VIEW e' immediata; in VIEW l'indice si costruisce
         // in background e la finestra si apre subito (barra di stato = avanzamento).
@@ -185,8 +193,21 @@ public class App {
         }
         if (buf == null) return; // Cancel nel popup: nessuna finestra
       } catch (Exception e) {
-        buf = emptyBuffer(file.getFileName() == null ? "UNNAMED" : file.getFileName().toString());
-        System.err.println("Cannot load " + file + ": " + e.getMessage() + " - empty buffer");
+        boolean existsAfter = Files.exists(requested);
+        Path fallback = StartupPolicy.fallbackPath(requested, existedBefore, existsAfter);
+        String why = e.getMessage() == null ? e.toString() : e.getMessage();
+        buf = emptyBuffer(fallback == null ? "noname.txt"
+            : (requested.getFileName() == null ? "noname.txt"
+                : requested.getFileName().toString()));
+        if (fallback == null) {
+          file = null; // nessun SAVE puo' sovrascrivere il file che non si e' letto
+          buf.setOpenNote("Cannot load " + requested + ": " + why
+              + " - opened an empty buffer not bound to the file");
+        } else {
+          buf.setOpenNote("Cannot load " + requested + ": " + why
+              + " - opened an empty buffer");
+        }
+        System.err.println(buf.getOpenNote());
       }
       // Testo: un charset single-byte non biunivoco puo' riscrivere i byte al
       // salvataggio. EBCDIC e multibyte non arrivano qui: --charset li rifiuta.
@@ -234,7 +255,7 @@ public class App {
     return b;
   }
 
-  /** Single blank line with a dataset name, for an unreadable/missing file. */
+  /** Single blank line with a dataset name, for the startup fallback. */
   private static Buffer emptyBuffer(String name) {
     Buffer b = new Buffer();
     b.setDatasetName(name);

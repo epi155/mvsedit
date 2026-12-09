@@ -136,4 +136,13 @@ public class TextFlowTest {
     assertTrue(b.line(0).getText().startsWith("aaa bbb ccc ddd"));
     assertTrue(b.line(0).getText().endsWith("00000010")); // the first line keeps its field
   }
+
+  @Test public void joinWrappedToleratesADegenerateWidth() {
+    assertEquals("abc", TextFlow.joinWrapped(List.of("abc"), 0));
+    assertEquals("abc", TextFlow.joinWrapped(List.of("abc"), 1));
+    // width 1: una riga piena e non blank e' una parola spezzata
+    assertEquals("ab", TextFlow.joinWrapped(List.of("a", "b"), 0));
+    assertEquals("a b", TextFlow.joinWrapped(List.of("a", " b"), 0));
+    assertEquals("abc", TextFlow.joinWrapped(List.of("abc"), -3));
+  }
 }

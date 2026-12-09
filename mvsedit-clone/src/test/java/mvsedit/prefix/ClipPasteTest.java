@@ -162,4 +162,30 @@ public class ClipPasteTest {
     assertEquals(3, b.size());
     assertEquals(1, r.firstRow);
   }
+
+  @Test public void textPasteRefusesAClipRowWithAnEmbeddedLineBreak() {
+    Buffer b = buf("A");
+    ClipPaste.Result r = ClipPaste.apply(b, clip("ok", "due\nrighe"), marks(0, "A"));
+    assertFalse(r.ok);
+    assertTrue(r.message.contains("line 2"), r.message);
+    assertTrue(r.message.contains("embedded line break"), r.message);
+    assertEquals(1, b.size(), "nothing may be pasted");
+    assertEquals("A", b.text(0));
+  }
+
+  @Test public void textInsertAtRefusesAClipRowWithAnEmbeddedLineBreak() {
+    Buffer b = buf("A");
+    ClipPaste.Result r = ClipPaste.insertAt(b, clip("x\ry"), 0);
+    assertFalse(r.ok);
+    assertTrue(r.message.contains("line 1"), r.message);
+    assertEquals(1, b.size(), "nothing may be pasted");
+  }
+
+  @Test public void fixedRecordsKeepAnEmbeddedLineBreak() {
+    Buffer b = buf("A");
+    b.setFixedLrecl(8);
+    ClipPaste.Result r = ClipPaste.apply(b, clip("a\nb"), marks(0, "A"));
+    assertTrue(r.ok, r.message);
+    assertEquals("a\nb", b.text(1));
+  }
 }

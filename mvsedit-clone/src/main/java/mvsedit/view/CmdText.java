@@ -32,18 +32,6 @@ public final class CmdText {
   public void setOffset(int o) { offset = Math.max(0, o); }
   public boolean isEmpty() { return buf.length() == 0; }
 
-  /**
-   * Logical index of the last non-blank character (the same rule as
-   * Ctrl+End in the data area: trailing blanks do not count). An empty
-   * command gives 0; a command of blanks gives its last character.
-   */
-  public int lastChar() {
-    if (buf.length() == 0) return 0;
-    for (int i = buf.length() - 1; i >= 0; i--)
-      if (!Character.isWhitespace(buf.charAt(i))) return i;
-    return buf.length() - 1;
-  }
-
   // ---- logical selection ----
 
   public boolean hasSelection() { return anchor >= 0 && anchor != caret; }

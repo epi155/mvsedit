@@ -121,6 +121,19 @@ public class StartSpecTest {
     assertEquals(1000000, big.lrecl);
   }
 
+  @Test public void aFixedLreclIsCappedAtTheIspfLimit() {
+    rejected(fixed("F 32761"), "32760");
+    rejected(fixed("F32761"), "32760");
+    rejected(fixed("FB 40000"), "32760");
+    StartSpec.Resolved max = fixed("F 32760");
+    assertTrue(max.ok(), max.error);
+    assertEquals(32760, max.lrecl);
+    // il formato testuale non ha questo tetto: e' solo la larghezza del record
+    StartSpec.Resolved wide = text("V 1000000");
+    assertTrue(wide.ok(), wide.error);
+    assertEquals(1000000, wide.lrecl);
+  }
+
   @Test public void aLreclNeedsAFormat() {
     rejected(text("80"), "LRECL needs V or F");
     rejected(text("80 UTF-8"), "LRECL needs V or F");

@@ -17,10 +17,9 @@ public final class LinuxAssociationManager implements AssociationManager {
     Files.createDirectories(L.desktopEntryPath.getParent());
     Files.createDirectories(L.iconTargetPath.getParent());
     Files.createDirectories(L.mimePackagePath.getParent());
-    Files.copy(L.iconPngPath, L.iconTargetPath,
-        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    InstallFiles.copy(L.iconPngPath, L.iconTargetPath);
 
-    Files.writeString(L.desktopEntryPath, DesktopEntry.render(L.scriptPath, assocTxt));
+    InstallFiles.writeString(L.desktopEntryPath, DesktopEntry.render(L.scriptPath, assocTxt));
 
     StringBuilder mimeXml = new StringBuilder();
     mimeXml.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -33,24 +32,25 @@ public final class LinuxAssociationManager implements AssociationManager {
       mimeXml.append("  </mime-type>\n");
     }
     mimeXml.append("</mime-info>\n");
-    Files.writeString(L.mimePackagePath, mimeXml.toString());
+    InstallFiles.writeString(L.mimePackagePath, mimeXml.toString());
 
     // mimeapps.list
-    StringBuilder sb = new StringBuilder();
-    if (Files.exists(L.mimeappsPath)) sb.append(Files.readString(L.mimeappsPath));
+    String before = Files.exists(L.mimeappsPath) ? Files.readString(L.mimeappsPath) : "";
+    StringBuilder sb = new StringBuilder(before);
     if (sb.length() > 0 && !sb.toString().endsWith("\n")) sb.append("\n");
     boolean added = false;
     for (String[] type : Associations.MIME_TYPES) {
       String line = type[0] + "=mvsedit.desktop";
-      if (sb.toString().contains(line)) continue;
+      if (hasLine(sb.toString(), line)) continue;
       if (!added) { sb.append("# mvsedit\n[Default Applications]\n"); added = true; }
       sb.append(line).append("\n");
     }
-    if (assocTxt && !sb.toString().contains("text/plain=mvsedit.desktop")) {
+    if (assocTxt && !hasLine(sb.toString(), "text/plain=mvsedit.desktop")) {
       if (!added) sb.append("# mvsedit\n[Default Applications]\n");
       sb.append("text/plain=mvsedit.desktop\n");
     }
-    Files.writeString(L.mimeappsPath, sb.toString());
+    String after = sb.toString();
+    if (!after.equals(before)) InstallFiles.writeString(L.mimeappsPath, after);
 
     runTool("update-mime-database", L.userMimeDir);
     runTool("update-desktop-database", L.userAppsDir);
@@ -66,13 +66,57 @@ public final class LinuxAssociationManager implements AssociationManager {
     // remove mimeapps entries
     if (Files.exists(L.mimeappsPath)) {
       String c = Files.readString(L.mimeappsPath);
-      for (String[] type : Associations.MIME_TYPES)
-        c = c.replace(type[0] + "=mvsedit.desktop\n", "");
-      c = c.replace("text/plain=mvsedit.desktop\n", "");
-      Files.writeString(L.mimeappsPath, c);
+      String next = removeMimeApps(c);
+      if (!next.equals(c)) InstallFiles.writeString(L.mimeappsPath, next);
     }
     runTool("update-mime-database", L.userMimeDir);
     runTool("update-desktop-database", L.userAppsDir);
+  }
+
+  /**
+   * Toglie solo le righe esatte di associazione a {@code mvsedit.desktop},
+   * lasciando intatto il resto del file (altre sezioni, altri programmi e i
+   * fine riga originali).
+   */
+  static String removeMimeApps(String content) {
+    StringBuilder out = new StringBuilder();
+    int start = 0;
+    while (start <= content.length()) {
+      int nl = content.indexOf('\n', start);
+      if (nl < 0) {
+        String line = content.substring(start);
+        if (!isMvseditLine(stripCr(line))) out.append(line);
+        break;
+      }
+      String line = content.substring(start, nl);
+      if (!isMvseditLine(stripCr(line))) out.append(line).append('\n');
+      start = nl + 1;
+    }
+    return out.toString();
+  }
+
+  private static String stripCr(String line) {
+    return line.endsWith("\r") ? line.substring(0, line.length() - 1) : line;
+  }
+
+  private static boolean isMvseditLine(String line) {
+    if (line.equals("text/plain=mvsedit.desktop")) return true;
+    for (String[] type : Associations.MIME_TYPES)
+      if (line.equals(type[0] + "=mvsedit.desktop")) return true;
+    return false;
+  }
+
+  /** True quando il file contiene gia' esattamente quella riga. */
+  private static boolean hasLine(String content, String wanted) {
+    int start = 0;
+    while (start <= content.length()) {
+      int nl = content.indexOf('\n', start);
+      String line = nl < 0 ? content.substring(start) : content.substring(start, nl);
+      if (stripCr(line).equals(wanted)) return true;
+      if (nl < 0) return false;
+      start = nl + 1;
+    }
+    return false;
   }
 
   private void runTool(String tool, Path arg) {

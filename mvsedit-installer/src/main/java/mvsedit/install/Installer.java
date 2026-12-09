@@ -1,9 +1,11 @@
 package mvsedit.install;
 
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.Properties;
 import java.util.Scanner;
 
@@ -164,7 +166,9 @@ public class Installer {
       mgr.register(layout, cli.assocTxt);
     }
 
-    // install.properties
+    // install.properties: scritto su un temporaneo e spostato, cosi' un errore
+    // non lascia un file di stato troncato (il disinstallatore non saprebbe
+    // piu' dove e' l'installazione).
     Properties p = new Properties();
     p.setProperty("installDir", layout.installDir.toString());
     p.setProperty("os", os.name());
@@ -172,10 +176,7 @@ public class Installer {
     p.setProperty("assocTxt", String.valueOf(cli.assocTxt));
     p.setProperty("noAssociations", String.valueOf(cli.noAssociations));
     p.setProperty("shortcuts", String.valueOf(!cli.noShortcuts));
-    Files.writeString(layout.installPropertiesPath, "");
-    try (var out = Files.newOutputStream(layout.installPropertiesPath)) {
-      p.store(out, "mvsedit install");
-    }
+    writeProperties(layout.installPropertiesPath, p);
 
     log.accept("Installed mvsedit to " + layout.installDir);
     log.accept("Executable: " + layout.scriptPath);
@@ -204,6 +205,29 @@ public class Installer {
       } catch (IOException e) {
         log.accept("Warning: cannot remove previous version " + old + ": " + e.getMessage());
       }
+    }
+  }
+
+  /** Scrive le proprieta' su un temporaneo e lo sposta sul target. */
+  static void writeProperties(Path target, Properties p) throws IOException {
+    Path dir = target.toAbsolutePath().getParent();
+    if (dir != null) Files.createDirectories(dir);
+    Path tmp = dir == null
+        ? Files.createTempFile("mvsedit-install-", ".tmp")
+        : Files.createTempFile(dir, "mvsedit-install-", ".tmp");
+    try {
+      try (var out = Files.newOutputStream(tmp)) {
+        p.store(out, "mvsedit install");
+      }
+      try {
+        Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE,
+            StandardCopyOption.REPLACE_EXISTING);
+      } catch (AtomicMoveNotSupportedException e) {
+        Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+      }
+    } catch (IOException | RuntimeException e) {
+      try { Files.deleteIfExists(tmp); } catch (IOException ignored) { /* best effort */ }
+      throw e;
     }
   }
 

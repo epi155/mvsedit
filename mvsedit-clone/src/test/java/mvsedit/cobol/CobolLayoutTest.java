@@ -441,6 +441,39 @@ public class CobolLayoutTest {
     assertEquals(15, field(l, "A").length);
   }
 
+  @Test public void spacesInsideAPictureAreIgnored() {
+    CobolLayout l = parse(
+        "01 R.",
+        "   05 A PIC 9(   5).",
+        "   05 B PIC 9(5).",
+        "   05 C PIC 9(005).",
+        "   05 D PIC 9 (  5  ).",
+        "   05 E PIC S 9(5).",
+        "   05 F PIC X ( 3 ).");
+    assertEquals("9(5)", field(l, "A").picture);
+    assertEquals(5, field(l, "A").length);
+    assertEquals("9(5)", field(l, "B").picture);
+    assertEquals("9(5)", field(l, "C").picture);
+    assertEquals("9(5)", field(l, "D").picture);
+    assertEquals("S9(5)", field(l, "E").picture);
+    assertEquals("X(3)", field(l, "F").picture);
+    assertEquals(3, field(l, "F").length);
+  }
+
+  @Test public void aSpacedPictureDoesNotSwallowTheNextClause() {
+    CobolLayout l = parse(
+        "01 R.",
+        "   05 A PIC 9 ( 5 ) COMP-3.",
+        "   05 B PIC X ( 3 ) VALUE 'ABC'.",
+        "   05 C PIC 9(5) OCCURS 2 TIMES.");
+    assertEquals("9(5)", field(l, "A").picture);
+    assertEquals(3, field(l, "A").length);
+    assertEquals("X(3)", field(l, "B").picture);
+    assertEquals(3, field(l, "B").length);
+    assertEquals("9(5)", field(l, "C").picture);
+    assertEquals(2, field(l, "C").occurrences);
+  }
+
   @Test public void anEditedPictureKeepsItsSymbolsButNotTheLeadingZeros() {
     CobolLayout l = parse(
         "01 R.",
@@ -472,5 +505,29 @@ public class CobolLayoutTest {
   @Test public void aNullPictureStaysNull() {
     assertNull(CobolLayout.normalizePicture(null));
     assertEquals("", CobolLayout.normalizePicture(""));
+  }
+
+  @Test public void aPathologicalPictureDoesNotOverflowTheSize() {
+    // Un copybook costruito ad arte non deve avvolgere l'int e mostrare una
+    // dimensione negativa (o assurda) nella tabella STRUCT.
+    CobolLayout l = parse(
+        "01 BIG-REC.",
+        "   05 A PIC X(2000000000).",
+        "   05 B OCCURS 2000000000.",
+        "      10 C PIC X(10).");
+    CobolLayout.Field rec = l.roots.get(0);
+    assertTrue(rec.totalLength >= 0, "totalLength=" + rec.totalLength);
+    assertTrue(rec.end >= rec.start, "end=" + rec.end + " start=" + rec.start);
+    for (CobolLayout.Field f : l.allFields()) {
+      assertTrue(f.length >= 0, f.name + " length=" + f.length);
+      assertTrue(f.totalLength >= 0, f.name + " totalLength=" + f.totalLength);
+    }
+  }
+
+  @Test public void saturatingArithmeticNeverWraps() {
+    assertEquals(Integer.MAX_VALUE, CobolLayout.addSat(Integer.MAX_VALUE, 1));
+    assertEquals(Integer.MAX_VALUE, CobolLayout.mulSat(2_000_000_000, 2));
+    assertEquals(6, CobolLayout.addSat(2, 4));
+    assertEquals(8, CobolLayout.mulSat(2, 4));
   }
 }

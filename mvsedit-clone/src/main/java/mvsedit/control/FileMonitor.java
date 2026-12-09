@@ -132,7 +132,12 @@ public final class FileMonitor implements AutoCloseable {
     if (closed || listener == null) return;
     for (FileWatch.Event e : events) {
       if (closed) return;
-      listener.diskChanged(e.key, e.stamp);
+      try {
+        listener.diskChanged(e.key, e.stamp);
+      } catch (Throwable ex) {
+        // un tab che fallisce non deve nascondere il cambiamento degli altri:
+        // ogni evento e' indipendente e il monitor resta vivo.
+      }
     }
   }
 

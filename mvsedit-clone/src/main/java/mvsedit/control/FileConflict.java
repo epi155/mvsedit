@@ -98,13 +98,32 @@ public final class FileConflict {
 
   /** Etichette di tutti i bottoni, nello stesso ordine di {@link #options}. */
   public static String[] labels(List<Action> options) {
-    return labels(options, Locale.getDefault());
+    return labels(options, false, Locale.getDefault());
   }
 
   /** Etichette per una locale esplicita (test). */
   public static String[] labels(List<Action> options, Locale locale) {
+    return labels(options, false, locale);
+  }
+
+  /**
+   * Etichette per un buffer modificato: <i>Reload</i> diventa esplicito
+   * (<i>Reload (discard changes)</i>) per non perdere le modifiche con un
+   * click. Le altre azioni non cambiano.
+   */
+  public static String[] labels(List<Action> options, boolean dirty) {
+    return labels(options, dirty, Locale.getDefault());
+  }
+
+  /** Etichette per una locale esplicita, con l'avvertenza sul Reload. */
+  public static String[] labels(List<Action> options, boolean dirty, Locale locale) {
     String[] out = new String[options.size()];
-    for (int i = 0; i < out.length; i++) out[i] = label(options.get(i), locale);
+    for (int i = 0; i < out.length; i++) {
+      Action a = options.get(i);
+      out[i] = a == Action.RELOAD && dirty
+          ? Messages.get("file.conflict.reloadDirty", locale)
+          : label(a, locale);
+    }
     return out;
   }
 

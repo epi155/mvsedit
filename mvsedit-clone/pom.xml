@@ -15,7 +15,7 @@
     <maven.compiler.target>11</maven.compiler.target>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <!-- R8: lo shrinker/obfuscator (successore di ProGuard, stessa sintassi delle regole) -->
-    <r8.version>8.9.35</r8.version>
+    <r8.version>8.13.25</r8.version>
     <!-- Directory delle classi impacchettate nel jar: per default le classi normali,
          il profilo "obfuscated" la sostituisce con l'output di R8. -->
     <obf.classes.dir>${project.build.outputDirectory}</obf.classes.dir>

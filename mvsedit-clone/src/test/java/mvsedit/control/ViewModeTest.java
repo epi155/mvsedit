@@ -227,9 +227,12 @@ public class ViewModeTest {
     assertNotNull(TreeLimit.refusal("JTREE", false, 250_000, 80));
   }
 
-  @Test public void treeIsRefusedWhenTheViewEstimateIsTooBig() {
+  @Test public void treeIsRefusedWhenTheEstimateIsTooBig() {
     assertNull(TreeLimit.refusal("TREE", true, 1_000, 80));
     assertNotNull(TreeLimit.refusal("TREE", true, 100_000, 20_000)); // ~2 GB stimati
-    assertNull(TreeLimit.refusal("TREE", false, 100_000, 20_000));   // in EDIT conta solo il limite righe
+    assertNull(TreeLimit.refusal("TREE", false, 100_000, 20_000));   // in memoria conta solo il limite righe
+    // EDIT su disco materializza le righe come la VIEW: stessa stima
+    assertNotNull(TreeLimit.refusal("STRUCT", true, 100_000, 20_000));
+    assertNull(TreeLimit.refusal("STRUCT", false, 100_000, 20_000));
   }
 }

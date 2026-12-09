@@ -12,6 +12,13 @@ package mvsedit.edit;
  *       riga parziali e le righe intermedie intere.</li>
  * </ul>
  *
+ * <p>Ancora e cursore sono <b>confini</b> di inserimento, come in un text
+ * editor: il cursore non è la cella selezionata ma il punto in cui finisce la
+ * selezione. Per questo {@code Shift+Right} sul primo carattere di una parola
+ * ne seleziona uno solo, e il caret resta sulla cella successiva. I metodi
+ * {@link #span} e {@link #bounds} continuano però a parlare di celle
+ * <b>incluse</b>, così pittura, copia e taglio non cambiano.
+ *
  * La selezione porta con sé il proprio tipo, così estenderla con Shift+frecce
  * continua nello stesso modello. Cambiare modalità in
  * {@code Settings > Selection} converte però la selezione attiva nell'altro
@@ -32,7 +39,7 @@ public interface Selection {
    */
   int[] span(int row, String text);
 
-  /** Estremi normalizzati, usati dai messaggi e dai test. */
+  /** Estremi normalizzati (celle incluse), usati dai messaggi e dai test. */
   int[] bounds();
 
   /** Estremi normalizzati (per il rettangolo è lo stesso di {@link #bounds()}). */
@@ -47,6 +54,16 @@ public interface Selection {
   /** True per il rettangolo, false per la selezione di flusso. */
   boolean isBlock();
 
-  /** True quando la selezione copre una sola cella (un click senza drag). */
+  /**
+   * True quando ancora e cursore sono lo stesso confine: nessuna cella
+   * selezionata (il "seme" di una selezione appena iniziata). Un cursore
+   * normale non è una selezione e DELETE deve cancellare un carattere.
+   */
+  boolean isEmpty();
+
+  /**
+   * True quando la selezione copre al massimo una cella (un click senza
+   * drag): serve al rilascio del mouse per scartare il clic.
+   */
   boolean isSingleCell();
 }

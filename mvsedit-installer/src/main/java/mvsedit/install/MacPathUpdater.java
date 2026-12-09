@@ -14,15 +14,9 @@ public final class MacPathUpdater implements PathUpdater {
   @Override
   public void add(Path dir) throws IOException {
     Path profile = profile();
-    String marker = "# mvsedit-bin";
     String content = Files.exists(profile) ? Files.readString(profile) : "";
-    if (content.contains(marker)) return;
-    String block = "\n" + marker + "\n"
-        + "case \":$PATH:\" in\n"
-        + "  *\":" + dir + ":\"*) ;;\n"
-        + "  *) export PATH=\"" + dir + ":$PATH\" ;;\n"
-        + "esac\n";
-    Files.writeString(profile, content + block);
+    String next = ShellProfile.add(content, dir);
+    if (!next.equals(content)) InstallFiles.writePrivate(profile, next);
   }
 
   @Override
@@ -30,8 +24,8 @@ public final class MacPathUpdater implements PathUpdater {
     Path profile = profile();
     if (!Files.exists(profile)) return;
     String content = Files.readString(profile);
-    content = content.replaceAll("(?s)\n# mvsedit-bin\n.*?esac\n", "\n");
-    Files.writeString(profile, content);
+    String next = ShellProfile.remove(content, dir);
+    if (!next.equals(content)) InstallFiles.writePrivate(profile, next);
   }
 
   private static Path profile() {

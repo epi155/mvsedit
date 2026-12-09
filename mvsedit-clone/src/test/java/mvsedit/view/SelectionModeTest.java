@@ -31,7 +31,7 @@ public class SelectionModeTest {
   }
 
   @Test public void convertKeepsTheEndpointsAndTheAnchor() {
-    Selection block = RectMark.of(2, 3, 0, 1); // backwards, anchor at the bottom
+    Selection block = RectMark.cells(2, 3, 0, 1); // backwards, anchor at the bottom
     Selection text = SelectionMode.TEXT.convert(block);
     assertTrue(text instanceof FlowMark);
     assertArrayEquals(new int[] {0, 1, 2, 3}, text.bounds());

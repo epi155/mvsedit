@@ -1,8 +1,10 @@
 package mvsedit.io;
 
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.*;
 import java.util.EnumSet;
 import java.util.Set;
@@ -36,6 +38,14 @@ public final class FileAttributes {
       PosixFilePermissions.fromString("rw-r--r--");
 
   /**
+   * Massimo numero di <b>code point</b> del prefisso del temporaneo. Con il
+   * caso peggiore di 4 byte per code point restano 128 byte, poi il suffisso
+   * casuale di {@code createTempFile} e {@code .tmp}: sotto il limite di 255
+   * byte dei nomi POSIX anche per un target dal nome lunghissimo.
+   */
+  private static final int MAX_PREFIX_CODE_POINTS = 32;
+
+  /**
    * Temp file to write a save of {@code target} into (same directory, so the
    * rename stays atomic).
    *
@@ -48,7 +58,7 @@ public final class FileAttributes {
   public static Path tempFile(Path target) throws IOException {
     Path abs = target.toAbsolutePath();
     Path dir = abs.getParent();
-    String prefix = "." + abs.getFileName() + ".";
+    String prefix = tempPrefix(abs);
     if (!Files.exists(abs) && supportsPosix(dir)) {
       try {
         Path tmp = Files.createTempFile(dir, prefix, ".tmp",
@@ -60,6 +70,44 @@ public final class FileAttributes {
       }
     }
     return Files.createTempFile(dir, prefix, ".tmp");
+  }
+
+  /** Prefisso del temporaneo, accorciato per non superare NAME_MAX. */
+  private static String tempPrefix(Path target) {
+    String name = target.getFileName() == null ? "file" : target.getFileName().toString();
+    String prefix = "." + name + ".";
+    if (prefix.codePointCount(0, prefix.length()) <= MAX_PREFIX_CODE_POINTS) return prefix;
+    return prefix.substring(0, prefix.offsetByCodePoints(0, MAX_PREFIX_CODE_POINTS));
+  }
+
+  /**
+   * Best-effort fsync del temporaneo prima della move atomica: i byte devono
+   * essere sul disco, non solo nella cache, prima che il rename li renda
+   * visibili. Un filesystem che non supporta {@code force} non fa fallire il
+   * salvataggio (la move resta atomica).
+   */
+  public static void force(Path file) {
+    if (file == null) return;
+    try (FileChannel ch = FileChannel.open(file, StandardOpenOption.WRITE)) {
+      ch.force(true);
+    } catch (IOException | RuntimeException ignored) {
+      /* best effort */
+    }
+  }
+
+  /**
+   * Best-effort fsync della cartella dopo la move: senza questo un crash puo'
+   * perdere la voce di directory anche se il contenuto del file e' sul disco.
+   */
+  public static void forceDirectory(Path file) {
+    if (file == null) return;
+    Path dir = file.toAbsolutePath().getParent();
+    if (dir == null) return;
+    try (FileChannel ch = FileChannel.open(dir, StandardOpenOption.READ)) {
+      ch.force(true);
+    } catch (IOException | RuntimeException ignored) {
+      /* Windows e alcuni provider non permettono di aprire una directory */
+    }
   }
 
   /**

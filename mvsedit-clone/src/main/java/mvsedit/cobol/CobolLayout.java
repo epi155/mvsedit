@@ -354,7 +354,7 @@ public final class CobolLayout {
   private static final Pattern LEVEL_ENTRY =
       Pattern.compile("^(\\d{1,2})\\s+([A-Za-z0-9_-]+)");
   private static final Pattern PIC =
-      Pattern.compile("(?i)\\bPIC(?:TURE)?\\s+(?:IS\\s+)?(\\S+)");
+      Pattern.compile("(?i)(?<![A-Za-z0-9_-])PIC(?:TURE)?\\s+(?:IS\\s+)?");
   private static final Pattern OCCURS =
       Pattern.compile("(?i)\\bOCCURS\\s+(\\d+)(?:\\s+TO\\s+(\\d+))?");
   private static final Pattern REDEFINES =
@@ -374,6 +374,20 @@ public final class CobolLayout {
     } catch (NumberFormatException e) {
       return -1;
     }
+  }
+
+  /** Name of the data entry of a code line, or null when it is not one. */
+  static String entryName(String code) {
+    if (code == null || code.isEmpty()) return null;
+    Matcher m = LEVEL_ENTRY.matcher(code);
+    return m.find() ? m.group(2) : null;
+  }
+
+  /** REDEFINES target of the data entry of a code line (uppercase), or null. */
+  static String entryRedefines(String code) {
+    if (code == null || code.isEmpty()) return null;
+    Matcher m = REDEFINES.matcher(code);
+    return m.find() ? m.group(1).toUpperCase(Locale.ROOT) : null;
   }
 
   /** True for a COBOL {@code DIVISION} or {@code SECTION} header line. */
@@ -416,9 +430,7 @@ public final class CobolLayout {
     String picture = null;
     Matcher pm = PIC.matcher(clauses);
     if (pm.find()) {
-      picture = pm.group(1);
-      while (picture.endsWith(".")) picture = picture.substring(0, picture.length() - 1);
-      picture = normalizePicture(picture);
+      picture = normalizePicture(readPicture(clauses, pm.end()));
     }
     String usage = usageOf(clauses);
     String redef = null;
@@ -514,7 +526,7 @@ public final class CobolLayout {
   }
 
   private void layoutField(Field f, int offset0) {
-    f.start = offset0 + 1;
+    f.start = addSat(offset0, 1);
     if (f.isGroup()) {
       int cursor = 0;
       int max = 0;
@@ -523,21 +535,21 @@ public final class CobolLayout {
         if (c.redefines != null) {
           Field target = siblingBefore(f, c, c.redefines);
           childOffset = target != null ? target.start - 1 - offset0 : cursor;
-          layoutField(c, offset0 + childOffset);
+          layoutField(c, addSat(offset0, childOffset));
           // a REDEFINES child does not advance the cursor
         } else {
           childOffset = cursor;
-          layoutField(c, offset0 + childOffset);
-          cursor = childOffset + c.totalLength;
+          layoutField(c, addSat(offset0, childOffset));
+          cursor = addSat(childOffset, c.totalLength);
         }
-        max = Math.max(max, childOffset + c.totalLength);
+        max = Math.max(max, addSat(childOffset, c.totalLength));
       }
       // the redefines children already extended max; the normal cursor is the
       // furthest byte when every redefines stays inside the redefined item
       max = Math.max(max, cursor);
       f.length = Math.max(0, max);
-      f.totalLength = f.length * f.occurrences;
-      f.end = f.start + Math.max(0, f.totalLength) - 1;
+      f.totalLength = mulSat(f.length, f.occurrences);
+      f.end = addSat(f.start, Math.max(0, f.totalLength)) - 1;
       if (f.length < 0) f.length = 0;
       return;
     }
@@ -548,8 +560,26 @@ public final class CobolLayout {
           f.signSeparate);
     }
     f.length = Math.max(0, len);
-    f.totalLength = f.length * f.occurrences;
-    f.end = f.start + Math.max(0, f.totalLength) - 1;
+    f.totalLength = mulSat(f.length, f.occurrences);
+    f.end = addSat(f.start, Math.max(0, f.totalLength)) - 1;
+  }
+
+  /**
+   * Somma saturata: un picture pathological ({@code X(2147483647)} o un
+   * {@code OCCURS} enorme) non deve avvolgere l'int e riportare una dimensione
+   * negativa o assurda nella tabella STRUCT.
+   */
+  static int addSat(int a, int b) {
+    long s = (long) a + (long) b;
+    return s > Integer.MAX_VALUE ? Integer.MAX_VALUE
+        : s < Integer.MIN_VALUE ? Integer.MIN_VALUE : (int) s;
+  }
+
+  /** Prodotto saturato, per gli stessi motivi di {@link #addSat}. */
+  static int mulSat(int a, int b) {
+    long s = (long) a * (long) b;
+    return s > Integer.MAX_VALUE ? Integer.MAX_VALUE
+        : s < Integer.MIN_VALUE ? Integer.MIN_VALUE : (int) s;
   }
 
   private static Field siblingBefore(Field group, Field child, String name) {
@@ -596,6 +626,84 @@ public final class CobolLayout {
   private static final String REPEATABLE = "9XANGP";
   /** Symbols allowed in a picture that can be compressed. */
   private static final String COMPRESSIBLE = "S9XANGVP";
+  /** Simboli ammessi in una PICTURE (le cifre dei conteggi sono accettate a parte). */
+  private static final String PICTURE_SYMBOLS = "9AXNGZSVP*B0/,.+-$1ECRD";
+
+  /**
+   * Legge la picture che segue la keyword {@code PIC}/{@code PICTURE} (e
+   * l'eventuale {@code IS}), a partire da {@code from}.
+   *
+   * <p>Gli spazi dentro la picture sono ignorati: {@code 9(   5)},
+   * {@code 9(5)} e {@code 9 (  5  )} sono la stessa picture. Gli spazi
+   * separano invece la picture dalla clausola successiva ({@code VALUE},
+   * {@code COMP-3}, {@code OCCURS}, ...), che non va mai inghiottita: si
+   * continua solo con un token fatto di soli simboli di picture e conteggi
+   * bilanciati.
+   */
+  static String readPicture(String clauses, int from) {
+    if (clauses == null || from < 0 || from >= clauses.length()) return null;
+    StringBuilder out = new StringBuilder();
+    int depth = 0;
+    int i = from;
+    while (i < clauses.length()) {
+      char c = clauses.charAt(i);
+      if (Character.isWhitespace(c)) {
+        int next = i + 1;
+        while (next < clauses.length() && Character.isWhitespace(clauses.charAt(next))) next++;
+        if (next >= clauses.length()) break;
+        if (depth > 0 || clauses.charAt(next) == '(') {
+          i = next; // spazio dentro le parentesi o prima di un conteggio
+          continue;
+        }
+        int end = next;
+        while (end < clauses.length() && !Character.isWhitespace(clauses.charAt(end))) end++;
+        if (!isPictureToken(clauses.substring(next, end))) break;
+        i = next; // spazio fra due simboli della stessa picture: ignorato
+        continue;
+      }
+      if (c == '(') {
+        depth++;
+        out.append(c);
+        i++;
+        continue;
+      }
+      if (c == ')') {
+        if (depth == 0) break;
+        depth--;
+        out.append(c);
+        i++;
+        continue;
+      }
+      if (!isPictureChar(c)) break;
+      out.append(c);
+      i++;
+    }
+    return out.length() == 0 ? null : out.toString();
+  }
+
+  /** True quando {@code c} e' un simbolo di picture (o una cifra di conteggio). */
+  private static boolean isPictureChar(char c) {
+    return Character.isDigit(c)
+        || PICTURE_SYMBOLS.indexOf(Character.toUpperCase(c)) >= 0;
+  }
+
+  /** True quando un token puo' continuare la picture invece di essere una clause. */
+  private static boolean isPictureToken(String token) {
+    if (token.isEmpty()) return false;
+    int depth = 0;
+    for (int i = 0; i < token.length(); i++) {
+      char c = token.charAt(i);
+      if (c == '(') {
+        depth++;
+      } else if (c == ')') {
+        if (depth == 0) return false;
+        depth--;
+      } else if (!isPictureChar(c)) {
+        return false;
+      }
+    }
+    return depth == 0;
+  }
 
   /**
    * Canonical form of a picture, as shown by the layout window.
@@ -605,12 +713,24 @@ public final class CobolLayout {
    * {@code S 9 X A N G V P} and counts is also compressed to the parenthesized
    * notation ({@code 9999999999999V99} becomes {@code 9(13)V9(2)}). An edited
    * picture ({@code Z * B 0 / , . + - $ CR DB ...}) keeps its symbols and
-   * separators exactly as written; only the counts are normalized.
+   * separators exactly as written; only the counts are normalized. Spaces
+   * inside the picture are ignored.
    */
   static String normalizePicture(String picture) {
     if (picture == null || picture.isEmpty()) return picture;
-    String counted = stripCountZeros(picture);
+    String counted = stripCountZeros(withoutSpaces(picture));
+    if (counted.isEmpty()) return counted;
     return isCompressible(counted) ? compressRuns(counted) : counted;
+  }
+
+  /** Rimuove gli spazi interni: in una PICTURE sono separatori ignorati. */
+  private static String withoutSpaces(String s) {
+    StringBuilder out = new StringBuilder(s.length());
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      if (!Character.isWhitespace(c)) out.append(c);
+    }
+    return out.toString();
   }
 
   /** Removes the non-significant leading zeros of every {@code (count)}. */
@@ -704,8 +824,9 @@ public final class CobolLayout {
   /** Bytes of a display picture (national/DBCS ones take two per position). */
   static int displayBytes(String picture, boolean twoByte, boolean signSeparate) {
     PicSize p = picSize(picture);
-    int b = twoByte ? p.positions * 2 : p.positions + p.nCount + p.gCount;
-    if (signSeparate && !twoByte) b += 1;
+    int b = twoByte ? mulSat(p.positions, 2)
+        : addSat(addSat(p.positions, p.nCount), p.gCount);
+    if (signSeparate && !twoByte) b = addSat(b, 1);
     return b;
   }
 
@@ -716,16 +837,17 @@ public final class CobolLayout {
     int total = 0, last = 0;
     for (int i = 0; i < p.length(); i++) {
       char c = p.charAt(i);
+      if (Character.isWhitespace(c)) continue;
       if (c == '(') {
         int close = p.indexOf(')', i + 1);
         if (close < 0) break;
         int n = parseInt(p.substring(i + 1, close), 1);
-        total += (n - 1) * last;
+        total = addSat(total, mulSat(n - 1, last));
         i = close;
         continue;
       }
       int w = c == '9' ? 1 : 0;
-      total += w;
+      total = addSat(total, w);
       last = w;
     }
     return total;
@@ -750,9 +872,9 @@ public final class CobolLayout {
         int close = p.indexOf(')', i + 1);
         if (close < 0) break;
         int n = parseInt(p.substring(i + 1, close), 1);
-        out.positions += (n - 1) * last;
-        out.nCount += (n - 1) * lastN;
-        out.gCount += (n - 1) * lastG;
+        out.positions = addSat(out.positions, mulSat(n - 1, last));
+        out.nCount = addSat(out.nCount, mulSat(n - 1, lastN));
+        out.gCount = addSat(out.gCount, mulSat(n - 1, lastG));
         i = close;
         continue;
       }
@@ -763,9 +885,9 @@ public final class CobolLayout {
       else if (c == 'C' && i + 1 < p.length() && p.charAt(i + 1) == 'R') { w = 2; i++; }
       else if (c == 'D' && i + 1 < p.length() && p.charAt(i + 1) == 'B') { w = 2; i++; }
       else { w = 1; } // X, A, 9, edited symbols, B, 0, E, ...
-      out.positions += w;
-      out.nCount += nc;
-      out.gCount += gc;
+      out.positions = addSat(out.positions, w);
+      out.nCount = addSat(out.nCount, nc);
+      out.gCount = addSat(out.gCount, gc);
       last = w;
       lastN = nc;
       lastG = gc;

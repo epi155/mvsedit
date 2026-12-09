@@ -22,6 +22,18 @@ public class PrefixEngineTest {
     assertTrue(r.ok);
     assertEquals(4, b.size());
   }
+  @Test public void aBulkRepeatOverTheUndoBudgetSaysTheHistoryWasDropped() {
+    Buffer b = new Buffer();
+    b.getLines().add(new Line("x".repeat(300)));
+    b.setUndoBudget(1000); // one inserted row fits, the second pre-image does not
+    Map<Integer,String> m = new HashMap<>(); m.put(0, "R10");
+    PrefixEngine.Result r = new PrefixEngine().apply(b, m);
+    assertTrue(r.ok, r.message);
+    assertEquals(11, b.size()); // the repeat itself is kept
+    assertTrue(r.message.endsWith("- too large for UNDO"), r.message);
+    assertTrue(b.isDirty());
+    assertFalse(b.undo(), "the oversized step is not undoable");
+  }
   @Test public void blockCopyAfter() {
     Buffer b = buf("A", "B", "C", "D");
     Map<Integer,String> m = new HashMap<>(); m.put(0, "CC"); m.put(1, "CC"); m.put(3, "A");

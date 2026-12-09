@@ -42,4 +42,14 @@ class DesktopEntryTest {
     assertEquals("/usr/local/bin/mvsedit",
         DesktopEntry.execCommand(Path.of("/usr/local/bin/mvsedit")));
   }
+
+  @Test
+  void aLiteralPercentIsEscapedNotAFieldCode() {
+    assertEquals("/opt/100%%/mvsedit",
+        DesktopEntry.execCommand(Path.of("/opt/100%/mvsedit")));
+    assertEquals("\"/home/a b/50%%/mvsedit\"",
+        DesktopEntry.execCommand(Path.of("/home/a b/50%/mvsedit")));
+    assertTrue(DesktopEntry.render(Path.of("/opt/100%/mvsedit"), false)
+        .contains("Exec=/opt/100%%/mvsedit %F"));
+  }
 }

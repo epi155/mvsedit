@@ -62,6 +62,27 @@ class FixedDiskEditTest {
     b.getDisk().close();
   }
 
+  @Test void aBulkDeleteOverTheUndoBudgetStopsCloningAndDropsTheHistory(@TempDir Path tmp)
+      throws Exception {
+    Path f = tmp.resolve("f.dat");
+    byte[][] recs = new byte[10][];
+    for (int i = 0; i < recs.length; i++) recs[i] = rec("ROW" + i, 0);
+    Files.write(f, concat(recs));
+    Buffer b = openBuf(f, tmp.resolve("swap"));
+    try {
+      b.setUndoBudget(200); // 3 pre-images of 68 bytes exceed it, 2 do not
+      b.snapshot();
+      b.setText(0, "CHANGED");
+      b.snapshot();
+      assertFalse(b.removeRows(1, 5), "history must be dropped");
+      assertEquals(5, b.size()); // the deletion itself is applied
+      assertTrue(b.undoDropped());
+      assertFalse(b.undo(), "the huge delete is not undoable");
+    } finally {
+      b.getDisk().close();
+    }
+  }
+
   @Test void saveCopiesUntouchedRecordsAndRewritesChangedOnes(@TempDir Path tmp)
       throws Exception {
     Path f = tmp.resolve("f.dat");

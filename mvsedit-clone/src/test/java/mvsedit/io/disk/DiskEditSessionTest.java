@@ -1,6 +1,12 @@
 package mvsedit.io.disk;
 
 import mvsedit.highlight.Language;
+import mvsedit.io.SaveListener;
+import mvsedit.io.view.FileLineReader;
+import mvsedit.io.view.FixedLineReader;
+import mvsedit.io.view.LineReader;
+import mvsedit.io.view.RawLine;
+import mvsedit.io.view.ViewSession;
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
 import mvsedit.view.HighlightCache;
@@ -9,11 +15,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -154,6 +162,19 @@ class DiskEditSessionTest {
       List<String> read = Files.readAllLines(out, StandardCharsets.UTF_8);
       assertEquals(List.of("A", "b", "c", "d"), read);
       assertEquals("A", s.text(0));
+    }
+  }
+
+  @Test void saveRefusesARowWithAnEmbeddedLineBreak(@TempDir Path dir) throws Exception {
+    Path f = source(dir, "a", "b");
+    Path out = dir.resolve("bad.txt");
+    try (DiskEditSession s = open(f, dir)) {
+      s.setText(1, "due\nrighe", true);
+      IOException e = assertThrows(IOException.class,
+          () -> s.save(out, StandardCharsets.UTF_8));
+      assertTrue(e.getMessage().contains("line 2"), e.getMessage());
+      assertTrue(e.getMessage().contains("embedded line break"), e.getMessage());
+      assertFalse(Files.exists(out), "nothing may be written");
     }
   }
 
@@ -506,5 +527,109 @@ class DiskEditSessionTest {
       assertEquals(List.of("a", "b"), Files.readAllLines(f, StandardCharsets.UTF_8));
       assertTrue(tempFiles(dir).isEmpty(), "temporanei rimasti: " + tempFiles(dir));
     }
+  }
+
+  @Test void aFailedOpenSessionRefusesToSave(@TempDir Path dir) throws Exception {
+    Path missing = dir.resolve("missing.txt");
+    Path out = dir.resolve("out.txt");
+    Files.writeString(out, "keep\n", StandardCharsets.UTF_8);
+    try (DiskEditSession s = DiskEditSession.openSync(missing, StandardCharsets.UTF_8,
+        dir.resolve("swap"), 64 * MB)) {
+      assertTrue(s.isFailed());
+      assertFalse(s.canSave());
+      assertNotNull(s.saveBlockedReason());
+      assertThrows(IOException.class, () -> s.save(out, StandardCharsets.UTF_8));
+      assertThrows(IOException.class, () -> s.saveFixed(out, SaveListener.NONE));
+      assertEquals("keep\n", Files.readString(out, StandardCharsets.UTF_8));
+    }
+    assertTrue(tempFiles(dir).isEmpty(), "temporanei rimasti: " + tempFiles(dir));
+  }
+
+  @Test void aReadFailureDuringSaveRefusesToWrite(@TempDir Path dir) throws Exception {
+    Path f = source(dir, "a", "b", "c");
+    Path out = dir.resolve("out.txt");
+    Files.writeString(out, "keep\n", StandardCharsets.UTF_8);
+    LineReader base = FileLineReader.open(f, StandardCharsets.UTF_8);
+    ViewSession view = ViewSession.startWithReader(f, StandardCharsets.UTF_8, 0,
+        new FailingReader(base, 1));
+    try (DiskEditSession s = DiskEditSession.forTest(f, StandardCharsets.UTF_8, 0, view,
+        dir.resolve("swap"))) {
+      assertEquals("a", s.text(0)); // la riga 1 non e' ancora stata letta
+      IOException e = assertThrows(IOException.class,
+          () -> s.save(out, StandardCharsets.UTF_8));
+      assertTrue(e.getMessage().contains("could not be read"), e.getMessage());
+      // il target non e' stato toccato e la sessione non e' piu' salvabile
+      assertEquals("keep\n", Files.readString(out, StandardCharsets.UTF_8));
+      assertFalse(s.canSave());
+      assertTrue(s.saveBlockedReason().contains("could not be read"));
+    }
+    assertTrue(tempFiles(dir).isEmpty(), "temporanei rimasti: " + tempFiles(dir));
+  }
+
+  @Test void aFixedRecordReadFailureNeverBecomesZeros(@TempDir Path dir) throws Exception {
+    Path f = dir.resolve("rec.dat");
+    byte[] data = new byte[160]; // due record da 80
+    Arrays.fill(data, (byte) 'X');
+    Files.write(f, data);
+    Path out = dir.resolve("out.dat");
+    Files.writeString(out, "keep", StandardCharsets.ISO_8859_1);
+    Charset latin = StandardCharsets.ISO_8859_1;
+    LineReader base = FixedLineReader.open(f, latin, 80);
+    ViewSession view = ViewSession.startWithReader(f, latin, 80,
+        new FailingReader(base, 1));
+    try (DiskEditSession s = DiskEditSession.forTest(f, latin, 80, view,
+        dir.resolve("swap"))) {
+      assertTrue(s.isFixed());
+      assertEquals(80, s.lrecl());
+      IOException e = assertThrows(IOException.class,
+          () -> s.saveFixed(out, SaveListener.NONE));
+      assertTrue(e.getMessage().contains("could not be read"), e.getMessage());
+      assertEquals("keep", Files.readString(out, StandardCharsets.ISO_8859_1));
+      assertFalse(s.canSave());
+    }
+    assertTrue(tempFiles(dir).isEmpty(), "temporanei rimasti: " + tempFiles(dir));
+  }
+
+  /** Lettore che delega tutto tranne una riga, che fallisce come un I/O rotto. */
+  private static final class FailingReader implements LineReader {
+    private final LineReader base;
+    private final int failRow;
+
+    FailingReader(LineReader base, int failRow) {
+      this.base = base;
+      this.failRow = failRow;
+    }
+
+    private void check(int row) throws IOException {
+      if (row == failRow) throw new IOException("simulated read failure");
+    }
+
+    @Override public long size() { return base.size(); }
+    @Override public Charset charset() { return base.charset(); }
+    @Override public int lineCount() { return base.lineCount(); }
+    @Override public int maxLineBytes() { return base.maxLineBytes(); }
+    @Override public RawLine readLine(int row) throws IOException {
+      check(row);
+      return base.readLine(row);
+    }
+    @Override public byte[] readLinePrefix(int row, int maxBytes) throws IOException {
+      check(row);
+      return base.readLinePrefix(row, maxBytes);
+    }
+    @Override public String readText(int row, int maxBytes) throws IOException {
+      check(row);
+      return base.readText(row, maxBytes);
+    }
+    @Override public long lineStart(int row) throws IOException {
+      check(row);
+      return base.lineStart(row);
+    }
+    @Override public RawLine readNextLine(long pos) throws IOException {
+      return base.readNextLine(pos);
+    }
+    @Override public RawLine readPrevLine(long pos) throws IOException {
+      return base.readPrevLine(pos);
+    }
+    @Override public void close() throws IOException { base.close(); }
   }
 }

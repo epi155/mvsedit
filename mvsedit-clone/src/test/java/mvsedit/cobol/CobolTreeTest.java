@@ -645,4 +645,49 @@ public class CobolTreeTest {
     assertEquals("A*", loop.display());
     assertEquals(2, loop.line, "A is on the 3rd line of the file");
   }
+
+  @Test public void aVeryDeepPerformChainIsCappedAndDoesNotOverflowTheStack() {
+    int n = 4000;
+    List<String> src = new ArrayList<>();
+    src.add("       IDENTIFICATION DIVISION.");
+    src.add("       PROCEDURE DIVISION.");
+    for (int i = 0; i < n; i++) {
+      src.add(String.format("       P%05d.", i));
+      if (i + 1 < n) src.add(String.format("           PERFORM P%05d", i + 1));
+      src.add("           EXIT.");
+    }
+    CobolTree.Node root = CobolTree.build(CobolTree.parse(src), "P00000");
+    assertNotNull(root);
+    int depth = 0;
+    CobolTree.Node cur = root;
+    while (!cur.children.isEmpty()) {
+      cur = cur.children.get(0);
+      depth++;
+    }
+    assertEquals(CobolTree.MAX_DEPTH, depth, "the chain stops at the depth cap");
+  }
+
+  @Test public void treeTextRendersADeepChainIterativelyAndTruncates() {
+    CobolTree.Node root = new CobolTree.Node("N0", false, false);
+    CobolTree.Node cur = root;
+    for (int i = 1; i < 3000; i++) {
+      CobolTree.Node next = new CobolTree.Node("N" + i, false, false);
+      cur.children.add(next);
+      cur = next;
+    }
+    String text = TreeText.render(root);
+    assertTrue(text.startsWith("N0\n└── N1\n"), text.substring(0, 40));
+    assertTrue(text.endsWith("... (tree truncated)\n"), "truncation note");
+    long lines = text.lines().count();
+    assertTrue(lines <= CobolTree.MAX_DEPTH + 2, "lines=" + lines);
+  }
+
+  @Test public void treeTextStopsAtTheCharacterCap() {
+    CobolTree.Node root = new CobolTree.Node("ROOT", false, false);
+    for (int i = 0; i < 100; i++) root.children.add(new CobolTree.Node("CHILD-" + i, false, false));
+    String text = TreeText.render(root, 120);
+    assertTrue(text.endsWith(TreeText.TRUNCATED), text);
+    assertTrue(text.length() <= 120 + TreeText.TRUNCATED.length(), "length=" + text.length());
+    assertTrue(text.startsWith("ROOT\n"), "the root is always there");
+  }
 }

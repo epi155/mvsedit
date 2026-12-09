@@ -30,6 +30,21 @@ class ScriptWriterTest {
   }
 
   @Test
+  void bashQuotesThePathForTheShell() {
+    Path jar = Path.of("/opt/my dir/$app's.jar");
+    String s = ScriptWriter.renderBash(jar);
+    // apici singoli: spazio, $ e doppi apici non vengono interpretati
+    assertTrue(s.contains("exec java -jar '/opt/my dir/$app'\\''s.jar' \"$@\""), s);
+  }
+
+  @Test
+  void batEscapesPercentInThePath() {
+    Path jar = Path.of("C:\\Users\\%USERNAME%\\mvsedit\\app.jar");
+    String s = ScriptWriter.renderBat(jar);
+    assertTrue(s.contains("C:\\Users\\%%USERNAME%%\\mvsedit\\app.jar"), s);
+  }
+
+  @Test
   void writeCreatesExecutableOnLinux(@TempDir Path tmp) throws Exception {
     Path script = tmp.resolve("mvsedit");
     Path jar = tmp.resolve("app.jar");

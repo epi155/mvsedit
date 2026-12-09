@@ -65,8 +65,13 @@ uninstaller). The launcher script starts the editor with the jar.
 Installing a newer version into the same directory **replaces the previous
 one**: the old `mvsedit-clone-*.jar` files are removed, the launcher is
 rewritten to point to the new jar, and the other files (for example a note you
-put there) are left alone. Uninstalling removes the whole installation
-directory as before.
+put there) are left alone. Uninstalling removes only the files the
+installation created; a file you left in the directory survives and the
+directory is removed only when it is empty (see [Uninstall](#uninstall)). The
+payload and the launcher are extracted through a temporary file and an atomic
+move, so an interrupted install never leaves a truncated jar or script. The
+launcher quotes the jar path for its shell, so an install directory with a
+space, `$` or (on Windows) `%` works.
 
 On Windows the launcher is a `.bat` that runs `start "" javaw -jar … %*`:
 `javaw` has no console and `start` detaches it, so `cmd` exits at once and no
@@ -76,7 +81,11 @@ application, its startup errors appear in a Windows dialog).
 ## What it sets up
 
 - **PATH**: adds the `bin` directory (new shells only on Linux; on macOS it
-  writes `~/.zprofile`; a new `cmd`/Explorer session on Windows).
+  writes `~/.zprofile`; a new `cmd`/Explorer session on Windows). The shell
+  block is marked with `# mvsedit-bin` / `# mvsedit-bin end` and quotes the
+  directory for the shell, so a path with spaces, `$`, backticks or an
+  apostrophe works and the block can be removed exactly; a profile created by
+  the installer is private (0600).
 - **Associations** (unless `--no-associations`):
   - Linux: a `.desktop` entry named **ISPF Edit** (`Comment=ISPF/PDF Editor`)
     whose `Exec` uses the **absolute launcher path**, because some desktop
@@ -84,7 +93,10 @@ application, its startup errors appear in a Windows dialog).
     MIME package for the COBOL, REXX, JCL and BMS sources
     (`text/x-cobol`, `text/x-rexx`, `text/x-jcl`, `text/x-bms`), the icon under
     `~/.local/share/icons/hicolor` (or the system equivalents) and an entry in
-    `mimeapps.list`.
+    `mimeapps.list`. The desktop entry, the MIME XML, `mimeapps.list` and the
+    icon are written through a temporary file and an atomic move, and the
+    `mimeapps.list` lines are added/removed by exact match, so another
+    program's entry is never disturbed.
   - macOS: `~/Applications/ISPF Edit.app` (or `/Applications/ISPF Edit.app`)
     with `Info.plist`, the launcher, the `.icns` icon and the document types;
     Launch Services is refreshed on a best-effort basis. The plist uses the
@@ -116,13 +128,20 @@ java -jar install-mvsedit-1.0.0-B2-SNAPSHOT.jar --uninstall
 ```
 
 The uninstaller reads `install.properties` from the install directory, removes
-the launcher, the Start menu shortcut, the associations, the icon and the
-application files, and asks for confirmation unless `--yes` is given. On Windows
+the launcher, the Start menu shortcut, the associations, the icon, the editor
+jar (and the older versions) and `install.properties`, and asks for
+confirmation unless `--yes` is given. It never deletes the install directory
+recursively: any other file you left there survives and the directory (and the
+Windows `bin` subdirectory) is removed only when it is empty, while a shared
+directory such as `~/.local/bin` is never removed. On Windows
 it removes the ProgID, the application entry, the `OpenWithProgids` values, the
 *Default apps* registration and the extension associations only while they
 still point to `mvsedit` (so an association taken over by another program is
 left alone) and reports a warning, without failing the uninstall, when the
-associations or the `PATH` entry cannot be cleaned up.
+associations or the `PATH` entry cannot be cleaned up. On macOS it removes only
+the files the bundle installation created (`Info.plist`, the launcher and the
+`.icns` icon) and the empty directories: a file you put inside
+`ISPF Edit.app` survives.
 
 ## Tests
 
@@ -130,11 +149,11 @@ associations or the `PATH` entry cannot be cleaned up.
 mvn -pl mvsedit-installer -am verify
 ```
 
-51 unit tests cover the command line, the install layout (Linux, macOS and
-Windows), the launcher script, the Linux `.desktop` entry, the macOS bundle,
-the icon writers, the cleanup of the old version jars, the Windows application
-registration and Start menu shortcut (checked as strings because the tests run
-on Linux) and the Windows `reg.exe` command line (quoting for
-`cmd.exe`/`reg.exe`); one integration test (`InstallIntegrationIT`, failsafe)
-runs a full Linux install/uninstall in a temporary directory, including the
-upgrade over an older version.
+71 unit tests cover the command line, the install layout (Linux, macOS and
+Windows), the launcher script, the Linux `.desktop` entry and `mimeapps.list`
+handling, the macOS bundle, the icon writers, the cleanup of the old version
+jars, the Windows application registration and Start menu shortcut (checked as
+strings because the tests run on Linux) and the Windows `reg.exe` command line
+(quoting for `cmd.exe`/`reg.exe`); one integration test (`InstallIntegrationIT`,
+failsafe) runs a full Linux install/uninstall in a temporary directory,
+including the upgrade over an older version.

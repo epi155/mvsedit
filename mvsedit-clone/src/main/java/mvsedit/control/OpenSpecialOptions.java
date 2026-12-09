@@ -1,8 +1,10 @@
 package mvsedit.control;
 
 import mvsedit.charset.BijectiveCharsets;
+import mvsedit.charset.CharsetContext;
 import mvsedit.charset.CharsetRules;
 import mvsedit.charset.FixedCharsets;
+import mvsedit.model.Buffer;
 
 import java.nio.charset.Charset;
 import java.util.ArrayList;
@@ -18,8 +20,9 @@ import java.util.List;
  *   <li>{@code Fixed} spento: file testuale, LRECL ignorato; la combo e' la
  *       sola lista <i>Charset File</i> e un charset single-byte non biunivoco
  *       produce {@link #warning} per la status bar;</li>
- *   <li>{@code Fixed} acceso: record di byte, quindi LRECL intero &gt; 0 e
- *       charset obbligatoriamente single-byte e <b>biunivoco</b>; le voci non
+ *   <li>{@code Fixed} acceso: record di byte, quindi LRECL intero fra 1 e
+ *       {@link Buffer#MAX_FIXED_LRECL} e charset obbligatoriamente single-byte
+ *       e <b>biunivoco</b>; le voci non
  *       ammesse vengono rimosse e gli EBCDIC del gruppo A sostituiti dalla
  *       variante {@code -B};</li>
  *   <li>{@code View} acceso forza la sola lettura.</li>
@@ -61,6 +64,18 @@ public final class OpenSpecialOptions {
   /** True quando il dialog puo' chiudersi e aprire il file. */
   public boolean ok() { return errorKey == null; }
 
+  /**
+   * Copia con un avviso aggiuntivo per la status bar, accodato a quello del
+   * charset ({@code " - "}). Serve alla VIEW aperta su un file che un altro
+   * tab sta gia' modificando. Un avviso vuoto restituisce {@code this}.
+   */
+  public OpenSpecialOptions withWarning(String extra) {
+    String w = extra == null ? "" : extra.trim();
+    if (w.isEmpty()) return this;
+    String merged = warning.isEmpty() ? w : warning + " - " + w;
+    return new OpenSpecialOptions(view, fixed, lrecl, charsetValue, errorKey, errorArg, merged);
+  }
+
   /** Il charset scelto; null solo quando {@link #ok()} e' false. */
   public Charset charsetValue() { return charsetValue; }
 
@@ -87,14 +102,14 @@ public final class OpenSpecialOptions {
     return new OpenSpecialOptions(view, true, n, fixedCharsetValue(cs.name()), null, "", "");
   }
 
-  /** LRECL valido: intero &gt; 0, altrimenti null. */
+  /** LRECL fisso valido: intero fra 1 e {@link Buffer#MAX_FIXED_LRECL}, altrimenti null. */
   public static Integer parseLrecl(String text) {
     if (text == null) return null;
     String t = text.trim();
     if (t.isEmpty()) return null;
     try {
       int n = Integer.parseInt(t);
-      return n > 0 ? n : null;
+      return n >= 1 && n <= Buffer.MAX_FIXED_LRECL ? n : null;
     } catch (NumberFormatException e) {
       return null;
     }
@@ -141,6 +156,27 @@ public final class OpenSpecialOptions {
   /** True quando il nome e' una voce ammessa da <i>Fixed</i>. */
   public static boolean isFixedCharset(String name) {
     return fixedCharset(name) != null;
+  }
+
+  /**
+   * Nome canonico per <i>Fixed</i>: quello richiesto se gia' ammesso, la
+   * variante EBCDIC {@code -B} se esiste, altrimenti null. Serve al pannello
+   * per selezionare un charset esplicito che non e' ancora nelle liste salvate.
+   */
+  public static String fixedCharsetName(String name) {
+    return fixedCharset(name);
+  }
+
+  /**
+   * Nome canonico per il testo: quello richiesto se e' un charset di
+   * <i>Charset File</i>, altrimenti null (EBCDIC, UTF-16 e gli stateful non
+   * sono ammessi). Serve al pannello per selezionare un {@code CHARSET}
+   * esplicito che non e' ancora nelle liste salvate.
+   */
+  public static String textCharsetName(String name) {
+    Charset cs = charset(name);
+    return cs != null && CharsetRules.selectable(CharsetContext.FILE, cs)
+        ? cs.name() : null;
   }
 
   /**

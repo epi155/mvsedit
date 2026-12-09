@@ -64,6 +64,7 @@ public class EditPanel extends JComponent {
   /** Called when the caret moves (mouse): the frame refreshes the status line. */
   private Runnable onCursorMoved = null;
   private java.util.function.IntConsumer onWheel = null;
+  private Runnable onMiddlePaste = null;
   private final Map<Integer, String> prefixEdits = new HashMap<>();
   private final Map<Integer, String> placeEdits = new HashMap<>(); // placeholder field, keyed by run start
   private final Map<Integer, String> tabsEdits = new HashMap<>(); // =TABS> line-command field, keyed by row
@@ -199,7 +200,9 @@ public class EditPanel extends JComponent {
 
   /** Mouse exception to the keyboard-centric rule: click moves, drag selects. */
   private final class MouseHandler extends java.awt.event.MouseAdapter {
-    private Selection anchor = null;
+    /** Anchor cell of the drag, -1 row when no left-button drag is active. */
+    private int anchorRow = -1;
+    private int anchorCol = 0;
 
     private Click at(java.awt.event.MouseEvent e) {
       int cw = Math.max(1, cellWidth()), ch = Math.max(1, cellHeight());
@@ -209,7 +212,33 @@ public class EditPanel extends JComponent {
       return clickAt(e.getX(), e.getY(), cw, ch, buf.getLeftCol(), win);
     }
 
+    /**
+     * Tasto centrale: porta il cursore sulla cella dati cliccata e incolla li'
+     * (PRIMARY/CLIPBOARD). Fuori dalla griglia dati non fa nulla: prefisso,
+     * marker e righe virtuali non sono destinazioni di incolla.
+     */
+    private void middleClick(java.awt.event.MouseEvent e) {
+      Click k = at(e);
+      if (k.area != ClickArea.DATA) return;
+      requestFocusInWindow();
+      clearSelection();
+      anchorRow = -1;
+      setOnHex(false, 1);
+      onPlace = false; onTopMarker = false; onBottomMarker = false; onRuler = false;
+      onBnds = false; onTabs = false; onMask = false;
+      belowBottom = 0; // clicking a data cell leaves every special row behind
+      int clickCol = Math.max(0, charColAtCell(k.row, k.col - buf.getLeftCol()));
+      setInPrefix(false); setGridRow(k.row); setGridCol(clickCol);
+      cursorMoved(); // the status line shows the new position
+      repaint();
+      if (onMiddlePaste != null) onMiddlePaste.run();
+    }
+
     @Override public void mousePressed(java.awt.event.MouseEvent e) {
+      if (e.getButton() == java.awt.event.MouseEvent.BUTTON2) {
+        middleClick(e);
+        return;
+      }
       if (e.getButton() != java.awt.event.MouseEvent.BUTTON1) return;
       requestFocusInWindow();
       Click k = at(e);
@@ -217,7 +246,7 @@ public class EditPanel extends JComponent {
         // the nibble rows are editable only in HEX RW (HEX RO/DATA: full no-op)
         if (!isHexEditable(k.row) || k.col < 0) return;
         clearSelection();
-        anchor = null;
+        anchorRow = -1;
         setOnHex(true, k.part);
         setGridRow(k.row);
         setGridCol(Math.max(0, charColAtCell(k.row, k.col - buf.getLeftCol())));
@@ -226,7 +255,7 @@ public class EditPanel extends JComponent {
         return;
       }
       clearSelection();
-      anchor = null;
+      anchorRow = -1;
       switch (k.area) {
         case PREFIX:
           setInPrefix(true); setPrefixCol(Math.min(5, k.col)); setGridRow(k.row); break;
@@ -238,10 +267,11 @@ public class EditPanel extends JComponent {
           belowBottom = 0; // clicking a data cell leaves every special row behind
           int clickCol = Math.max(0, charColAtCell(k.row, k.col - buf.getLeftCol()));
           setInPrefix(false); setGridRow(k.row); setGridCol(clickCol);
-          anchor = selectionMode.start(k.row, clickCol);
+          anchorRow = k.row;
+          anchorCol = clickCol;
           if (e.getClickCount() == 2) { // double click: the word under the cursor
             selectWord(k.row, clickCol);
-            anchor = null;              // the release must not clear the word
+            anchorRow = -1;            // the release must not clear the word
           }
           break;
         case RULER:
@@ -267,23 +297,35 @@ public class EditPanel extends JComponent {
     }
 
     @Override public void mouseDragged(java.awt.event.MouseEvent e) {
-      if (anchor == null) return;
+      if (anchorRow < 0) return;
       Click k = at(e);
       if (k.area != ClickArea.DATA) return;
       int dragCol = Math.max(0, charColAtCell(k.row, k.col - buf.getLeftCol()));
       setInPrefix(false);
+      // The cell under the mouse is part of the selection: the caret boundary
+      // follows it when the drag goes forward (right/down), and stops on it
+      // when the drag goes back, exactly like a text editor's drag.
+      boolean forward = selectionMode.isText()
+          ? (k.row > anchorRow || (k.row == anchorRow && dragCol >= anchorCol))
+          : (dragCol >= anchorCol);
       setGridRow(k.row);
-      setGridCol(dragCol);
-      setSelection(anchor.withCaret(k.row, dragCol));
+      setGridCol(forward ? followingColumn(k.row, dragCol) : dragCol);
+      setSelection(selectionMode.cells(anchorRow, anchorCol, k.row, dragCol));
     }
 
     @Override public void mouseReleased(java.awt.event.MouseEvent e) {
-      if (anchor == null) return;
-      anchor = null;
+      if (anchorRow < 0) return;
+      anchorRow = -1;
       Selection sel = getSelection();
       if (sel != null && sel.isSingleCell()) clearSelection(); // plain click
       cursorMoved(); // the status line shows the new position
     }
+  }
+
+  /** Column just after a cell, allowing a caret past the end of the text. */
+  private int followingColumn(int row, int col) {
+    String t = row >= 0 && row < buf.size() ? buf.text(row) : "";
+    return col < t.length() ? TextColumns.next(t, col) : col + 1;
   }
 
   /**
@@ -510,6 +552,14 @@ public class EditPanel extends JComponent {
    * controller ({@link mvsedit.scroll.WheelScroll}).
    */
   public void setOnWheel(java.util.function.IntConsumer c) { this.onWheel = c; }
+
+  /**
+   * Hook del tasto centrale: il pannello porta il cursore sulla cella cliccata
+   * e poi chiede al controller di incollare (PRIMARY, con ripiego sulla
+   * CLIPBOARD). La semantica dell'incolla resta nel controller, come per
+   * {@code Ctrl+V}.
+   */
+  public void setOnMiddlePaste(Runnable r) { this.onMiddlePaste = r; }
   public boolean isKeyboardLocked() { return keyboardLocked; }
   public void setKeyboardLocked(boolean l) { this.keyboardLocked = l; repaint(); }
   public Map<Integer, String> getPrefixEdits() { return prefixEdits; }

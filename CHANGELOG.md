@@ -10,15 +10,44 @@ together under the same tag.
 
 ### Added
 
+- Middle-click paste on the data grid (Unix convention): the middle button
+  moves the cursor to the cell under the pointer and pastes there exactly like
+  `Ctrl+V`. On X11 it reads the **PRIMARY** selection first and falls back to
+  the system clipboard when the selection is empty; `Ctrl+C`/`Ctrl+X` publish
+  the copied block to PRIMARY too, so a selection copied in the editor can be
+  pasted back with the middle button. Outside the data area (prefix, markers,
+  virtual rows) the button does nothing. Clone extension: ISPF has no mouse.
+- `EDIT` and `VIEW` accept the `START` format operands: `V`/`VB` force text,
+  `F`/`FB` open fixed records, and the LRECL can be attached or separate
+  (`EDIT F1024 foo`, `VIEW F 1024 foo`), defaulting to 80 and capped at 32760;
+  the `B` suffix has no effect. Without a format the file stays text, as
+  before. The charset follows the resulting format: text accepts `Charset File`
+  charsets only, fixed requires a single-byte one-to-one charset (a group-A
+  EBCDIC base becomes its `-B` variant). Without `CHARSET` the inherited
+  charset is revalidated and an invalid one is an error, never a silent
+  fallback. With no path (or a directory) `Open Special` starts with `Fixed`
+  and the LRECL preselected. A lone `F`/`V`/`FB`/`VB` remains a file name unless
+  another operand is present, and a format token with digits is always a
+  format, so a file called `f80` is opened as `EDIT 'f80'` (or `./f80`).
+- Several primary commands can be chained on one `Command ===>` line, separated
+  by `;` (for example `X ALL; F FOO ALL`). They run left to right on the same
+  buffer, the pending line commands run once before the first one, and the
+  status line shows the last message. The sequence stops at the first failing
+  command and at a command that opens a window or switches tab (`TREE`,
+  `JTREE`, `STRUCT`, `STRUCTURE`, `HELP`, `MODEL`, `START`, `EDIT`, `VIEW`,
+  `COMPARE`, `END`, `CANCEL`). A `;` inside a quoted operand (`FIND 'A;B'`, a
+  quoted path) is not a separator, and empty segments are ignored; the history
+  keeps the whole line, so `RETRIEVE` and `=` give the sequence back. Clone
+  extension: ISPF has no chained commands.
 - The `Command ===>` field accepts up to **512 characters** and scrolls
   horizontally inside its fixed span: the `Command ===>` / `Scroll ===>` labels
   never move and the cursor stays in the span, instead of locking the keyboard
   when the visible space is full. Left/right arrows scroll the text when
   something is hidden, `Home` returns to the start, `End` erases to the end of
   the whole command and `RETRIEVE` shows the tail of a long command.
-  `Ctrl+Home` behaves like `Home` and `Ctrl+End` puts the cursor on the last
-  non-blank character of the whole command (hidden tail included); plain `End`
-  keeps the ISPF erase-to-end. Growing
+  `Ctrl+Home` behaves like `Home` and `Ctrl+End` puts the cursor just after the
+  last character of the whole command (`CmdText.length()`, trailing blanks
+  included); plain `End` keeps the ISPF erase-to-end. Growing
   past 512 characters locks the keyboard (`command field full`). `Ctrl+A`
   selects the whole logical command from the command field (hidden text
   included) and only the real value from `Scroll ===>`; Shift+left/right extend
@@ -75,9 +104,11 @@ together under the same tag.
   directory, `~`/`~/...` expand to the home and spaces need quotes. The
   charset is text-only; without it the active tab's charset is inherited when
   still valid for text, otherwise the active `Charset File`. A missing file
-  opens no tab; an empty clean tab is replaced, otherwise a new tab is added;
-  a file already open for EDIT switches to its tab and `VIEW` prefers an
-  existing `VIEW` tab.
+  opens no tab; an empty clean tab is replaced, otherwise a new tab is added.
+  The same file cannot be open twice in the same mode: a second `EDIT` switches
+  to the `EDIT` tab and a second `VIEW` to the `VIEW` tab, both with an error
+  message. A `VIEW` of a file open for `EDIT` is allowed and opens a new
+  read-only tab with a warning, so the file can be edited and viewed at once.
 - Protection against external changes: a file already open for **EDIT** in
   another tab of the same window is not opened a second time (the editor
   switches to that tab; `VIEW` tabs stay unlimited), and an open file is
@@ -226,6 +257,55 @@ together under the same tag.
 
 ### Changed
 
+- The Help pages (`F1` and `Help > ...`) open in a read-only, monospace,
+  selectable panel: each page is as wide as its longest line (up to a fixed
+  maximum) and the height is capped, so a short page such as `About` does not
+  stretch and a long one such as `Primary extensions` scrolls instead of opening
+  as a tall narrow column. The text can still be selected and copied.
+- Opening the same file twice in the same mode is now an error with an explicit
+  message: a second `EDIT` switches to the `EDIT` tab and a second `VIEW` to
+  the `VIEW` tab (previously a duplicate `VIEW` was silently accepted as a
+  switch). A `VIEW` of a file already open for `EDIT` is allowed and opens a
+  new read-only tab with a warning, so one file can be edited and viewed at the
+  same time; `VIEW path` now really opens read-only (an explicit path used to
+  be opened as `EDIT` because the command's view flag was dropped).
+  The status message of a successful open is no longer shown in the error
+  colour.
+- The data-area selection now uses **caret boundaries**, like a PC text editor:
+  `Shift+Right` on `W` of `WORD` selects only `W` and leaves the cursor on the
+  next cell, `Shift+Left` selects the character before the cursor, and a pure
+  vertical `Shift+Down`/`Shift+Up` is a real one-column block (Text mode selects
+  the rest of the line plus the start of the next one). `Ctrl+A` covers the first
+  free column, so the last character of the longest row is always selected.
+  `Ctrl+End` goes just after the last character of the current row (trailing
+  blanks included, no longer to the last non-blank one) and `Shift+Ctrl+End`
+  selects up to that position. A `Delete`/`Backspace` with a one-character
+  selection really deletes that character; the gate now uses the new
+  `Selection.isEmpty()` instead of `isSingleCell()`. In Text mode a selection
+  that ends at the start of a row selects the line break: copy keeps the empty
+  row and `Delete` joins the rows without losing the next row's text.
+- Mouse dragging includes the cell under the mouse: going forward the cursor
+  stops on the following cell, going back it stays on the cell under the mouse
+  (before, the end cell was excluded).
+- `STRUCT`/`STRUCTURE` no longer treats a level-01 `REDEFINES` as a second
+  record: the redefinition is another view of the same memory area, so a record
+  and its redefinitions count as one. Without a name the layout window shows
+  the base record followed by its redefinitions (each with its own header, the
+  redefining one marked `REDEFINES <target>`) and the structure runs through
+  them, to the first level 01 that is not a redefinition of the area. A
+  copybook with `01 CTSZFUNZ.` and `01 FILLER REDEFINES CTSZFUNZ.` now works
+  with a bare `STRUCT` (before it asked for a name because of the two level-01
+  entries), and `STRUCT .a .b` behaves the same inside the label range.
+- An explicit **fixed LRECL** (`--lrecl`, `File > Open Special...`, `START F`)
+  is limited to **1..32760**, the ISPF record limit: before any positive `int`
+  was accepted, and a huge record could make every row a giant allocation. The
+  LRECL of a text file is still the longest line and has no such cap.
+- `CREATE`/`REPLACE` streams the selected rows to the target instead of
+  building a list of all their texts, so writing millions of rows no longer
+  doubles the memory, and `CREATE` commits with an atomic no-replace move, so
+  an existing target is never overwritten. `CUT` of a range that passes the
+  8 MiB clipboard limit aborts as soon as the limit is crossed instead of
+  reading the whole buffer first.
 - The 3270 block cursor no longer disappears when the whole window loses the
   focus: the component that had it (the data area or the command row) keeps
   painting it in place, so the terminal still shows where the cursor is. A focus
@@ -368,6 +448,85 @@ together under the same tag.
 
 ### Fixed
 
+- `File > Open Special...` accepts a file name typed or pasted into the
+  chooser's *File Name* field without selecting it in the list: the custom
+  *Open* button used to read only the list selection and reported `Choose a
+  file to open` even though the file existed. The typed name now wins, exactly
+  like the standard `JFileChooser` button, and a relative name is resolved
+  against the current directory (`~` expands to the home).
+- `STRUCT` reads a `PIC` that contains spaces: `PIC 9(   5)`, `PIC 9(5)`,
+  `PIC 9(005)` and `PIC 9 (  5  )` are the same picture (length 5, not 1), and
+  the space before a following clause (`VALUE`, `COMP-3`, `OCCURS`, ...) never
+  swallows it into the picture.
+- The external `SORT` of an **EDIT on disk** file now takes a swap lock for the
+  whole merge, so two SORTs (two tabs or two windows) can no longer plan the
+  same free space and fill the disk together: the second one reports `SORT:
+  swap space busy (another SORT is running) - try again later` and changes
+  nothing. The space check now counts only the participating rows (`X`/`NX`)
+  plus the final order file when it lives on disk, and a write failure on a
+  full disk reports `SORT: not enough swap space (disk full)` instead of a
+  generic temporary-file error. The lock file stays in the swap directory on
+  purpose: deleting it would let a waiter on the old file and a new process
+  hold two different locks.
+- An undo step that alone exceeds the 64 MiB budget is now dropped instead of
+  growing without a limit: a `CHANGE ALL`, a block copy/repeat or an in-memory
+  `SORT` over a very large range used to store every pre-image of the open step
+  until the heap ran out, because the budget was checked only when the step was
+  closed. The edit is kept, the history is discarded and the status bar says
+  `- too large for UNDO` (like a bulk delete over the limit).
+- A bulk delete is checked against the undo budget by **bytes**, not only by
+  the 100,000-row cap: in **EDIT on disk** the removed rows are no longer
+  cloned once the pre-images pass the budget, so deleting 100,000 wide fixed
+  records (several GB of clones) drops the history cleanly instead of
+  exhausting the heap. The command reports `- too large for UNDO` too.
+- `SAVE AS` refuses a target that is a directory or is already open for EDIT
+  in another tab or another window, exactly like `CREATE`/`REPLACE`: before,
+  writing it left that other copy with a content different from the disk (and
+  its external-change monitor asked for a reload). The check runs before the
+  tab is rebound to the new path, so a refusal changes nothing.
+- A text save refuses a row that contains an embedded line terminator
+  (`line N contains an embedded line break - a text file cannot store it`) and
+  leaves the target untouched, instead of writing a record that would split in
+  two on reload. Such a row can only come from a binary-safe clipboard cut from
+  a fixed record: `PASTE` now refuses it up front in a text tab (with the
+  clipboard line number) while a fixed tab keeps the bytes.
+- `TREE`/`JTREE` and `STRUCT`/`STRUCTURE` cap the rendered text at 4 MiB
+  (`... (output truncated)` / `... (table truncated)`): a deep PERFORM chain
+  grows the branch prefix at every level and a pathological copybook can make
+  the table very wide, so the read-only window could otherwise hold a
+  multi-megabyte string built just for the display.
+- The instance registry creates its `<id>.lock` with an atomic `CREATE_NEW`
+  and retries another id on a collision; the old `exists()`-then-open could
+  lose the race with another starting window and fail the start-up instead of
+  picking a free id.
+- **A text save never replaces an unmappable character with `?`**: saving a
+  text file with a charset that cannot represent a character now fails with
+  `character not representable in NAME` and leaves the target untouched
+  (`SAVE`, `SAVE AS`, `CREATE`/`REPLACE` and the EDIT-on-disk save all use the
+  strict encoder). Before, `OutputStreamWriter` silently substituted `?`, so a
+  charset mismatch corrupted the file without a warning.
+- A save now follows a **symlink** to the file it points to instead of
+  replacing the link with a regular file.
+- A failed `SAVE AS` restores the previous file path, the tab name and the
+  external-change tracking instead of leaving the tab bound to the path that
+  was never written.
+- A **damaged external SORT scratch file** blocks the save (`a sorted row could
+  not be read (the sort order is damaged)`) and leaves the target untouched,
+  instead of writing blank or duplicated rows.
+- `TREE`/`JTREE` and `STRUCT`/`STRUCTURE` on an **EDIT on disk** tab now apply
+  the same 256 MB estimate as in VIEW: before only the 200,000-row limit
+  applied, so a large disk-edit program could be read into memory just for the
+  tree and exhaust the heap. A pathological COBOL picture or `OCCURS` count no
+  longer overflows to a negative size in the STRUCT table.
+- The uninstaller removes only the files the installation created (editor jar
+  and older versions, icons, launcher, `install.properties`): a user file left
+  in the install directory survives, the directory is deleted only when empty
+  and a shared directory such as `~/.local/bin` is never removed.
+- The installer extracts the payload and writes the launcher and
+  `install.properties` through a temporary file and an atomic move, so an
+  interrupted install never leaves a truncated jar or launcher. The launcher
+  quotes the path for its shell (spaces, `$` and quotes in bash, `%` in a
+  Windows `.bat`).
 - `STRUCT`/`STRUCTURE` sizes the IBM `COMPUTATIONAL-1`, `COMPUTATIONAL-2` and
   `COMPUTATIONAL-3` aliases like `COMP-1`, `COMP-2` and `COMP-3` (before they
   were treated as display items). The `SIGN` clause is now read in full:
@@ -396,6 +555,15 @@ together under the same tag.
 - A corrupt or truncated EDIT-on-disk swap journal no longer puts empty rows
   into the saved file: the affected row reads as empty and the save is refused
   with `edit journal read failed`, leaving the original file untouched.
+- An **EDIT on disk** whose index fails at open, or whose original file can no
+  longer be read while saving (an I/O error on a row, a lost reader), is now
+  fail-closed: `SAVE` refuses to write and leaves the target untouched, instead
+  of writing the rows it could not read as empty (fixed records as zero-filled
+  records). A fixed record that cannot be read is an explicit error, never a
+  record of `0x00`; a rebase that cannot reopen the saved file keeps the buffer
+  unchanged and asks for a reopen. The failed open closes its tab (replaced by
+  an empty tab when it was the only one), so no writable buffer stays bound to
+  the file. The same sticky read-failure flag covers VIEW reads.
 - On a home directory shared by several machines, the lock and public key of an
   instance running on another host are never deleted as if the process were
   dead, and the instance still counts as alive when deciding whether a
@@ -444,6 +612,18 @@ together under the same tag.
   one `remove` per row. A deletion larger than the undo history keeps the work
   and reports `- too large for UNDO`; a `D[n]`, `DELETE`, a CUT/MOVE block and
   the Text-mode delete use the same bulk path.
+- The external `SORT` of an **EDIT on disk** file can no longer allocate a
+  block larger than its memory budget: a block now holds
+  `budget / (4 * key width + 96)` rows, without the old 1,000-row floor, so a
+  very wide key (the whole fixed record, up to 32,760 columns) no longer asks
+  for hundreds of megabytes and risks an out-of-memory. The encrypted run files
+  open their read channel only when the merge reaches them, so a sort that
+  produces many small runs does not exhaust the file descriptors.
+- `I[n]`/`TS` consolidation, `TE`/`TF` finalization and the `M`/`MM` removal of
+  a copy/move no longer scan the whole buffer nor call `getLines().remove` once
+  per row: they use the cached pending-row index and remove contiguous ranges
+  with `Buffer.removeRows`. A pending block in a multi-million-row EDIT-on-disk
+  tab no longer freezes on `Enter`, `CUT`/`PASTE` or a `TF`.
 - A lone `DD` now waits for its second mark (like `CC`/`MM`), so a block can be
   set across `F7`/`F8` or across a `LOCATE`/`FIND` typed on the same `Enter`
   (prefix commands run before the primary command); before, the first `Enter`
@@ -486,6 +666,40 @@ together under the same tag.
   window count as `View`), `RENUM` is documented as accepted without effect,
   `LRECL`/`COPY` are in the right VIEW lists, and the obsolete note about
   `0x0A` in the internal clip buffers (escaped since format v4) is gone.
+- **An unreadable file at startup is never left bound to an empty buffer**: if
+  the requested file existed and the open failed, the tab is now `noname.txt`
+  with no path, so `SAVE` behaves like `Save As...` instead of truncating the
+  file the editor could not read. A file that did not exist (a new path) is
+  still bound to the empty buffer, so `SAVE` creates it.
+- Every atomic save now forces the temporary file to stable storage before the
+  rename and the directory after it (best effort), so a reported save survives
+  a power loss. A target name close to the file-system limit no longer makes
+  the temporary name exceed `NAME_MAX` and fail the save.
+- The installer writes the desktop entry, the MIME database, `mimeapps.list`,
+  the macOS `Info.plist`, the icons and the launchers through a temporary file
+  and an atomic move too, so an interrupted install cannot leave a truncated
+  configuration. The shell `PATH` block is quoted with POSIX single quotes
+  (spaces, `$`, backticks and apostrophes in the install directory work) and
+  has explicit `# mvsedit-bin` / `# mvsedit-bin end` markers, so it can be
+  removed exactly; a profile created by the installer is private (0600). The
+  macOS `Info.plist` escapes XML characters, and `mimeapps.list` entries are
+  added and removed by exact line match: another program's
+  `text/x-cobol=mvsedit.desktop.old` survives. A literal `%` in the launcher
+  path is doubled in the desktop entry instead of being read as a field code.
+  The macOS uninstaller removes only the files it created and leaves any user
+  file inside `ISPF Edit.app` alone.
+- In the external-change dialog, a dirty buffer labels the reload button
+  `Reload (discard changes)`, so the click that loses the editor content is
+  explicit. A listener that throws on one changed file no longer hides the
+  changes of the other open files (the monitor stays alive).
+- `TREE`/`JTREE` no longer risk a `StackOverflowError` on a deeply nested
+  `PERFORM` chain: the tree and its rendering are built iteratively and stop at
+  1,000 levels, where `TREE` shows a `... (tree truncated)` line.
+- The per-instance public key used by the internal clipboard is published
+  through a temporary file and an atomic move, so a window starting while
+  another one reads the registry never sees a truncated key.
+- `TF`/`TE` no longer read past the line on a degenerate width 0 or 1 bounds
+  window.
 
 ## [1.0.0-B1] - 2026-11-21
 

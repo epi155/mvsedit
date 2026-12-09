@@ -35,6 +35,10 @@ public class InstanceRegistryTest {
     assertTrue(Files.exists(dir.resolve(aid + ".pub")));
     assertNotNull(a.publicKeyB64());
     assertEquals(a.publicKeyB64(), b.publicKeyB64(aid));
+    try (var s = Files.list(dir)) {
+      assertTrue(s.noneMatch(p -> p.getFileName().toString().endsWith(".tmp")),
+          "atomic publish must not leave a temp file");
+    }
     b.close();
     assertFalse(Files.exists(dir.resolve(bid + ".pub")));
     assertNull(a.publicKeyB64(bid));

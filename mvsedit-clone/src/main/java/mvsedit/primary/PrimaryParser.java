@@ -23,6 +23,45 @@ public class PrimaryParser {
     return c;
   }
 
+  /**
+   * Splits a command line into the primary commands of a {@code ;} sequence
+   * (clone extension). A semicolon inside a quoted operand ({@code FIND 'A;B'},
+   * a quoted path) belongs to the operand and never separates commands. Empty
+   * segments are dropped, so a trailing or doubled semicolon is not an error.
+   *
+   * @return the trimmed, non-empty commands in the order they were typed
+   */
+  public static List<String> splitCommands(String line) {
+    List<String> out = new ArrayList<>();
+    if (line == null) return out;
+    StringBuilder cur = new StringBuilder();
+    boolean inQ = false;
+    char q = 0;
+    for (int i = 0; i < line.length(); i++) {
+      char ch = line.charAt(i);
+      if (inQ) {
+        cur.append(ch);
+        if (ch == q) inQ = false;
+      } else if (ch == '\'' || ch == '"') {
+        inQ = true;
+        q = ch;
+        cur.append(ch);
+      } else if (ch == ';') {
+        addCommand(out, cur);
+        cur.setLength(0);
+      } else {
+        cur.append(ch);
+      }
+    }
+    addCommand(out, cur);
+    return out;
+  }
+
+  private static void addCommand(List<String> out, StringBuilder cur) {
+    String s = cur.toString().trim();
+    if (!s.isEmpty()) out.add(s);
+  }
+
   static List<String> split(String s) {
     List<String> out = new ArrayList<>();
     StringBuilder cur = new StringBuilder();

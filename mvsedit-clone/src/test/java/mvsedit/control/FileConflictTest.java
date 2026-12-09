@@ -74,6 +74,17 @@ public class FileConflictTest {
         FileConflict.options(FileStamp.State.MODIFIED, false), Locale.ITALIAN)[0]);
   }
 
+  @Test public void aDirtyReloadLabelWarnsThatChangesAreDiscarded() {
+    List<FileConflict.Action> o = FileConflict.options(FileStamp.State.MODIFIED, true);
+    String[] en = FileConflict.labels(o, true, Locale.ENGLISH);
+    assertEquals("Reload (discard changes)", en[2]);
+    String[] it = FileConflict.labels(o, true, Locale.ITALIAN);
+    assertEquals("Ricarica (scarta le modifiche)", it[2]);
+    // un buffer pulito mantiene l'etichetta breve
+    assertEquals("Reload", FileConflict.labels(
+        FileConflict.options(FileStamp.State.MODIFIED, false), false, Locale.ENGLISH)[0]);
+  }
+
   @Test public void theMessageCarriesTheFileNameAndTheState() {
     String en = FileConflict.message("notes.txt", FileStamp.State.MODIFIED, false,
         Locale.ENGLISH);

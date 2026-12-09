@@ -23,15 +23,13 @@ public class CmdTextTest {
     assertEquals("", t.window(0));
   }
 
-  @Test public void lastCharIsTheLastNonBlank() {
+  @Test public void lengthIsThePositionAfterTheLastCharacter() {
     CmdText t = new CmdText();
-    assertEquals(0, t.lastChar()); // empty command
+    assertEquals(0, t.length()); // empty command
     t.setText("FIND X");
-    assertEquals(5, t.lastChar());
+    assertEquals(6, t.length());
     t.setText("FIND X   ");
-    assertEquals(5, t.lastChar()); // trailing blanks do not count
-    t.setText("   ");
-    assertEquals(2, t.lastChar()); // all blanks: the last character
+    assertEquals(9, t.length(), "Ctrl+End goes after every typed character");
   }
 
   @Test public void insertAppendsAndKeepsTheMax() {

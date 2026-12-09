@@ -36,6 +36,15 @@ public final class WordNav {
   }
 
   /**
+   * Posizione subito <b>dopo</b> l'ultimo carattere ({@code text.length()}):
+   * il "fine riga" dei text editor, dove il cursore puo' stare sulla cella
+   * vuota che segue il testo. Una riga vuota restituisce 0.
+   */
+  public static int afterLastChar(String text) {
+    return text == null ? 0 : text.length();
+  }
+
+  /**
    * Inizio della parola successiva a {@code pos}: si esce dalla parola corrente
    * (se il cursore e' dentro), si saltano i separatori e si ferma sul primo
    * carattere della prossima parola. Senza parola successiva torna la fine del

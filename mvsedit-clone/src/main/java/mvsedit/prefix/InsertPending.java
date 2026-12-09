@@ -5,6 +5,7 @@ import mvsedit.model.Line;
 import mvsedit.model.Mask;
 import mvsedit.model.TabStops;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -240,10 +241,10 @@ public final class InsertPending {
   public static MultiResult finalizeMulti(Buffer b, int cursorRow, int cursorCol) {
     if (b == null) return null;
     Line cursorLine = (cursorRow >= 0 && cursorRow < b.size()) ? b.line(cursorRow) : null;
-    List<Line> lines = b.getLines();
     String tpl = b.getProfile().mask.template(b.getLrecl());
     int first = Integer.MAX_VALUE, kept = 0, removed = 0;
     int[] rows = b.pendingMultiRows(); // solo le righe del batch, non tutto il file
+    List<Integer> empty = new ArrayList<>(); // indici decrescenti da togliere
     for (int k = rows.length - 1; k >= 0; k--) {
       int i = rows[k];
       if (i < 0 || i >= b.size()) continue;
@@ -254,15 +255,25 @@ public final class InsertPending {
       // With a mask a row that still holds only the template counts as empty,
       // exactly like a blank row of a plain insert batch. A typed space makes
       // the text non-empty, so it is kept and numbered.
-      boolean empty = untouched(text, tpl);
-      if (empty) { // nothing typed: the row disappears
-        lines.remove(i);
+      boolean emptyRow = untouched(text, tpl);
+      if (emptyRow) { // nothing typed: the row disappears
+        empty.add(i);
         removed++;
       } else {                              // typed text: keep it, show the number
         l.setPendingInsert(false);
         l.setPendingMulti(false);
         kept++;
       }
+    }
+    // Un batch I[n]/TS e' un intervallo contiguo: le righe vuote si tolgono a
+    // blocchi con Buffer.removeRows (una sola operazione undo e, in EDIT su
+    // disco, un solo removeRange) invece di una `lines.remove` per riga, che su
+    // un file grande sarebbe quadratica.
+    for (int k = 0; k < empty.size(); ) {
+      int hi = empty.get(k), lo = hi, j = k + 1;
+      while (j < empty.size() && empty.get(j) == lo - 1) { lo = empty.get(j); j++; }
+      b.removeRows(lo, hi - lo + 1);
+      k = j;
     }
     if (kept == 0 && removed == 0) return null;
     int row, col = Math.max(0, cursorCol);

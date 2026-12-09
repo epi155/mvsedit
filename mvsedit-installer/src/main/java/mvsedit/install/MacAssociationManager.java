@@ -25,7 +25,7 @@ public final class MacAssociationManager implements AssociationManager {
     Path resources = contents.resolve("Resources");
     Files.createDirectories(macos);
     Files.createDirectories(resources);
-    Files.writeString(contents.resolve("Info.plist"), MacAppBundle.infoPlist(assocTxt));
+    InstallFiles.writeString(contents.resolve("Info.plist"), MacAppBundle.infoPlist(assocTxt));
     ScriptWriter.write(Os.MAC, macos.resolve(MacAppBundle.EXECUTABLE), L.appJarPath);
     IcnsWriter.write(L.iconPngPath, resources.resolve(MacAppBundle.ICON_FILE));
     // best effort: let Launch Services notice the new bundle immediately
@@ -33,10 +33,24 @@ public final class MacAssociationManager implements AssociationManager {
         + "LaunchServices.framework/Support/lsregister", "-f", L.appBundlePath.toString());
   }
 
+  /**
+   * Rimuove solo i file che il bundle ha creato (Info.plist, launcher, icona)
+   * e le cartelle quando restano vuote. Un file lasciato dall'utente dentro
+   * {@code ISPF Edit.app} sopravvive: non si cancella mai l'albero intero.
+   */
   @Override
   public void unregister(InstallLayout L) throws IOException {
     if (L.appBundlePath == null) return;
-    deleteTree(L.appBundlePath);
+    Path contents = L.appBundlePath.resolve("Contents");
+    Path macos = contents.resolve("MacOS");
+    Path resources = contents.resolve("Resources");
+    Files.deleteIfExists(contents.resolve("Info.plist"));
+    Files.deleteIfExists(macos.resolve(MacAppBundle.EXECUTABLE));
+    Files.deleteIfExists(resources.resolve(MacAppBundle.ICON_FILE));
+    deleteIfEmpty(macos);
+    deleteIfEmpty(resources);
+    deleteIfEmpty(contents);
+    deleteIfEmpty(L.appBundlePath);
   }
 
   private static void runTool(String... cmd) {
@@ -46,21 +60,10 @@ public final class MacAssociationManager implements AssociationManager {
     } catch (Exception ignored) {}
   }
 
-  private static void deleteTree(Path root) throws IOException {
-    if (root == null || !Files.exists(root)) return;
-    Files.walkFileTree(root, new java.nio.file.SimpleFileVisitor<Path>() {
-      @Override
-      public java.nio.file.FileVisitResult visitFile(Path file,
-          java.nio.file.attribute.BasicFileAttributes attrs) throws IOException {
-        Files.deleteIfExists(file);
-        return java.nio.file.FileVisitResult.CONTINUE;
-      }
-      @Override
-      public java.nio.file.FileVisitResult postVisitDirectory(Path dir, IOException exc)
-          throws IOException {
-        Files.deleteIfExists(dir);
-        return java.nio.file.FileVisitResult.CONTINUE;
-      }
-    });
+  private static void deleteIfEmpty(Path dir) throws IOException {
+    if (dir == null || !Files.isDirectory(dir)) return;
+    try (var s = Files.newDirectoryStream(dir)) {
+      if (!s.iterator().hasNext()) Files.deleteIfExists(dir);
+    }
   }
 }

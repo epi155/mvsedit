@@ -184,4 +184,46 @@ public class UndoRedoTest {
     assertFalse(b.undo(), "the huge delete is not undoable");
     assertEquals(5, b.size(), "undo left the content alone");
   }
+
+  @Test public void anOpenStepOverTheUndoBudgetIsDropped() {
+    Buffer b = buf("a", "b");
+    b.setUndoBudget(2000);
+    b.snapshot();
+    b.setText(0, "x".repeat(600)); // 48 + 2 + 1200 bytes
+    assertFalse(b.undoDropped());
+    b.setText(1, "y".repeat(600)); // the second pre-image exceeds the budget
+    assertTrue(b.undoDropped());
+    assertFalse(b.undo(), "the oversized step is not undoable");
+    assertEquals("x".repeat(600), b.text(0));
+    assertEquals("y".repeat(600), b.text(1));
+    assertTrue(b.isDirty());
+  }
+
+  @Test public void aDeleteOverTheUndoBudgetDropsTheHistory() {
+    Buffer b = new Buffer();
+    for (int i = 0; i < 10; i++) b.getLines().add(new Line("r".repeat(200)));
+    b.setUndoBudget(1000);
+    b.snapshot();
+    b.setText(0, "changed"); // a step that would otherwise be undoable
+    b.snapshot();
+    // 5 pre-images of 200 chars are over the budget even if below the row cap
+    assertFalse(b.removeRows(1, 5), "history must be dropped");
+    assertTrue(b.undoDropped());
+    assertEquals(5, b.size());
+    assertFalse(b.undo(), "the huge delete is not undoable");
+    assertEquals(5, b.size(), "undo left the content alone");
+    assertTrue(b.isDirty());
+  }
+
+  @Test public void underBudgetBulkDeleteIsStillUndoable() {
+    Buffer b = new Buffer();
+    for (int i = 0; i < 10; i++) b.getLines().add(new Line("r".repeat(200)));
+    b.setUndoBudget(2000);
+    b.snapshot();
+    assertTrue(b.removeRows(1, 3)); // 3 * 448 bytes fit
+    assertFalse(b.undoDropped());
+    assertTrue(b.undo());
+    assertEquals(10, b.size());
+    assertEquals("r".repeat(200), b.text(1));
+  }
 }

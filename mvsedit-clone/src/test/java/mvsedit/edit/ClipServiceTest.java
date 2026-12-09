@@ -44,6 +44,23 @@ public class ClipServiceTest {
 
   // ---- CUT ----
 
+  /** Buffer che conta le righe lette: il limite 8 MiB deve scattare presto. */
+  private static final class CountingBuffer extends Buffer {
+    int reads;
+    @Override public String text(int row) { reads++; return super.text(row); }
+  }
+
+  @Test public void cutStopsAtTheLimitWithoutReadingTheWholeFile() {
+    CountingBuffer b = new CountingBuffer();
+    String big = "x".repeat(1_000_000);
+    for (int i = 0; i < 20; i++) b.getLines().add(new Line(big));
+    ClipService.Result r = ClipService.cut(b, cut(), marks(), store());
+    assertFalse(r.ok);
+    assertTrue(r.message.contains("8 MiB"), r.message);
+    assertTrue(b.reads <= 10, "righe lette: " + b.reads + " (doveva fermarsi al limite)");
+    assertFalse(store().exists("DEFAULT"));
+  }
+
   @Test public void cutWholeFileWithoutMarks() {
     Buffer b = buf("A", "B", "C");
     ClipService.Result r = ClipService.cut(b, cut(), marks(), store());

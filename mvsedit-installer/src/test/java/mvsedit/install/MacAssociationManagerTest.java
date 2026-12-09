@@ -46,4 +46,39 @@ class MacAssociationManagerTest {
       System.setProperty("user.home", oldHome);
     }
   }
+
+  @Test
+  void unregisterKeepsUserFilesInsideTheBundle(@TempDir Path tmp) throws Exception {
+    String oldHome = System.getProperty("user.home");
+    System.setProperty("user.home", tmp.toString());
+    try {
+      Path installDir = tmp.resolve("install");
+      Files.createDirectories(installDir);
+      Files.writeString(installDir.resolve("app.jar"), "x");
+      BufferedImage img = new BufferedImage(128, 128, BufferedImage.TYPE_INT_ARGB);
+      Graphics2D g = img.createGraphics();
+      g.setColor(Color.RED);
+      g.fillRect(0, 0, 128, 128);
+      g.dispose();
+      ImageIO.write(img, "png", installDir.resolve("ispf-e-128.png").toFile());
+
+      InstallLayout L = InstallLayout.user(Os.MAC, installDir);
+      MacAssociationManager m = new MacAssociationManager(false);
+      m.register(L, false);
+
+      Path app = tmp.resolve("Applications/ISPF Edit.app");
+      Path notes = app.resolve("Contents/Resources/notes.txt");
+      Files.writeString(notes, "user data");
+
+      m.unregister(L);
+
+      assertTrue(Files.exists(notes), "user file must survive");
+      assertTrue(Files.exists(app));
+      assertFalse(Files.exists(app.resolve("Contents/Info.plist")));
+      assertFalse(Files.exists(app.resolve("Contents/MacOS/mvsedit")));
+      assertFalse(Files.exists(app.resolve("Contents/Resources/mvsedit.icns")));
+    } finally {
+      System.setProperty("user.home", oldHome);
+    }
+  }
 }

@@ -4,10 +4,13 @@ import mvsedit.control.OpenSpecialOptions;
 import mvsedit.i18n.Messages;
 
 import javax.swing.*;
+import javax.swing.plaf.FileChooserUI;
+import javax.swing.plaf.basic.BasicFileChooserUI;
 import java.awt.*;
 import java.awt.event.KeyEvent;
 import java.io.File;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -57,12 +60,54 @@ public final class OpenSpecialDialog {
   public static Result show(Component owner, String directory, String defaultCharset,
                             List<String> fileCharsets, List<String> hexCharsets,
                             boolean viewDefault) {
+    return run(owner, directory, defaultCharset, fileCharsets, hexCharsets,
+        viewDefault, false, OpenSpecialOptions.DEFAULT_LRECL, false);
+  }
+
+  /**
+   * Come {@link #show(Component, String, String, List, List, boolean)} ma con
+   * <i>Fixed</i> e LRECL gia' impostati (comandi {@code EDIT}/{@code VIEW} con
+   * {@code F}/{@code FB}).
+   *
+   * @param viewDefault true per aprire in sola lettura salvo deselezione
+   * @param fixedDefault true per partire a record fissi
+   * @param lreclDefault LRECL iniziale (ignorata con Fixed spento)
+   */
+  public static Result show(Component owner, String directory, String defaultCharset,
+                            List<String> fileCharsets, List<String> hexCharsets,
+                            boolean viewDefault, boolean fixedDefault, int lreclDefault) {
+    return run(owner, directory, defaultCharset, fileCharsets, hexCharsets,
+        viewDefault, fixedDefault, lreclDefault, true);
+  }
+
+  private static Result run(Component owner, String directory, String defaultCharset,
+                            List<String> fileCharsets, List<String> hexCharsets,
+                            boolean viewDefault, boolean fixedDefault, int lreclDefault,
+                            boolean keepPreferred) {
     if (java.awt.GraphicsEnvironment.isHeadless()) return null;
 
-    final List<String> textNames = OpenSpecialOptions.textCharsetNames(fileCharsets);
+    // Un charset esplicito puo' non essere ancora nelle liste salvate: per i
+    // comandi EDIT/VIEW va aggiunto, o la combo non potrebbe selezionarlo e
+    // cambierebbe scelta. Le finestre normali mantengono il comportamento
+    // storico (il default non in lista ricade sul primo elemento).
+    final List<String> textNames =
+        new ArrayList<>(OpenSpecialOptions.textCharsetNames(fileCharsets));
+    String textDefault = defaultCharset;
+    if (keepPreferred) {
+      textDefault = OpenSpecialOptions.textCharsetName(defaultCharset);
+      if (textDefault != null && !containsName(textNames, textDefault))
+        textNames.add(textDefault);
+    }
+
     final List<String> fixedNames =
-        OpenSpecialOptions.fixedCharsetNames(fileCharsets, hexCharsets);
-    final String fixedDefault = OpenSpecialOptions.defaultFixedCharset(fixedNames, defaultCharset);
+        new ArrayList<>(OpenSpecialOptions.fixedCharsetNames(fileCharsets, hexCharsets));
+    if (keepPreferred) {
+      String fixedPreferred = OpenSpecialOptions.fixedCharsetName(defaultCharset);
+      if (fixedPreferred != null && !containsName(fixedNames, fixedPreferred))
+        fixedNames.add(fixedPreferred);
+    }
+    final String fixedDefaultCharset =
+        OpenSpecialOptions.defaultFixedCharset(fixedNames, defaultCharset);
 
     JFileChooser chooser = new JFileChooser();
     if (directory != null && !directory.isEmpty()) {
@@ -76,14 +121,21 @@ public final class OpenSpecialDialog {
     JCheckBox view = new JCheckBox(Messages.get("open.special.view"));
     view.setSelected(viewDefault);
     JCheckBox fixed = new JCheckBox(Messages.get("open.special.fixed"));
+    fixed.setSelected(fixedDefault);
     JComboBox<String> charsets = new JComboBox<>();
-    JTextField lrecl = new JTextField(String.valueOf(OpenSpecialOptions.DEFAULT_LRECL), 10);
-    lrecl.setEnabled(false); // Fixed spento all'apertura
+    int lreclStart = lreclDefault > 0 ? lreclDefault : OpenSpecialOptions.DEFAULT_LRECL;
+    JTextField lrecl = new JTextField(String.valueOf(lreclStart), 10);
+    lrecl.setEnabled(fixedDefault);
 
-    final String[] textChoice = {defaultCharset};
-    final String[] fixedChoice = {fixedDefault};
-    fillCombo(charsets, textNames, textChoice[0]);
-    textChoice[0] = selected(charsets);
+    final String[] textChoice = {textDefault};
+    final String[] fixedChoice = {fixedDefaultCharset};
+    if (fixedDefault) {
+      fillCombo(charsets, fixedNames, fixedChoice[0]);
+      fixedChoice[0] = selected(charsets);
+    } else {
+      fillCombo(charsets, textNames, textChoice[0]);
+      textChoice[0] = selected(charsets);
+    }
 
     fixed.addActionListener(e -> {
       boolean on = fixed.isSelected();
@@ -138,7 +190,8 @@ public final class OpenSpecialDialog {
     JButton open = new JButton(Messages.get("dialog.button.open"));
     JButton cancel = new JButton(Messages.get("dialog.button.cancel"));
     Runnable accept = () -> {
-      File selected = chooser.getSelectedFile();
+      File selected = chosenFile(chooser.getCurrentDirectory(), typedFileName(chooser),
+          chooser.getSelectedFile());
       if (selected == null) {
         JOptionPane.showMessageDialog(dialog, Messages.get("open.special.chooseFile"),
             Messages.get("file.dialog.openSpecial"), JOptionPane.WARNING_MESSAGE);
@@ -187,6 +240,37 @@ public final class OpenSpecialDialog {
     dialog.setLocationRelativeTo(owner);
     dialog.setVisible(true);
     return result[0];
+  }
+
+  /**
+   * Testo del campo "File Name" del chooser. Il pulsante standard del
+   * {@link JFileChooser} usa quel testo, non la selezione dell'elenco: anche
+   * il nostro <i>Open</i> deve fare lo stesso, altrimenti un nome
+   * scritto/incollato senza selezionarlo viene perso.
+   *
+   * @return il testo digitato, null quando il Look&amp;Feel non ha quel campo
+   */
+  private static String typedFileName(JFileChooser chooser) {
+    FileChooserUI ui = chooser.getUI();
+    return ui instanceof BasicFileChooserUI
+        ? ((BasicFileChooserUI) ui).getFileName() : null;
+  }
+
+  /**
+   * Il file scelto: il testo del campo nome vince sulla selezione dell'elenco,
+   * come per il pulsante standard del {@link JFileChooser}; un testo vuoto
+   * ricade sulla selezione. Un nome relativo si risolve nella directory
+   * corrente, {@code ~}/{@code ~/...} nella home.
+   *
+   * <p>Puro e headless-testabile.
+   */
+  static File chosenFile(File currentDirectory, String typedName, File selected) {
+    String name = typedName == null ? "" : typedName.trim();
+    if (name.isEmpty()) return selected;
+    if (File.separatorChar == '/' && (name.equals("~") || name.startsWith("~/")))
+      name = System.getProperty("user.home") + name.substring(1);
+    File f = new File(name);
+    return f.isAbsolute() || currentDirectory == null ? f : new File(currentDirectory, name);
   }
 
   /**

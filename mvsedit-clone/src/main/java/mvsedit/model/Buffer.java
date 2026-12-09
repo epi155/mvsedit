@@ -10,6 +10,13 @@ import java.util.*;
 public class Buffer {
   /** Default record width (LRECL) of a brand new file. */
   public static final int DEFAULT_LRECL = 80;
+  /**
+   * Massimo LRECL di un file a <b>record fissi</b> (32760, il limite dei
+   * record di lunghezza variabile ISPF). Vale solo per il formato fixed
+   * dichiarato esplicitamente: il LRECL di un file di testo e' la riga piu'
+   * lunga e non ha questo limite.
+   */
+  public static final int MAX_FIXED_LRECL = 32760;
   /** Undo levels kept, as before the delta log. */
   public static final int MAX_UNDO_FRAMES = 50;
   /** Memory the undo history may hold (pre-images and removed lines). */
@@ -60,6 +67,9 @@ public class Buffer {
   private long floorState;
   /** Modifica avvenuta fuori da uno step: nessun undo puo' annullarla. */
   private boolean stateLost;
+  /** L'ultimo step aperto e' stato scartato per il budget di memoria: il
+   *  comando in corso lo dichiara con {@link #undoDropped()}. */
+  private boolean undoDropped;
   private Language languageOverride = Language.AUTO; // menu forcing; AUTO = detect
   /** Charset actually used to read this file (shown in the status bar; may differ
    *  from Settings > Charset File when the file was not valid in that charset). */
@@ -342,6 +352,7 @@ public class Buffer {
     closeFrame();
     cleanState = currentState;
     stateLost = false; // il contenuto scritto e' ora lo stato pulito
+    undoDropped = false;
     dirty = false;
   }
   /** Notify on the first edit only (clean -> dirty); a save re-arms it. */
@@ -445,8 +456,9 @@ public class Buffer {
    * disco la piece table perde l'intervallo in O(blocchi) senza materializzare
    * le righe originali.
    *
-   * <p>Oltre {@link #MAX_UNDO_DELETE_ROWS} righe non si salvano le
-   * pre-immagini: la storia dell'undo viene scartata perche' un undo
+   * <p>Oltre {@link #MAX_UNDO_DELETE_ROWS} righe, oppure quando le
+   * pre-immagini superano il budget di memoria dell'undo, non si salvano le
+   * righe cancellate: la storia dell'undo viene scartata perche' un undo
    * precedente non potrebbe comunque ricostruire lo stato senza le righe
    * cancellate.
    *
@@ -469,14 +481,41 @@ public class Buffer {
     }
 
     if (disk != null) {
+      if (frame == null) { // nessuno step aperto: niente pre-immagini da copiare
+        disk.removeRange(from, count);
+        return true;
+      }
       List<Line> removed = new ArrayList<>(count);
+      long bytes = 48; // l'Op che raccoglie l'intervallo
       for (int i = 0; i < count; i++) {
         Line l = disk.line(from + i);
-        removed.add(l == null ? new Line("") : l.clone());
+        Line copy = l == null ? new Line("") : l.clone();
+        removed.add(copy);
+        bytes += 48 + 2L * copy.getText().length();
+        if (bytes > undoBudget) {
+          discardUndoForLargeChange();
+          disk.removeRange(from, count);
+          return false;
+        }
       }
       disk.removeRange(from, count);
       recordRemoveRows(from, removed);
     } else {
+      if (frame != null) {
+        long bytes = 48;
+        for (int i = from; i < from + count; i++) {
+          bytes += 48 + 2L * lines.get(i).getText().length();
+          if (bytes > undoBudget) {
+            discardUndoForLargeChange();
+            lines.subList(from, from + count).clear();
+            return false;
+          }
+        }
+      }
+      if (frame == null) { // niente step: nessuna copia da conservare
+        lines.subList(from, from + count).clear();
+        return true;
+      }
       List<Line> removed = new ArrayList<>(lines.subList(from, from + count));
       lines.subList(from, from + count).clear();
       recordRemoveRows(from, removed);
@@ -493,8 +532,16 @@ public class Buffer {
     frame = null;
     floorState = currentState;
     stateLost = true;
+    undoDropped = true;
     refreshDirty();
   }
+
+  /**
+   * True quando l'ultimo {@link #snapshot()} ha dovuto scartare lo step aperto
+   * (o una cancellazione in blocco non e' entrata nel budget undo): il comando
+   * aggiunge {@code - too large for UNDO} al suo messaggio.
+   */
+  public boolean undoDropped() { return undoDropped; }
 
   /**
    * Scarta la storia undo di una modifica che non registra pre-immagini per
@@ -805,6 +852,7 @@ public class Buffer {
     if (last != null && last.kind == OP_SET && last.index == row) {
       frame.bytes += 2L * (after.length() - last.after.length());
       last.after = after;
+      capFrame();
       return;
     }
     Op o = new Op(OP_SET, row);
@@ -812,6 +860,7 @@ public class Buffer {
     o.after = after;
     frame.ops.add(o);
     frame.bytes += o.bytes();
+    capFrame();
   }
 
   private void recordInsert(int at, Line added) {
@@ -820,6 +869,7 @@ public class Buffer {
     o.lines = List.of(added.clone());
     frame.ops.add(o);
     frame.bytes += o.bytes();
+    capFrame();
   }
 
   private void recordRemove(int at, Line removed) {
@@ -828,6 +878,7 @@ public class Buffer {
     o.lines = List.of(removed.clone());
     frame.ops.add(o);
     frame.bytes += o.bytes();
+    capFrame();
   }
 
   /** Una sola operazione per un intero intervallo rimosso (bulk delete). */
@@ -837,6 +888,7 @@ public class Buffer {
     o.lines = removed;
     frame.ops.add(o);
     frame.bytes += o.bytes();
+    capFrame();
   }
 
   private void recordReplace(int at, Line before, Line after) {
@@ -846,6 +898,19 @@ public class Buffer {
     o.newLine = after.clone();
     frame.ops.add(o);
     frame.bytes += o.bytes();
+    capFrame();
+  }
+
+  /**
+   * Un solo step aperto non puo' superare il budget undo: le pre-immagini di
+   * un CHANGE ALL su un file enorme, o di un SORT in memoria, non stanno in
+   * heap. Senza l'inizio dello step la storia non e' piu' coerente, quindi si
+   * scarta del tutto (come per una cancellazione troppo grande) e il buffer
+   * resta modificato; il comando lo dichiara con {@link #undoDropped()}.
+   */
+  private void capFrame() {
+    if (frame == null || frame.bytes <= undoBudget) return;
+    discardUndoForLargeChange();
   }
 
   /** Closes the open step: it becomes an undo level only if it changed something. */
@@ -931,6 +996,7 @@ public class Buffer {
     if (view != null) return; // sola lettura: nessuno snapshot, nessuna modifica
     closeFrame();             // the previous step ends here
     redo.clear();             // a brand-new edit invalidates the redo branch
+    undoDropped = false;      // il nuovo step parte con il budget pieno
     frame = new UndoFrame();
   }
   /** @return true when undone */
@@ -974,6 +1040,7 @@ public class Buffer {
     cleanState = 0;
     // un buffer gia' modificato non ha piu' uno stato pulito raggiungibile
     stateLost = dirty;
+    undoDropped = false;
     floorState = 0;
   }
 

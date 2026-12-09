@@ -1,5 +1,6 @@
 package mvsedit.prefix;
 
+import mvsedit.io.TextRows;
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
 
@@ -34,6 +35,7 @@ public final class ClipPaste {
   public static Result apply(Buffer b, List<String> clip, Map<Integer, String> marks) {
     Result r = new Result();
     if (clip == null || clip.isEmpty()) { r.ok = false; r.message = "clipboard buffer is empty"; return r; }
+    if (!textRowsOk(b, clip, r)) return r;
 
     // ---- parse + validate (no mutation yet) ----
     Map<Integer, Integer> after = new LinkedHashMap<>(), before = new LinkedHashMap<>(), overlay = new LinkedHashMap<>();
@@ -158,6 +160,7 @@ public final class ClipPaste {
   public static Result insertAt(Buffer b, List<String> clip, int pos) {
     Result r = new Result();
     if (clip == null || clip.isEmpty()) { r.ok = false; r.message = "clipboard buffer is empty"; return r; }
+    if (!textRowsOk(b, clip, r)) return r;
     List<String> rows = clip;
     if (b.isFixedEdit()) {
       int max = b.getLrecl();
@@ -179,6 +182,25 @@ public final class ClipPaste {
     r.message = clip.size() + (clip.size() == 1 ? " line" : " lines") + " pasted at "
         + "1 position" + (r.truncated > 0 ? " (" + r.truncated + " truncated)" : "");
     return r;
+  }
+
+  /**
+   * In un file di testo una riga con un terminatore incorporato non puo'
+   * essere salvata (la rilettura la spezzerebbe in due record): si rifiuta la
+   * clipboard <b>prima</b> di toccare il buffer. I record fissi sono
+   * binary-safe e non hanno questo vincolo.
+   */
+  private static boolean textRowsOk(Buffer b, List<String> clip, Result r) {
+    if (b.isFixedEdit()) return true;
+    for (int i = 0; i < clip.size(); i++) {
+      if (TextRows.hasLineBreak(clip.get(i))) {
+        r.ok = false;
+        r.message = "PASTE: clipboard line " + (i + 1)
+            + " contains an embedded line break (not valid in a text file)";
+        return false;
+      }
+    }
+    return true;
   }
 
   /** Accorcia una stringa a {@code max} code point (record fissi). */

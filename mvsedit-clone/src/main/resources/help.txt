@@ -9,8 +9,8 @@ START
   Options: --view (read-only), --edit-large (edit a file too large for
   memory from disk, no prompt), --charset NAME (text: any Charset File
   charset, used for reading and writing; with --lrecl: a single-byte record
-  charset), --lrecl N (fixed-length records of N bytes; EDIT when the charset
-  is one-to-one, otherwise VIEW with a notice), --model N|CxR
+  charset), --lrecl N (fixed-length records of N bytes, 1..32760; EDIT when the
+  charset is one-to-one, otherwise VIEW with a notice), --model N|CxR
   (3270 screen), --at X Y (window position), --swap-dir DIR (journal directory
   of the EDIT on disk: must exist and be writable; default $MVSEDIT_SWAP_DIR,
   else the system temporary directory, or ~/.mvsedit/swap when that is a
@@ -18,6 +18,10 @@ START
   With no file an empty buffer (noname.txt) opens with only the Top of Data and
   Bottom of Data markers. Type I in the Top marker prefix and press Enter to
   create the first line. SAVE asks for a path (Save As) and remembers it.
+  A file named on the command line that exists but cannot be read leaves an
+  empty buffer NOT bound to that path (the tab is noname.txt, SAVE asks for a
+  destination), so an unreadable file is never truncated by SAVE. A path that
+  did not exist yet stays bound, so SAVE creates it.
   A window always opens with the cursor on the command line: type a command or
   press Enter on the empty line to move into the text.
 
@@ -37,9 +41,10 @@ SCREEN
   The Command ===> value is a window too: it accepts up to 512 characters and
   scrolls horizontally inside its fixed span, while the labels stay in place.
   The cursor never leaves the span; typing past 512 locks the keyboard
-  ("command field full"). Ctrl+Home is the same as Home; Ctrl+End goes to the
-  last non-blank character of the whole command (the tail scrolls into view),
-  while plain End keeps the ISPF erase-to-end. Ctrl+A selects the whole command
+  ("command field full"). Ctrl+Home is the same as Home; Ctrl+End goes just
+  after the last character of the whole command, Ctrl+Shift+End selects up to
+  there (the tail scrolls into view), while plain End keeps the ISPF
+  erase-to-end. Ctrl+A selects the whole command
   (hidden text too)
   from the command field and only the value from Scroll ===>; Shift+arrows
   extend the selection, Shift+Home/End select to the start/end of the command
@@ -58,7 +63,7 @@ KEYBOARD (3270 rules)
   data (prefix then text, row by row), bottom marker, command; Shift+Tab goes
   back. End erases to the end of the field. Insert toggles Insert/Replace
   (status I/R, default Replace).
-  Enter executes the pending line commands, then the primary command.
+  Enter executes the pending line commands, then the primary command(s).
   NEWLINE moves to the first prefix cell of the next row; from the last row it
   goes to the command line, from the command line to the first prefix. In the
   HOST keymap plain Enter is NEWLINE, in the PC keymap it is Shift+Enter.
@@ -97,9 +102,19 @@ SHORTCUTS
   spaces trimmed (fixed records: the full LRECL rectangle); over 8 MiB it is
   refused (Selection too large).
   Shift+arrows select (Block or Text: Settings > Selection); Esc clears it.
+  Anchor and cursor are caret boundaries: Shift+Right selects only the
+  character under the cursor and leaves the cursor on the next cell, and a
+  vertical Shift+Up/Down is a real one-column block (Text: the rest of the
+  line plus the start of the next one).
   Switching the mode converts the active selection to the new kind.
   Scrolling (keys or wheel) keeps the selection anchored to the file cells, and
-  the next Shift+arrow starts a new one.
+  the next Shift+arrow starts a new one. A mouse drag includes the cell under
+  the mouse (forward the cursor sits on the next cell, back on that cell).
+  Middle click pastes at the cell under the pointer, like Ctrl+V: on Unix the
+  X11 PRIMARY selection first, then the system clipboard (copy/cut publish to
+  both). Outside the data area it does nothing.
+  Ctrl+Home goes to the first non-blank character of the row; Ctrl+End goes
+  just after its last character (Shift+Ctrl+End selects up to there).
   Alt+F, Alt+E, Alt+S, Alt+L, Alt+H open the File/Edit/Settings/Language/Help
   menus; the next letter picks the entry (Alt+S then K/S/O/A/L/H/F =
   Keyboard/Screen/Fonts/Antialias/Selection/Charset Hex/Charset File).
@@ -119,8 +134,9 @@ MENUS
   changes). Open Special... is the same chooser with View, Fixed, charset and
   LRECL options. Without Fixed the charset comes from Charset File, is used to
   read and write that tab and a single-byte non-one-to-one choice is reported
-  in the status bar. With Fixed the file is read as records of LRECL bytes,
-  the charset list keeps only single-byte one-to-one charsets (EBCDIC bases
+  in the status bar. With Fixed the file is read as records of LRECL bytes
+  (1..32760, default 80), the charset list keeps only single-byte one-to-one
+  charsets (EBCDIC bases
   become their -B variant) and reading and writing use the same charset.
   End/Cancel and the close icon on the right of a tab close it; the
   last tab closes the app. The + cell on the right of the tabs opens an empty
@@ -220,6 +236,15 @@ PRIMARY COMMANDS (Command ===>, then Enter)
   shows the formal padding to LRECL as gray bullets (display only, refused on
   fixed records); ISPF NULLS is about nulls in the data.
 
+  Several commands can be chained on one line, separated by ';' (for example
+  X ALL; F FOO ALL). They run left to right on the same buffer, and the status
+  line shows the last message. The sequence stops at the first failing command
+  and at a command that opens a window or switches tab (TREE, JTREE, STRUCT,
+  STRUCTURE, HELP, MODEL, START, EDIT, VIEW, COMPARE, END, CANCEL). The pending
+  line commands run once, before the first command. A ';' inside a quoted
+  operand (FIND 'A;B', a quoted path) is not a separator; empty segments are
+  ignored.
+
 FIND
   FIND string [.labela .labelb] [NEXT|ALL|FIRST|LAST|PREV]
               [CHARS|PREFIX|SUFFIX|WORD] [X|NX]
@@ -250,6 +275,8 @@ CHANGE
   Enter replaces the first occurrence at once and arms the chain. F5 locates
   the next occurrence (change pending), F6 replaces it. CHANGE a b ALL
   replaces every occurrence in one pass and flags each row with ==CHG>.
+  A CHANGE ALL over the undo budget keeps every replacement but drops the
+  history (status: ... - too large for UNDO).
   LOCATE CHG / LOCATE ERR jumps to the first flagged row; RESET CHANGE /
   RESET ERROR clears the flags (RESET ALL clears every line-field change).
   A FIND, EXCLUDE or SHOW ends the chain; RESET FIND turns the highlight off
@@ -278,8 +305,13 @@ DELETE / SORT / FLIP
   uses the Charset Hex (single-byte), even with HEX OFF: ISO-8859-1 gives 0 < A,
   IBM037 gives A < 0; unmappable characters sort after every byte. A range over
   the memory budget in EDIT on disk is sorted with an encrypted external merge
-  (status: Sorted - too large for UNDO, Esc interrupts); in-memory tabs report
-  "rows too large for memory" and change nothing.
+  (status: Sorted - too large for UNDO, Esc interrupts); only one external
+  merge runs at a time in the swap directory (a second SORT reports "swap
+  space busy" and changes nothing) and a full disk is reported as "not enough
+  swap space (disk full)". In-memory tabs report
+  "rows too large for memory" and change nothing, while a sort that fits memory
+  but whose undo pre-images exceed the budget keeps the order and reports
+  Sorted - too large for UNDO.
   TRIM [labela labelb] [X|NX] removes the trailing blanks (0x20 only) from the
   lines of the range (the whole file without operands). X/NX keep only the
   excluded/not-excluded rows. One undo step; above 100,000 changed rows or
@@ -298,7 +330,7 @@ START
   START [FB [n]] [charset] opens a new empty tab in this window. Without
   operands it inherits charset, LRECL and FIXED from the current tab. V/VB: a
   text tab with LRECL n (80 when omitted). F/FB: fixed records, LRECL n (80
-  when omitted) and not changeable later. B has no effect (mainframe file
+  when omitted, 1..32760) and not changeable later. B has no effect (mainframe file
   syntax). A charset alone keeps the current format and LRECL. Text accepts
   the Charset File charsets only (no EBCDIC/UTF-16/stateful); fixed requires a
   single-byte one-to-one charset (IBM037 becomes IBM037-B). An inherited
@@ -306,18 +338,29 @@ START
   START, START V 80, START FB 1024 ibm1047.
 
 EDIT / VIEW
-  EDIT [path] [CHARSET name] opens a file in this window, as the nested ISPF
-  session (the session stack is the tab bar here). VIEW does the same in
-  read-only mode. Without a path (or with a directory) the Open Special panel
-  starts in the active tab's directory (the home for an empty tab); View is
-  preselected for VIEW. A relative path starts from the active tab's directory,
-  ~ and ~/... are expanded, and spaces need quotes: EDIT 'my dir/my file.txt'.
-  An explicit CHARSET is the tab's read/write charset and must be a text one
-  (no EBCDIC/UTF-16/stateful); without it the active tab's charset is inherited
-  when still valid for text, otherwise the active Charset File. A missing file
-  is a red message and no tab; an empty clean tab is replaced, otherwise a new
-  tab is added. A file already open for EDIT switches to its tab; VIEW prefers
-  an existing VIEW tab of the same file.
+  EDIT [path] [V|VB|F|FB][n] [CHARSET name] opens a file in this window, as the
+  nested ISPF session (the session stack is the tab bar here). VIEW does the
+  same in read-only mode. Without a format the file is text; V/VB force text
+  and F/FB fixed records, with LRECL 80 when n is omitted (attached or separate:
+  F1024, F 1024; B has no effect). For text the number is accepted for
+  symmetry; the width still follows the longest line. A format token with
+  digits is always a format; a lone F/V/FB/VB is a file name unless another
+  operand is present, so a file called f80 needs EDIT 'f80' (or ./f80).
+  Without a path (or with a directory) the Open Special panel starts in the
+  active tab's directory (the home for an empty tab); View is preselected for
+  VIEW and Fixed/LRECL for F/FB. A relative path starts from the active tab's
+  directory, ~ and ~/... are expanded, and spaces need quotes:
+  EDIT 'my dir/my file.txt'. The charset follows the format: text accepts
+  Charset File charsets only (no EBCDIC/UTF-16/stateful); fixed requires a
+  single-byte one-to-one charset (IBM037 becomes IBM037-B). Without CHARSET the
+  inherited charset is revalidated: for text it is the active tab's charset
+  when still valid, otherwise Charset File; for fixed a fixed tab's read
+  charset, otherwise Charset File, and an invalid one is an error (no silent
+  fallback). A missing file is a red message and no tab; an empty clean tab is
+  replaced, otherwise a new tab is added. The same file cannot be open twice in
+  the same mode: a second EDIT or VIEW is an error and switches to that tab. A
+  VIEW of a file already open for EDIT is allowed: it opens a new read-only tab
+  with a warning.
 
 COMPARE
   COMPARE [path] shows a read-only diff between this tab and a file (the
@@ -388,7 +431,9 @@ OTHER COMMANDS
   OO checks the row count, O/OO fill only empty cells inside BOUNDS; on fixed
   records inserted rows are truncated to LRECL (reported as "K truncated")
   while an overlay that would exceed it is refused. A fixed record is bytes:
-  its 0x0A/0x0D characters are data, not line breaks, and survive CUT/PASTE.
+  its 0x0A/0x0D characters are data, not line breaks, and survive CUT/PASTE;
+  pasting such a row into a text tab is refused, because a text file cannot
+  store a line terminator inside a record without splitting it.
   Clipboards are session data: a clipboard is deleted when no live window can
   read it any more (at start-up and exit), and DELETE removes it explicitly.
   The bodies are encrypted on disk with a per-session key, so the text is not
@@ -404,14 +449,22 @@ OTHER COMMANDS
   are ignored; column 7 is the indicator: blank = code, D/d = debug line
   (still code), * or / = comment, - = continuation (skipped), any other
   character = compilation error (the line is ignored). A free-format program
-  is read too (a line starting with * is a comment).
+  is read too (a line starting with * is a comment). TREE and STRUCT refuse
+  more than 200,000 rows and, when the text is not already in memory (VIEW or
+  EDIT on disk), about 256 MB estimated as rows x LRECL. A PERFORM chain deeper
+  than 1,000 levels stops there and TREE ends the branch with
+  "... (tree truncated)".
   STRUCT [group-01] [labela labelb] / STRUCTURE (same) open the COBOL record
   layout of a fixed-format copybook in a read-only window: level, name,
   picture/clauses, type, start, end and the length of one occurrence. Only a
   level-01 name is accepted (the first occurrence in the range); a name that
   is not level 01 is refused. Without a name the file, or the labels, must
-  contain exactly one level-01 record, otherwise the name is required. The
-  labels only limit the search: the structure runs to the next level 01, level
+  contain exactly one level-01 record, otherwise the name is required; a
+  level-01 entry that REDEFINES a previous one is another view of the same
+  memory area and counts as one (without a name the whole area is shown, the
+  base record followed by its redefinitions). The
+  labels only limit the search: the structure runs to the next level 01 (one
+  that does not redefine the area), level
   77, SECTION/DIVISION or the end of the file. Columns 1-6 are ignored, column
   7 is the indicator (blank = code, D/d = debug line, still code, * or / =
   comment, - = continuation, any other character = compilation error and the
@@ -571,14 +624,17 @@ FILES
   overwritten files keep their attributes (POSIX permissions, group and owner,
   Windows attributes and ACLs).
   A red dataset name in the tab bar means unsaved changes.
-  A file already open for EDIT in another tab of the same window is not opened
-  twice: the editor switches to that tab. VIEW tabs have no limit. A file open
-  for EDIT in another window is flagged by the per-user registry
+  A file already open in another tab of the same window is not opened twice in
+  the same mode: the editor reports an error and switches to that tab (EDIT to
+  the EDIT tab, VIEW to the VIEW tab). A VIEW of a file open for EDIT is
+  allowed and opens a new read-only tab with a warning. A file open for EDIT
+  in another window is flagged by the per-user registry
   (~/.mvsedit/open): Open Anyway / Cancel, default Cancel.
   An open file is checked on disk every 2 seconds: if it changes or disappears
   outside the editor, a dialog offers Reload (re-read the file, keeping the
-  cursor position, the format and the charsets), Compare (read-only unified
-  diff between editor and disk, then the dialog asks again), Keep (accept the
+  cursor position, the format and the charsets; with unsaved changes the
+  button says Reload (discard changes)), Compare (read-only unified diff
+  between editor and disk, then the dialog asks again), Keep (accept the
   disk state, SAVE overwrites it; a later change asks again), Save As... and
   Cancel (nothing is accepted, so SAVE asks again).
   SAVE also re-checks the file before writing, so nothing is overwritten or

@@ -267,6 +267,10 @@ public class PrefixEngine {
           : !shiftMsg.isEmpty() ? shiftMsg
           : !opsMsg.isEmpty() ? opsMsg
           : (labelMsg.isEmpty() ? "Prefix commands processed" : labelMsg);
+    // Un blocco copiato/spostato enorme puo' aver superato il budget undo: lo
+    // step e' stato scartato. applyDelete/doDelete lo dicono gia' da soli.
+    if (fileOp && b.undoDropped() && !r.message.contains("too large for UNDO"))
+      r.message += " - too large for UNDO";
     return r;
   }
 
@@ -906,11 +910,24 @@ public class PrefixEngine {
     if (TextEntry.area(b) != null) TextEntry.finish(b, left, right);
     InsertPending.finalizeMulti(b, b.getCursorRow(), b.getCursorCol());
     String tpl = b.getProfile().mask.template(b.getLrecl());
-    for (int i = b.size() - 1; i >= 0; i--) {
+    // Solo le righe pendenti, dall'indice cache: scorrere tutto il buffer a
+    // ogni CUT/PASTE o I[n] costerebbe O(file) in EDIT su disco. Gli indici
+    // sono crescenti e la rimozione va dal basso, cosi' restano validi.
+    int[] pending = b.pendingRows();
+    List<Integer> drop = new ArrayList<>(); // indici decrescenti
+    for (int k = pending.length - 1; k >= 0; k--) {
+      int i = pending[k];
+      if (i < 0 || i >= b.size()) continue;
       Line l = b.line(i);
       if (!l.isPendingInsert()) continue;
-      if (InsertPending.untouched(l.getText(), tpl)) b.getLines().remove(i);
+      if (InsertPending.untouched(l.getText(), tpl)) drop.add(i);
       else { l.setPendingInsert(false); l.setPendingMulti(false); }
+    }
+    for (int k = 0; k < drop.size(); ) { // una removeRows per intervallo
+      int hi = drop.get(k), lo = hi, j = k + 1;
+      while (j < drop.size() && drop.get(j) == lo - 1) { lo = drop.get(j); j++; }
+      b.removeRows(lo, hi - lo + 1);
+      k = j;
     }
   }
 
@@ -1013,8 +1030,24 @@ public class PrefixEngine {
     for (Target t : targets)
       if (t.source != null && t.source.move)
         for (int r : t.source.rows) if (!receiving.contains(r)) remove.add(r);
-    for (int idx : remove.descendingSet())
-      if (idx >= 0 && idx < b.size()) b.getLines().remove(idx);
+    // Le righe da togliere sono per lo piu' contigue (un blocco CC/MM o M[n]):
+    // si tolgono a gruppi con Buffer.removeRows, dal basso, invece di una
+    // `getLines().remove` per riga (quadratico su un file grande). L'insieme
+    // `remove` resta quello originale: serve sotto per correggere gli indici
+    // dei target dopo le cancellazioni.
+    List<int[]> groups = new ArrayList<>();
+    for (int idx : remove) {
+      if (idx < 0 || idx >= b.size()) continue;
+      if (!groups.isEmpty()) {
+        int[] last = groups.get(groups.size() - 1);
+        if (idx == last[1] + 1) { last[1] = idx; continue; }
+      }
+      groups.add(new int[] {idx, idx});
+    }
+    for (int g = groups.size() - 1; g >= 0; g--) {
+      int[] run = groups.get(g);
+      b.removeRows(run[0], run[1] - run[0] + 1);
+    }
 
     // A/B inserts bottom-up, with the row numbers shifted by the removals
     List<Target> inserts = new ArrayList<>();

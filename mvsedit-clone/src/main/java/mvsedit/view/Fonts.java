@@ -97,6 +97,23 @@ public final class Fonts {
   public static Font status(FontSpec s) { return new Font(s.family(), Font.PLAIN, s.statusSize()); }
 
   /**
+   * Font dei pannelli di aiuto: la famiglia monospaziata del terminale alla
+   * dimensione del font dei popup del look and feel. Non segue il font scelto
+   * per la griglia (il pannello di aiuto non deve crescere con quello) ma
+   * resta monospaziato, perche' i testi sono impaginati a colonne fisse.
+   * Headless-safe.
+   */
+  public static Font help() {
+    int size = 12;
+    try {
+      java.awt.Font base = javax.swing.UIManager.getFont("OptionPane.messageFont");
+      if (base == null) base = javax.swing.UIManager.getFont("Label.font");
+      if (base != null) size = base.getSize();
+    } catch (Exception ignored) { /* headless: keep 12 */ }
+    return new Font(pickMono(), Font.PLAIN, Math.max(9, size));
+  }
+
+  /**
    * Font di DEFAULT dell'interfaccia (famiglia e stile del look and feel
    * corrente) alla dimensione indicata. Serve ai componenti che NON fanno parte
    * del terminale 3270 (menu, popup): non devono usare il monospazio scelto per

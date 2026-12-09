@@ -40,11 +40,13 @@ public final class DesktopEntry {
   /**
    * Value of the {@code Exec} key for a launcher path. Quoted only when the
    * path needs it (spaces, quotes or backslashes), as the desktop entry spec
-   * requires.
+   * requires. A literal {@code %} becomes {@code %%}: a single {@code %} starts
+   * a field code ({@code %F} is appended after the command).
    */
   public static String execCommand(Path exec) {
     String p = exec == null ? "" : exec.toString();
     if (p.isEmpty()) return p;
+    p = p.replace("%", "%%");
     for (int i = 0; i < p.length(); i++) {
       char c = p.charAt(i);
       if (Character.isWhitespace(c) || c == '"' || c == '\\') {

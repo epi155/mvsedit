@@ -205,4 +205,76 @@ public class StructureSelectTest {
     assertTrue(first.found());
     assertEquals(-1, CobolLayout.parseRange(lines, first.start, first.stop).copyLine);
   }
+
+  // ------------------------------------------- level-01 REDEFINES (one area)
+
+  private static final List<String> REDEFINED = src(
+      "01  CTSZFUNZ.",
+      "    05  FILLER    PIC X(014) VALUE 'X11425DA,00002'.",
+      "    05  FILLER    PIC X(014) VALUE 'X11425DB,00008'.",
+      "01  FILLER REDEFINES CTSZFUNZ.",
+      "    10 CTSZFUNZ-VET   OCCURS 6 TIMES.",
+      "      15 CTSZFUNZ-TAG          PIC X(008).",
+      "      15 CTSZFUNZ-TAG-DA       PIC 9(005).");
+
+  @Test public void aLevel01RedefinitionIsTheSameRecordWithoutName() {
+    StructureSelect.Result r = StructureSelect.find(REDEFINED, 0, REDEFINED.size() - 1, null);
+    assertTrue(r.found(), r.error);
+    assertEquals(0, r.start);
+    assertEquals(REDEFINED.size(), r.stop);
+    assertEquals("CTSZFUNZ", r.name);
+    assertTrue(r.area);
+  }
+
+  @Test public void aRedefinitionChainIsOneArea() {
+    List<String> lines = src(
+        "01 BASE.",
+        "   05 A PIC X(2).",
+        "01 ALT REDEFINES BASE.",
+        "   05 B PIC X(4).",
+        "01 ALT2 REDEFINES ALT.",
+        "   05 C PIC X(8).");
+    StructureSelect.Result r = StructureSelect.find(lines, 0, 5, null);
+    assertTrue(r.found(), r.error);
+    assertEquals("BASE", r.name);
+    assertEquals(6, r.stop);
+  }
+
+  @Test public void anUnrelatedLevel01IsASecondRecord() {
+    List<String> lines = src(
+        "01 FIRST.",
+        "   05 A PIC X(2).",
+        "01 BASE.",
+        "   05 B PIC X(2).",
+        "01 ALT REDEFINES BASE.",
+        "   05 C PIC X(4).");
+    StructureSelect.Result r = StructureSelect.find(lines, 0, 5, null);
+    assertFalse(r.found());
+    assertEquals("STRUCT: name required (2 level-01 records)", r.error);
+  }
+
+  @Test public void aNamedRecordStopsAtItsRedefinition() {
+    StructureSelect.Result r = StructureSelect.find(
+        REDEFINED, 0, REDEFINED.size() - 1, "CTSZFUNZ");
+    assertTrue(r.found(), r.error);
+    assertEquals(3, r.stop); // the REDEFINES line closes the named record
+    assertFalse(r.area);
+  }
+
+  @Test public void theRangeCanSelectOnlyTheRedefinition() {
+    StructureSelect.Result r = StructureSelect.find(REDEFINED, 3, REDEFINED.size() - 1, null);
+    assertTrue(r.found(), r.error);
+    assertEquals(3, r.start);
+    assertEquals(REDEFINED.size(), r.stop);
+    assertEquals("FILLER", r.name);
+  }
+
+  @Test public void aRedefinitionOutsideTheRangeStillBelongsToTheArea() {
+    // L'intervallo limita la ricerca, non taglia il layout: il REDEFINES di
+    // livello 01 che segue e' la stessa area del record scelto.
+    StructureSelect.Result r = StructureSelect.find(REDEFINED, 0, 0, null);
+    assertTrue(r.found(), r.error);
+    assertEquals(0, r.start);
+    assertEquals(REDEFINED.size(), r.stop);
+  }
 }

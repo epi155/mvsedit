@@ -1024,14 +1024,14 @@ public class EditFrame extends JFrame {
   }
 
   /**
-   * Ctrl+End in the command field: caret on the last non-blank character of
-   * the whole command, even when it is hidden (the window scrolls there).
-   * The labels and the Scroll field are left alone; plain End keeps the ISPF
-   * erase-to-end-of-line.
+   * Ctrl+End in the command field: caret just after the last character of the
+   * whole command ({@code cmdText.length()}), even when it is hidden (the
+   * window scrolls there), as in a text editor. The labels and the Scroll
+   * field are left alone; plain End keeps the ISPF erase-to-end-of-line.
    */
   public void commandCaretToEnd() {
     if (!CmdRow.inCmdArea(cmdRowField.getCaretPosition(), geometry.cols())) return;
-    showCommandCaret(cmdText.lastChar());
+    showCommandCaret(cmdText.length());
     cmdRowField.requestFocusInWindow();
   }
 

@@ -36,9 +36,23 @@ public enum SelectionMode {
     return this == TEXT ? FlowMark.start(row, col) : RectMark.start(row, col);
   }
 
-  /** Selezione di una singola riga, per il doppio clic sulla parola. */
+  /** Selezione di una singola riga da estremi inclusivi (doppio clic sulla parola). */
   public Selection row(int row, int from, int to) {
-    return this == TEXT ? FlowMark.of(row, from, row, to) : RectMark.of(row, from, row, to);
+    return cells(row, from, row, to);
+  }
+
+  /**
+   * Selezione dalle celle inclusive {@code (anchorRow, anchorCol)} ..
+   * {@code (caretRow, caretCol)}: l'ancora resta sul primo estremo, il caret
+   * sul confine che segue il secondo. Il drag del mouse la usa con l'ancora
+   * del press e la cella sotto il mouse, così la cella del mouse è sempre
+   * selezionata (in avanti il caret va alla cella successiva, all'indietro
+   * resta sulla cella del mouse).
+   */
+  public Selection cells(int anchorRow, int anchorCol, int caretRow, int caretCol) {
+    return this == TEXT
+        ? FlowMark.cells(anchorRow, anchorCol, caretRow, caretCol)
+        : RectMark.cells(anchorRow, anchorCol, caretRow, caretCol);
   }
 
   /**

@@ -111,6 +111,55 @@ public class LayoutTextTest {
     assertTrue(text.contains("9(13)V9(2)"), text);
   }
 
+  @Test public void theTableStopsAtTheCharacterCap() {
+    CobolLayout l = layout(COPYBOOK);
+    String text = LayoutText.render(l, l.roots.get(0), 300);
+    assertTrue(text.endsWith(LayoutText.TRUNCATED), text);
+    assertTrue(text.length() <= 300 + LayoutText.TRUNCATED.length(),
+        "length=" + text.length());
+    assertTrue(text.contains("LVL"), "the header is still there");
+  }
+
+  // -------------------------------------- level-01 REDEFINES (same area)
+
+  private static final String[] AREA = {
+      "01 REC.",
+      "   05 A PIC X(2).",
+      "01 ALT REDEFINES REC.",
+      "   05 B PIC X(10).",
+  };
+
+  @Test public void aRedefinitionIsShownAfterTheRecordItRedefines() {
+    CobolLayout l = layout(AREA);
+    String text = LayoutText.renderAll(l, l.roots);
+    assertTrue(text.startsWith("RECORD REC   LENGTH 2   FIELDS 2\n"), text);
+    assertTrue(text.contains("RECORD ALT REDEFINES REC   LENGTH 10   FIELDS 2"), text);
+    assertTrue(text.indexOf("RECORD REC") < text.indexOf("RECORD ALT"), text);
+    assertTrue(text.contains("B"), text);
+  }
+
+  @Test public void manyRecordsOfOneAreaRenderLikeOneTableEach() {
+    CobolLayout l = layout(AREA);
+    String text = LayoutText.renderAll(l, l.roots);
+    assertEquals(2, text.split("RECORD ", -1).length - 1);
+    assertTrue(text.contains("LVL"), text);
+  }
+
+  @Test public void aSingleRecordRendersLikeThePlainTable() {
+    CobolLayout l = layout(COPYBOOK);
+    assertEquals(LayoutText.render(l, l.roots.get(0)),
+        LayoutText.renderAll(l, java.util.List.of(l.roots.get(0))));
+  }
+
+  @Test public void theAreaTableStopsAtTheCharacterCap() {
+    CobolLayout l = layout(AREA);
+    String text = LayoutText.renderAll(l, l.roots, 90);
+    assertTrue(text.endsWith(LayoutText.TRUNCATED), text);
+    assertTrue(text.length() <= 90 + LayoutText.TRUNCATED.length(),
+        "length=" + text.length());
+    assertTrue(text.startsWith("RECORD REC"), "the first block is still there");
+  }
+
   @Test public void theWidthOfTheTableIsTheLongestLine() {
     CobolLayout l = layout(COPYBOOK);
     String text = LayoutText.render(l, l.roots.get(0));

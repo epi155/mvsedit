@@ -95,6 +95,14 @@ public final class FlowBlock {
       lastTo = end;
     }
     if (first < 0) return DeleteResult.nothing();
+    // A selection that ends at the START of a row selects the line break
+    // before that row: the row itself is not painted (span null) but its text
+    // must survive, joined to the first row ("abc"/"ghi", 0,1 -> 1,0 = "aghi").
+    int endRow = Math.min(r1, m.lastRow());
+    if (endRow > last && m.orderedEndCol() == 0) {
+      last = endRow;
+      lastTo = 0;
+    }
     String firstText = text(b, first);
     if (first == last) {
       String merged = firstText.substring(0, firstFrom) + firstText.substring(lastTo);
@@ -159,6 +167,6 @@ public final class FlowBlock {
           .getBytes(java.nio.charset.StandardCharsets.UTF_8).length + 1;
       if (bytes > RectBlock.MAX_SELECTION_BYTES) return null;
     }
-    return FlowMark.all(last, Math.max(0, longest - 1), true);
+    return FlowMark.all(last, longest, true);
   }
 }

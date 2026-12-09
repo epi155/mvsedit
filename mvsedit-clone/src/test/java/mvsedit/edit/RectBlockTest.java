@@ -18,30 +18,30 @@ public class RectBlockTest {
 
   @Test public void copyPadsShortLines() {
     Buffer b = buf("abcdefgh", "xy");
-    List<String> c = RectBlock.copy(b, RectMark.of(0, 2, 1, 5));
+    List<String> c = RectBlock.copy(b, RectMark.cells(0, 2, 1, 5));
     assertEquals(Arrays.asList("cdef", "    "), c);
   }
 
   @Test public void copyClampsRows() {
     Buffer b = buf("abcdef");
-    List<String> c = RectBlock.copy(b, RectMark.of(0, 0, 5, 2));
+    List<String> c = RectBlock.copy(b, RectMark.cells(0, 0, 5, 2));
     assertEquals(Arrays.asList("abc"), c);
   }
 
   @Test public void copyWithNullsOffMaterializesTheFormalCells() {
     Buffer b = buf("abcdefgh", "xy");
     // the rectangle is rectangular: the short line is padded with real spaces
-    List<String> c = RectBlock.copy(b, RectMark.of(0, 2, 1, 5), false);
+    List<String> c = RectBlock.copy(b, RectMark.cells(0, 2, 1, 5), false);
     assertEquals(Arrays.asList("cdef", "    "), c);
   }
 
   @Test public void copyWithNullsOnExcludesTheFormalCells() {
     Buffer b = buf("abcdefgh", "xy");
     // row 1 stops at its text (column 1), the selection starts at column 2
-    List<String> c = RectBlock.copy(b, RectMark.of(0, 2, 1, 5), true);
+    List<String> c = RectBlock.copy(b, RectMark.cells(0, 2, 1, 5), true);
     assertEquals(Arrays.asList("cdef", ""), c);
     // a partial overlap copies only the real characters of the short line
-    c = RectBlock.copy(b, RectMark.of(0, 0, 1, 5), true);
+    c = RectBlock.copy(b, RectMark.cells(0, 0, 1, 5), true);
     assertEquals(Arrays.asList("abcdef", "xy"), c);
   }
 
@@ -93,7 +93,7 @@ public class RectBlockTest {
 
   @Test public void cutBlanksCellsKeepsLines() {
     Buffer b = buf("abcdef", "ghijkl");
-    RectBlock.cut(b, RectMark.of(0, 1, 1, 3));
+    RectBlock.cut(b, RectMark.cells(0, 1, 1, 3));
     assertEquals(2, b.size());
     assertEquals("a   ef", b.line(0).getText());
     assertEquals("g   kl", b.line(1).getText());
@@ -104,7 +104,7 @@ public class RectBlockTest {
 
   @Test public void cutWithNullsOnLeavesTheFormalCellsAlone() {
     Buffer b = buf("ab", "cdefgh");
-    RectBlock.cut(b, RectMark.of(0, 1, 1, 5), true);
+    RectBlock.cut(b, RectMark.cells(0, 1, 1, 5), true);
     // row 0 has only column 1: no real spaces are materialized past the text
     assertEquals("a ", b.line(0).getText());
     assertEquals("c     ", b.line(1).getText());
@@ -156,7 +156,7 @@ public class RectBlockTest {
 
   @Test public void deleteShiftsTheTailLeftOnEveryRow() {
     Buffer b = buf("abcdef", "xy", "klmnop");
-    DeleteResult r = RectBlock.delete(b, RectMark.of(0, 2, 2, 3));
+    DeleteResult r = RectBlock.delete(b, RectMark.cells(0, 2, 2, 3));
     assertTrue(r.ok);
     assertEquals("abef", b.line(0).getText());
     assertEquals("xy", b.line(1).getText(), "a row shorter than the block is untouched");
@@ -177,14 +177,14 @@ public class RectBlockTest {
 
   @Test public void deleteNeverSplitsASurrogatePair() {
     Buffer b = buf("a\uD83D\uDE00b");
-    RectBlock.delete(b, RectMark.of(0, 1, 0, 1));
+    RectBlock.delete(b, RectMark.cells(0, 1, 0, 1));
     assertEquals("ab", b.line(0).getText());
   }
 
   @Test public void deleteIsUndoable() {
     Buffer b = buf("abcdef");
     b.snapshot(); // baseline
-    RectBlock.delete(b, RectMark.of(0, 1, 0, 2));
+    RectBlock.delete(b, RectMark.cells(0, 1, 0, 2));
     assertEquals("adef", b.line(0).getText());
     assertTrue(b.undo());
     assertEquals("abcdef", b.line(0).getText());
@@ -192,7 +192,7 @@ public class RectBlockTest {
 
   @Test public void deleteOfNothingIsANoOp() {
     Buffer b = buf("abc");
-    DeleteResult r = RectBlock.delete(b, RectMark.of(0, 5, 0, 8));
+    DeleteResult r = RectBlock.delete(b, RectMark.cells(0, 5, 0, 8));
     assertTrue(r.ok);
     assertEquals(-1, r.row);
     assertFalse(b.isDirty());

@@ -1,6 +1,7 @@
 package mvsedit.primary;
 
 import mvsedit.sort.Order;
+import mvsedit.sort.SortLock;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -171,6 +172,45 @@ class ExternalSortTest {
     }
   }
 
+  @Test void wideKeysNeverBreakTheMemoryBudget() {
+    long budget = 8 * MB;
+    int keyWidth = 32_760; // un record fisso al limite ISPF
+    int rows = ExternalSort.chunkRows(budget, keyWidth);
+    assertTrue(rows >= 1, "at least one row per chunk");
+    assertTrue((long) rows * ExternalSort.chunkRowBytes(keyWidth) <= budget,
+        "a chunk of " + rows + " rows ignores the " + budget + "-byte budget");
+  }
+
+  @Test void aTinyBudgetKeepsAtLeastOneRowPerChunk() {
+    assertEquals(1, ExternalSort.chunkRows(0, 32_760));
+    assertEquals(1, ExternalSort.chunkRows(1, 32_760));
+    assertEquals(ExternalSort.MAX_CHUNK, ExternalSort.chunkRows(Long.MAX_VALUE, 1));
+  }
+
+  @Test void aWideKeySortsAcrossManyRunsUnderASmallBudget(@TempDir Path dir) throws Exception {
+    int n = 400, width = 500; // ~2 KB di chiave per riga (il budget e' 64 KB)
+    String[] texts = new String[n];
+    for (int i = 0; i < n; i++) {
+      StringBuilder sb = new StringBuilder(width);
+      sb.append(String.format("%04d", (i * 7919) % n));
+      for (int c = 4; c < width; c++) sb.append((char) ('a' + (i + c) % 26));
+      texts[i] = sb.toString();
+    }
+    TextRows rows = new TextRows(texts);
+    List<SortSpec.Field> fields =
+        List.of(new SortSpec.Field(1, 4, 1), new SortSpec.Field(5, width, 1));
+    long budget = 64 * 1024;
+    assertTrue(ExternalSort.chunkRows(budget, width) < n, "more than one run");
+    ExternalSort.Result r = ExternalSort.sort(dir, rows, fields,
+        StandardCharsets.ISO_8859_1, budget, 1024 * MB, ExternalSort.Feedback.NONE);
+    assertNull(r.error);
+    assertFalse(r.cancelled);
+    try (Order order = r.order) {
+      assertOrder(rows, fields, order);
+    }
+    assertDirectoryEmpty(dir);
+  }
+
   @Test void anEmptyRangeGivesAnEmptyOrder(@TempDir Path dir) throws Exception {
     ExternalSort.Result r = ExternalSort.sort(dir, new TextRows(new String[0]), field(1, 1, true),
         StandardCharsets.ISO_8859_1, 8 * MB, 1024 * MB, ExternalSort.Feedback.NONE);
@@ -180,9 +220,37 @@ class ExternalSortTest {
     }
   }
 
+  @Test void aSecondSortWhileTheSwapIsBusyIsRefused(@TempDir Path dir) throws Exception {
+    try (SortLock lock = SortLock.tryAcquire(dir)) {
+      assertNotNull(lock);
+      ExternalSort.Result r = ExternalSort.sort(dir, new TextRows(words(5000)),
+          field(1, 3, true), StandardCharsets.ISO_8859_1, 8 * MB, 1024 * MB,
+          ExternalSort.Feedback.NONE);
+      assertNull(r.order);
+      assertEquals(SortSpace.BUSY, r.error);
+    }
+  }
+
+  @Test void aSingleParticipantKeepsTheIdentityOrder(@TempDir Path dir) throws Exception {
+    TextRows rows = new TextRows(new String[] {"b", "a", "c"},
+        new boolean[] {false, true, false});
+    ExternalSort.Result r = ExternalSort.sort(dir, rows, field(1, 1, true),
+        StandardCharsets.ISO_8859_1, 8 * MB, 1024 * MB, ExternalSort.Feedback.NONE);
+    assertNull(r.error);
+    try (Order order = r.order) {
+      assertEquals(0, order.get(0));
+      assertEquals(1, order.get(1));
+      assertEquals(2, order.get(2));
+    }
+    assertDirectoryEmpty(dir);
+  }
+
   private static void assertDirectoryEmpty(Path dir) throws Exception {
     try (var files = Files.list(dir)) {
-      assertEquals(0, files.count(), "temporary files left behind");
+      // Il file di lock dello swap resta in place di proposito (SortLock).
+      assertEquals(0, files
+          .filter(p -> !p.getFileName().toString().equals(SortLock.FILE_NAME))
+          .count(), "temporary files left behind");
     }
   }
 }

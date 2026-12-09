@@ -55,7 +55,13 @@ public final class MacAppBundle {
   }
 
   private static String key(String k, String v) {
-    return "  <key>" + k + "</key><string>" + v + "</string>\n";
+    return "  <key>" + xml(k) + "</key><string>" + xml(v) + "</string>\n";
+  }
+
+  /** XML text escaping (the values are constants today, but the plist is XML). */
+  private static String xml(String s) {
+    return s == null ? "" : s.replace("&", "&amp;").replace("<", "&lt;")
+        .replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;");
   }
 
   private static String documentTypes(boolean assocTxt) {
@@ -75,12 +81,12 @@ public final class MacAppBundle {
   private static String documentType(String name, String rank, String... extensions) {
     StringBuilder sb = new StringBuilder();
     sb.append("    <dict>\n");
-    sb.append("      <key>CFBundleTypeName</key><string>").append(name).append("</string>\n");
+    sb.append("      <key>CFBundleTypeName</key><string>").append(xml(name)).append("</string>\n");
     sb.append("      <key>CFBundleTypeRole</key><string>Editor</string>\n");
-    sb.append("      <key>LSHandlerRank</key><string>").append(rank).append("</string>\n");
+    sb.append("      <key>LSHandlerRank</key><string>").append(xml(rank)).append("</string>\n");
     sb.append("      <key>CFBundleTypeExtensions</key>\n");
     sb.append("      <array>");
-    for (String ext : extensions) sb.append("<string>").append(ext).append("</string>");
+    for (String ext : extensions) sb.append("<string>").append(xml(ext)).append("</string>");
     sb.append("</array>\n");
     sb.append("    </dict>\n");
     return sb.toString();

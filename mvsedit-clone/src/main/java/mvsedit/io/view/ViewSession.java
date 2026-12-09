@@ -91,6 +91,13 @@ public final class ViewSession implements Closeable {
   private volatile Throwable error;
   private volatile long bytesRead;
   private volatile long total;
+  /**
+   * Prima lettura di una riga fallita ({@link IOException}). Lo stato e'
+   * <b>appiccicoso</b>: una riga che non si riesce a leggere non torna, e
+   * l'EDIT su disco non deve mai salvare un file con quella riga vuota al posto
+   * del testo vero (vedi {@code DiskEditSession.canSave()}).
+   */
+  private volatile Throwable readFailure;
   /** Scansione completa in corso: {@link #text(int)} non usa la cache. */
   private volatile boolean scanning;
   private Thread worker;
@@ -172,6 +179,22 @@ public final class ViewSession implements Closeable {
     if (lrecl < 1) throw new IllegalArgumentException("lrecl non positivo: " + lrecl);
     ViewSession s = new ViewSession(path, charset, cacheBytes, lrecl);
     s.build();
+    return s;
+  }
+
+  /**
+   * Sessione gia' pronta su un {@link LineReader} fornito dal chiamante.
+   * Serve ai test per simulare un errore di lettura a meta' file: la sessione
+   * normale possiede il lettore e non lo espone.
+   */
+  public static ViewSession startWithReader(Path path, Charset charset, int fixedLrecl,
+                                            LineReader reader) {
+    if (reader == null) throw new IllegalArgumentException("reader null");
+    ViewSession s = new ViewSession(path, charset, defaultCacheBytes(), fixedLrecl);
+    s.charset = charset;
+    s.reader = reader;
+    s.bytesRead = reader.size();
+    s.total = reader.size();
     return s;
   }
 
@@ -261,6 +284,19 @@ public final class ViewSession implements Closeable {
   public boolean isFailed() { return failed; }
   public Throwable error() { return error; }
 
+  /**
+   * True quando almeno una lettura di riga e' fallita ({@link IOException}).
+   * Lo stato non si azzera da solo: chi salva deve rifiutare il file, perche'
+   * la riga non leggibile apparirebbe vuota.
+   */
+  public boolean hasReadFailure() { return readFailure != null; }
+  public Throwable readFailure() { return readFailure; }
+
+  /** Annota la prima lettura fallita; le successive non cambiano l'esito. */
+  private void noteReadFailure(IOException e) {
+    if (readFailure == null) readFailure = e;
+  }
+
   /** Byte di file scanditi finora (per la barra di stato). */
   public long bytesRead() { return bytesRead; }
   public long totalBytes() { return total; }
@@ -341,6 +377,7 @@ public final class ViewSession implements Closeable {
     try {
       return r.readLinePrefix(row, (int) len);
     } catch (IOException e) {
+      noteReadFailure(e);
       return null;
     }
   }
@@ -366,6 +403,7 @@ public final class ViewSession implements Closeable {
     try {
       return r.readLinePrefix(row, lrecl());
     } catch (IOException e) {
+      noteReadFailure(e);
       return null;
     }
   }
@@ -408,6 +446,7 @@ public final class ViewSession implements Closeable {
     try {
       return r.readText(row, MAX_TEXT_BYTES);
     } catch (IOException e) {
+      noteReadFailure(e);
       return "";
     }
   }

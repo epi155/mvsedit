@@ -34,6 +34,14 @@ public final class CobolTree {
   /** Safety net: a pathological program must not hang the editor. */
   public static final int MAX_NODES = 20000;
 
+  /**
+   * Massima profondita' espansa del albero. Una catena di PERFORM lunga
+   * migliaia di livelli e' patologica; fermarsi qui evita output enorme e
+   * tiene il rendering (iterativo) breve. Il nodo al limite viene mostrato,
+   * i suoi figli no.
+   */
+  public static final int MAX_DEPTH = 1000;
+
   private CobolTree() {}
 
   // ---------------------------------------------------------------- model
@@ -194,41 +202,82 @@ public final class CobolTree {
     String root = (label == null || label.trim().isEmpty()) ? p.firstLabel : label.trim();
     if (root == null || root.isEmpty()) return null;
     if (!p.has(root)) return null;
-    return build(p, key(root), new ArrayList<>(), new int[] { 0 });
+    return buildIterative(p, key(root));
+  }
+
+  /** Un livello dello stack esplicito: il nodo, le sue chiamate e il prossimo indice. */
+  private static final class Frame {
+    final String key;
+    final Node node;
+    final List<Call> calls;
+    final int depth;
+    int next;
+    Frame(String key, Node node, List<Call> calls, int depth) {
+      this.key = key;
+      this.node = node;
+      this.calls = calls;
+      this.depth = depth;
+    }
   }
 
   /**
-   * Recursive build: {@code ancestors} holds the labels already on the path
-   * (the current one included), so a PERFORM back to one of them is a loop.
+   * Build iterativo (niente ricorsione: una catena di PERFORM molto profonda
+   * non puo' piu' far scoppiare lo stack). {@code path} contiene le chiavi dei
+   * nodi antenati, cosi' un PERFORM all'indietro e' un loop; la profondita' e'
+   * limitata da {@link #MAX_DEPTH} e il numero di chiamate da
+   * {@link #MAX_NODES}.
    */
-  private static Node build(Program p, String key, List<String> ancestors, int[] budget) {
-    Para para = p.paras.get(key);
-    Node node = new Node(para != null ? para.label : key, false, false,
-        para != null && para.section, null, para == null ? -1 : para.line);
-    if (budget[0]++ > MAX_NODES) return node;
-    if (para == null) return node;
-    List<String> path = new ArrayList<>(ancestors);
-    path.add(key);
-    for (Call c : para.calls) {
-      if (budget[0]++ > MAX_NODES) break;
+  private static Node buildIterative(Program p, String rootKey) {
+    Node root = nodeFor(p, rootKey);
+    Deque<Frame> stack = new ArrayDeque<>();
+    Set<String> path = new HashSet<>();
+    stack.push(new Frame(rootKey, root, callsOf(p, rootKey), 0));
+    path.add(rootKey);
+    int budget = 0;
+    while (!stack.isEmpty()) {
+      Frame f = stack.peek();
+      if (f.next >= f.calls.size()) {
+        stack.pop();
+        path.remove(f.key);
+        continue;
+      }
+      if (budget++ >= MAX_NODES) break;
+      Call c = f.calls.get(f.next++);
       if (c.kind != CallKind.PERFORM) {
         // an external program: the tree stops there
-        node.children.add(new Node(c.target, false, false, false, c.kind));
+        f.node.children.add(new Node(c.target, false, false, false, c.kind));
         continue;
       }
       String t = key(c.target);
       if (path.contains(t)) {
         Para target = p.paras.get(t);
         // loop: traversal stops, but the label of the ancestor is still in the file
-        node.children.add(new Node(c.target, false, true, false, null,
+        f.node.children.add(new Node(c.target, false, true, false, null,
             target == null ? -1 : target.line));
       } else if (!p.has(t)) {
-        node.children.add(new Node(c.target, true, false)); // label in a COPY
+        f.node.children.add(new Node(c.target, true, false)); // label in a COPY
       } else {
-        node.children.add(build(p, t, path, budget));
+        Node child = nodeFor(p, t);
+        f.node.children.add(child);
+        int depth = f.depth + 1;
+        if (depth < MAX_DEPTH) {
+          path.add(t);
+          stack.push(new Frame(t, child, callsOf(p, t), depth));
+        }
       }
     }
-    return node;
+    return root;
+  }
+
+  private static Node nodeFor(Program p, String key) {
+    Para para = p.paras.get(key);
+    return new Node(para != null ? para.label : key, false, false,
+        para != null && para.section, null, para == null ? -1 : para.line);
+  }
+
+  private static List<Call> callsOf(Program p, String key) {
+    Para para = p.paras.get(key);
+    return para == null ? Collections.emptyList() : para.calls;
   }
 
   // ------------------------------------------------------------- scanning

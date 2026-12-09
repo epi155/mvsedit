@@ -224,6 +224,54 @@ class SortBlockTest {
     }
   }
 
+  /** Ordine che restituisce un valore fuori intervallo a un certo indice. */
+  private static Order broken(int... values) {
+    return new Order() {
+      @Override public int size() { return values.length; }
+      @Override public int get(int index) { return values[index]; }
+      @Override public int indexOf(int value) {
+        for (int i = 0; i < values.length; i++) if (values[i] == value) return i;
+        return -1;
+      }
+      @Override public long memoryBytes() { return 0; }
+      @Override public boolean isStored() { return false; }
+      @Override public void close() { }
+    };
+  }
+
+  @Test void aDamagedOrderBlocksTheSaveAndLeavesTheTargetUntouched(@TempDir Path dir) throws Exception {
+    Path f = source(dir, "a", "b", "c");
+    try (DiskEditSession s = open(f, dir)) {
+      s.installSort(0, 3, broken(1, 2, -1), 1, 80);
+      Path out = dir.resolve("out.txt");
+      Files.writeString(out, "keep me");
+      IOException ex = assertThrows(IOException.class,
+          () -> s.save(out, StandardCharsets.UTF_8));
+      assertTrue(ex.getMessage().contains("not written"), ex.getMessage());
+      assertEquals("keep me", Files.readString(out));
+      assertFalse(s.canSave());
+      assertTrue(s.saveBlockedReason().contains("sort order is damaged"),
+          s.saveBlockedReason());
+    }
+    assertEquals("a\nb\nc\n", Files.readString(f), "il file originale non va toccato");
+  }
+
+  @Test void aDamagedFixedOrderBlocksTheSave(@TempDir Path dir) throws Exception {
+    Path f = dir.resolve("fixed.dat");
+    byte[] data = "CCCCAAAABBBB".getBytes(StandardCharsets.ISO_8859_1);
+    Files.write(f, data);
+    try (DiskEditSession s = DiskEditSession.openFixed(
+        f, StandardCharsets.ISO_8859_1, 4, dir.resolve("swap"), 64 * MB)) {
+      s.installSort(0, 3, broken(1, 2, 99), 1, 4);
+      Path out = dir.resolve("fixed.out");
+      Files.writeString(out, "keep");
+      assertThrows(IOException.class, () -> s.saveFixed(out, null));
+      assertEquals("keep", Files.readString(out));
+      assertFalse(s.canSave());
+    }
+    assertEquals("CCCCAAAABBBB", new String(Files.readAllBytes(f), StandardCharsets.ISO_8859_1));
+  }
+
   private static long countOrders(Path dir) throws IOException {
     if (dir == null || !Files.isDirectory(dir)) return 0;
     try (var files = Files.list(dir)) {

@@ -34,8 +34,7 @@ public final class IcoWriter {
     writeInt(out, png.length); // size in bytes
     writeInt(out, 6 + 16); // offset
     out.write(png);
-    if (icoTarget.getParent() != null) Files.createDirectories(icoTarget.getParent());
-    Files.write(icoTarget, out.toByteArray());
+    InstallFiles.writeBytes(icoTarget, out.toByteArray());
   }
 
   private static int readInt(byte[] b, int off) {

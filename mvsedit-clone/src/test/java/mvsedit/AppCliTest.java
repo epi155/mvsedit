@@ -143,10 +143,12 @@ public class AppCliTest {
     assertTrue(err("--lrecl", "250").contains("--lrecl"));     // nessun file
   }
 
-  @Test public void aHugeLreclIsAccepted() {
-    // la larghezza e' un int: nessun tetto artificiale, basta che sia positiva
-    assertEquals(5_000_000, ok("--lrecl", "5000000", "f").lrecl);
-    assertEquals(Integer.MAX_VALUE, ok("--lrecl", String.valueOf(Integer.MAX_VALUE), "f").lrecl);
+  @Test public void fixedLreclIsCappedAt32760() {
+    assertEquals(32760, ok("--lrecl", "32760", "f").lrecl);
+    for (String bad : new String[] { "32761", "5000000", String.valueOf(Integer.MAX_VALUE) }) {
+      String e = err("--lrecl", bad, "f");
+      assertTrue(e.contains("32760"), bad + ": " + e);
+    }
     // oltre l'int resta un errore di sintassi
     assertTrue(err("--lrecl", "9999999999", "f").contains("--lrecl"));
   }

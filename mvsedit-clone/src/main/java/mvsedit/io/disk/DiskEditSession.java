@@ -1,8 +1,11 @@
 package mvsedit.io.disk;
 
+import mvsedit.io.AtomicFile;
 import mvsedit.io.FileAttributes;
 import mvsedit.io.FixedRecordAdapter;
 import mvsedit.io.SaveListener;
+import mvsedit.io.StrictTextWriter;
+import mvsedit.io.TextRows;
 import mvsedit.io.view.ViewSession;
 import mvsedit.model.Line;
 import mvsedit.sort.Order;
@@ -49,6 +52,9 @@ public final class DiskEditSession implements AutoCloseable {
 
   private final Path path;
   private final Charset preferred;
+  /** Modalita' fissata all'apertura: il lettore puo' mancare, il formato no. */
+  private final boolean fixedMode;
+  private final int fixedLrecl;
   private final Path swapDir;
   private long textBudget;
   private ViewSession reader;
@@ -105,10 +111,36 @@ public final class DiskEditSession implements AutoCloseable {
    */
   private boolean textLost;
 
-  private DiskEditSession(Path path, Charset preferred, ViewSession reader, RowJournal journal,
-                          long textBudget, Path swapDir) {
+  /**
+   * Una riga del file originale non e' piu' leggibile (lettore chiuso o
+   * {@link ViewSession#hasReadFailure()}). Appiccicoso come {@link #textLost}:
+   * il salvataggio va rifiutato, altrimenti quella riga diventerebbe vuota.
+   */
+  private boolean readLost;
+
+  /** Il lettore e' stato chiuso e non e' stato possibile riaprirlo. */
+  private boolean readerLost;
+
+  /**
+   * Una pagina dell'ordine esterno di un SORT non e' piu' leggibile (file di
+   * swap corrotto, tag GCM fallito): il testo delle righe ordinate non e'
+   * affidabile. Appiccicoso, come {@link #textLost}: il salvataggio va
+   * rifiutato, perche' scriverebbe righe sbagliate o vuote.
+   */
+  private boolean sortLost;
+
+  /**
+   * Il file e' stato scritto ma non riletto: il tab va riaperto prima di
+   * continuare a lavorarci. Non si torna indietro da soli.
+   */
+  private boolean needsReload;
+
+  private DiskEditSession(Path path, Charset preferred, int lrecl, ViewSession reader,
+                          RowJournal journal, long textBudget, Path swapDir) {
     this.path = path;
     this.preferred = preferred;
+    this.fixedMode = lrecl > 0;
+    this.fixedLrecl = Math.max(0, lrecl);
     this.reader = reader;
     this.journal = journal;
     this.textBudget = Math.max(0, textBudget);
@@ -143,9 +175,19 @@ public final class DiskEditSession implements AutoCloseable {
     return start(file, preferred, lrecl, swapDir, journalCap, true);
   }
 
+  /**
+   * Solo test: sessione con un lettore gia' pronto fornito dal chiamante. La
+   * usa {@code DiskEditSessionTest} per simulare un errore di lettura a meta'
+   * file (l'IOException che la VIEW normalmente inghiotte).
+   */
+  static DiskEditSession forTest(Path file, Charset preferred, int lrecl, ViewSession reader,
+                                 Path swapDir) throws IOException {
+    RowJournal journal = RowJournal.create(swapDir, 1 << 20);
+    return new DiskEditSession(file, preferred, lrecl, reader, journal, 0, swapDir);
+  }
+
   private static DiskEditSession start(Path file, Charset preferred, int lrecl, Path swapDir,
-                                       long journalCap, boolean sync) throws IOException {
-    ViewSession reader;
+                                       long journalCap, boolean sync) throws IOException {    ViewSession reader;
     if (lrecl > 0) {
       reader = ViewSession.startFixed(file, preferred, lrecl); // gia' pronta, nessun indice
     } else {
@@ -172,7 +214,7 @@ public final class DiskEditSession implements AutoCloseable {
     }
     long heap = Runtime.getRuntime().maxMemory();
     long budget = Math.min(64L * 1024 * 1024, Math.max(4L * 1024 * 1024, heap / 16));
-    return new DiskEditSession(file, preferred, reader, journal, budget, swapDir);
+    return new DiskEditSession(file, preferred, lrecl, reader, journal, budget, swapDir);
   }
 
   /**
@@ -208,7 +250,7 @@ public final class DiskEditSession implements AutoCloseable {
   /** Cartella dei file temporanei (journal e merge esterno). */
   public Path swapDir() { return swapDir; }
   /** True per una sessione a record fissi ({@code --lrecl}). */
-  public boolean isFixed() { return reader != null && reader.isFixed(); }
+  public boolean isFixed() { return fixedMode; }
   public boolean isReady() { return reader != null && reader.isReady(); }
   public boolean isIndexing() { return reader != null && reader.isIndexing(); }
   public boolean isFailed() { return reader != null && reader.isFailed(); }
@@ -220,7 +262,10 @@ public final class DiskEditSession implements AutoCloseable {
   }
 
   /** Larghezza record del file (per il LRECL del buffer). */
-  public int lrecl() { return reader == null ? 1 : Math.max(1, reader.lrecl()); }
+  public int lrecl() {
+    return fixedMode ? Math.max(1, fixedLrecl)
+                     : (reader == null ? 1 : Math.max(1, reader.lrecl()));
+  }
 
   /** True quando una riga del file supera {@link #MAX_EDIT_LINE_BYTES}. */
   public boolean tooWide() { return reader != null && reader.maxLineBytes() > MAX_EDIT_LINE_BYTES; }
@@ -265,7 +310,7 @@ public final class DiskEditSession implements AutoCloseable {
     if (b instanceof SortBlock) {
       SortBlock sb = (SortBlock) b;
       int out = sb.offset + at[1];
-      long id = sb.source.baseId(sb.source.order.get(out));
+      long id = sb.source.baseId(sb.source.orderAt(out));
       return new SortLine(this, sb.source, out, id);
     }
     Cell c = ((TxtBlock) b).cells.get(at[1]);
@@ -280,7 +325,7 @@ public final class DiskEditSession implements AutoCloseable {
     if (b instanceof SrcBlock) return enc(((SrcBlock) b).srcRow + at[1]);
     if (b instanceof SortBlock) {
       SortBlock sb = (SortBlock) b;
-      return sb.source.baseId(sb.source.order.get(sb.offset + at[1]));
+      return sb.source.baseId(sb.source.orderAt(sb.offset + at[1]));
     }
     return ((TxtBlock) b).cells.get(at[1]).id;
   }
@@ -331,9 +376,19 @@ public final class DiskEditSession implements AutoCloseable {
   // ---- testo ----
 
   private String srcText(int srcRow) {
-    if (reader == null || srcRow < 0 || srcRow >= reader.size()) return "";
+    ViewSession r = reader;
+    if (r == null) {
+      readLost = true;
+      return "";
+    }
+    if (srcRow < 0 || srcRow >= r.size()) {
+      readLost = true;
+      return "";
+    }
     // fixed: testo logico (byte veri, senza padding sintetico ne' 0x00 finali)
-    return reader.isFixed() ? reader.logicalText(srcRow) : reader.text(srcRow);
+    String s = r.isFixed() ? r.logicalText(srcRow) : r.text(srcRow);
+    if (r.hasReadFailure()) readLost = true;
+    return s;
   }
 
   /**
@@ -349,7 +404,7 @@ public final class DiskEditSession implements AutoCloseable {
     if (b instanceof SortBlock) {
       SortBlock sb = (SortBlock) b;
       int out = sb.offset + at[1];
-      if (sb.source.order.get(out) != out) return null; // tratto spostato: niente byte grezzi
+      if (sb.source.orderAt(out) != out) return null; // tratto spostato: niente byte grezzi
       int srcRow = sb.source.baseSrcRow(out);
       return srcRow < 0 ? null : reader.rowBytes(srcRow);
     }
@@ -371,6 +426,45 @@ public final class DiskEditSession implements AutoCloseable {
 
   /** True quando una riga spillata non e' piu' leggibile dal journal. */
   boolean textLost() { return textLost; }
+
+  /** True quando una riga del file originale non e' piu' leggibile. */
+  boolean readLost() { return readLost; }
+
+  /** True quando il file e' stato scritto ma non riletto (tab da riaprire). */
+  public boolean needsReload() { return needsReload; }
+
+  /**
+   * True quando il buffer puo' essere salvato senza rischiare di perdere
+   * testo. Fail-closed: qualunque lettura fallita (file originale, journal,
+   * sort) o lettore perso blocca il salvataggio. Il target originale resta
+   * intatto quando {@link #save(Path, Charset)} / {@link #saveFixed(Path,
+   * SaveListener)} rifiutano.
+   */
+  public boolean canSave() { return saveBlockedReason() == null; }
+
+  /**
+   * Motivo (in inglese, per la barra di stato) per cui il salvataggio e'
+   * bloccato, oppure null quando si puo' salvare.
+   */
+  public String saveBlockedReason() {
+    if (needsReload || readerLost)
+      return "the original file can no longer be read: reopen the tab";
+    ViewSession r = reader;
+    if (r == null) return "the original file is no longer open";
+    if (r.isFailed()) return "the original file could not be read";
+    if (r.hasReadFailure() || readLost)
+      return "a row of the original file could not be read";
+    if (textLost) return "a row of text is lost (journal read failed)";
+    if (sortLost) return "a sorted row could not be read (the sort order is damaged)";
+    if (!r.isReady()) return "the original file is still being indexed";
+    return null;
+  }
+
+  /** Rifiuta il salvataggio prima di toccare il file temporaneo. */
+  private void requireSavable() throws IOException {
+    String why = saveBlockedReason();
+    if (why != null) throw new IOException(why + ": the file was not written");
+  }
 
   /** Cambia il testo di una riga; {@code changed} marca la riga come modificata. */
   public void setText(int row, String text, boolean changed) {
@@ -408,13 +502,19 @@ public final class DiskEditSession implements AutoCloseable {
    */
   private void materializeSortRow(int bi, SortBlock sb, String text, boolean changed) {
     int out = sb.offset;
-    int src = sb.source.order.get(out);
-    long id = sb.source.baseId(src);
+    int src = sb.source.orderAt(out);
     Cell c = newCell(text == null ? "" : text, changed);
-    c.id = id;
-    // il vecchio id puo' essere positivo e piu' grande del contatore corrente?
-    if (id > 0 && id >= nextId) nextId = id + 1;
-    sb.source.take(src);
+    if (src >= 0) {
+      // la sorgente e' leggibile: la cella eredita il suo id, cosi' i flag
+      // (esclusione, etichetta, ...) seguono il testo senza copie.
+      long id = sb.source.baseId(src);
+      c.id = id;
+      // il vecchio id puo' essere positivo e piu' grande del contatore corrente?
+      if (id > 0 && id >= nextId) nextId = id + 1;
+      sb.source.take(src);
+    }
+    // con src < 0 (ordine danneggiato) resta l'id nuovo di newCell: il testo
+    // non e' affidabile ma il buffer non usa un id inesistente.
     forget(sb); // solo unref: i flag della sorgente restano
     TxtBlock t = new TxtBlock();
     t.cells.add(c);
@@ -988,30 +1088,44 @@ public final class DiskEditSession implements AutoCloseable {
 
   /** Salvataggio con avanzamento (barra di stato), vedi {@link SaveListener}. */
   public void save(Path target, Charset cs, SaveListener listener) throws IOException {
+    // Fail-closed: un lettore perso o una riga illeggibile non devono mai
+    // produrre un file con quella riga vuota. Si rifiuta prima del temporaneo.
+    requireSavable();
     SaveListener l = listener == null ? SaveListener.NONE : listener;
     Charset enc = cs == null ? preferred : cs;
-    Path abs = target.toAbsolutePath();
+    Path abs = AtomicFile.resolved(target);
     boolean same = sameTarget(abs);
     Path tmp = FileAttributes.tempFile(abs);
     boolean closed;
     try {
       CountingStream counter =
           new CountingStream(new BufferedOutputStream(Files.newOutputStream(tmp), 1 << 16));
-      try (Writer w = new BufferedWriter(new OutputStreamWriter(counter, enc), 1 << 16)) {
+      try (Writer w = new BufferedWriter(
+          new StrictTextWriter(counter, enc), 1 << 16)) {
+        long row = 0;
         for (String s : rowsText(l)) {
-          w.write(s == null ? "" : s);
+          String text = s == null ? "" : s;
+          // stesso vincolo del salvataggio in memoria: nessuna riga puo'
+          // contenere un terminatore, o la rilettura la spezzerebbe
+          TextRows.check(text, ++row);
+          w.write(text);
           w.write('\n');
         }
       }
-      // Text lost (journal corrotto): il temporaneo contiene righe vuote al
-      // posto del testo. Non si sposta: il target originale resta intatto.
-      if (textLost) throw new IOException(
-          "edit journal read failed: a row of text is lost, the file was not written");
+      // Rilettura dei flag dopo il giro: una riga letta male durante il
+      // salvataggio ha gia' riempito il temporaneo, che non va spostato.
+      requireSavable();
       long written = counter.count();
       checkSize(tmp, written, "short write");
       FileAttributes.copy(abs, tmp); // sovrascrittura: il target tiene i suoi attributi
+      FileAttributes.force(tmp);
       closed = moveOrRetryClosed(tmp, abs, same, false, enc, 0);
       checkSize(abs, written, "save incomplete");
+      FileAttributes.forceDirectory(abs);
+    } catch (java.nio.charset.CharacterCodingException ex) {
+      if (same && reader == null) restoreReader(abs, false, enc, 0);
+      FileAttributes.deleteQuietly(tmp);
+      throw new IOException("character not representable in " + enc.name(), ex);
     } catch (IOException | RuntimeException ex) {
       if (same && reader == null) restoreReader(abs, false, enc, 0);
       FileAttributes.deleteQuietly(tmp);
@@ -1029,12 +1143,13 @@ public final class DiskEditSession implements AutoCloseable {
    * {@link #save(Path, Charset, SaveListener)} per rename e rebase.
    */
   public void saveFixed(Path target, SaveListener listener) throws IOException {
+    requireSavable();
     SaveListener l = listener == null ? SaveListener.NONE : listener;
     int lrecl = lrecl();
     long records = size();
     long expected = (long) lrecl * records;
     Charset cs = charset();
-    Path abs = target.toAbsolutePath();
+    Path abs = AtomicFile.resolved(target);
     boolean same = sameTarget(abs);
     Path tmp = FileAttributes.tempFile(abs);
     boolean closed;
@@ -1044,16 +1159,17 @@ public final class DiskEditSession implements AutoCloseable {
       try (OutputStream out = counter) {
         for (byte[] rec : fixedRecords(l)) out.write(rec);
       }
-      if (textLost) throw new IOException(
-          "edit journal read failed: a row of text is lost, the file was not written");
+      requireSavable();
       checkSize(tmp, expected, "short write");
       FileAttributes.copy(abs, tmp);
+      FileAttributes.force(tmp);
       closed = moveOrRetryClosed(tmp, abs, same, true, cs, lrecl);
       checkSize(abs, expected, "save incomplete");
+      FileAttributes.forceDirectory(abs);
     } catch (RecordFailure e) {
       if (same && reader == null) restoreReader(abs, true, cs, lrecl);
       FileAttributes.deleteQuietly(tmp);
-      throw e.io; // carattere non codificabile o riga troppo lunga
+      throw e.io; // carattere non codificabile, riga troppo lunga o record perso
     } catch (IOException | RuntimeException e) {
       if (same && reader == null) restoreReader(abs, true, cs, lrecl);
       FileAttributes.deleteQuietly(tmp);
@@ -1095,12 +1211,22 @@ public final class DiskEditSession implements AutoCloseable {
     if (reader != null) return;
     Charset enc = cs == null ? preferred : cs;
     try {
-      reader = fixed ? ViewSession.startFixed(target, enc, lrecl)
-                     : ViewSession.startSync(target, enc);
-    } catch (RuntimeException ignored) {
+      ViewSession next = fixed ? ViewSession.startFixed(target, enc, lrecl)
+                               : ViewSession.startSync(target, enc);
+      if (!next.isReady()) {
+        next.close();
+        readerLost = true;
+        needsReload = true;
+        return;
+      }
+      reader = next;
+      readerLost = false;
+    } catch (RuntimeException e) {
       // il salvataggio e' gia' avvenuto: senza lettore le righe del file
-      // originale apparirebbero vuote, ma una riapertura fallita qui non ha
-      // alternative migliori
+      // originale apparirebbero vuote. Fail-closed: niente piu' salvataggi
+      // finche' il tab non viene riaperto.
+      readerLost = true;
+      needsReload = true;
     }
   }
 
@@ -1152,9 +1278,20 @@ public final class DiskEditSession implements AutoCloseable {
    * diventa {@code enc(r)}.
    */
   private void adoptReader(ViewSession next) throws IOException {
+    // Non si azzera la piece table su un lettore che non e' pronto: il
+    // contenuto resterebbe senza origine e il prossimo salvataggio
+    // scriverebbe righe vuote. Il vecchio stato resta com'e'.
+    if (next == null || !next.isReady()) {
+      if (next != null) next.close();
+      readerLost = true;
+      needsReload = true;
+      throw new IOException("the saved file could not be re-read: reopen it");
+    }
     remapState();
     closeSortOrders(); // gli ordini su disco non servono piu': il testo e' nel file
+    ViewSession old = reader;
     reader = next;
+    if (old != null && old != next) old.close();
     blocks.clear();
     blocksReady = false;
     changedRows.clear();
@@ -1164,6 +1301,9 @@ public final class DiskEditSession implements AutoCloseable {
     generation++;
     ensureBlocks();
     pendingDirty = true;
+    readLost = false;
+    readerLost = false;
+    needsReload = false;
   }
 
   /**
@@ -1262,28 +1402,43 @@ public final class DiskEditSession implements AutoCloseable {
     if (b instanceof SortBlock) {
       SortBlock sb = (SortBlock) b;
       int out = sb.offset + at[1];
-      if (sb.source.order.get(out) == out) {
+      if (sb.source.orderAt(out) == out) {
         // riga non spostata: il record originale si copia byte per byte
         int srcRow = sb.source.baseSrcRow(out);
-        if (srcRow >= 0) {
-          byte[] raw = reader == null ? null : reader.rowRaw(srcRow);
-          if (raw != null && raw.length == lrecl) return raw;
-          byte[] outBytes = new byte[lrecl];
-          if (raw != null) System.arraycopy(raw, 0, outBytes, 0, Math.min(raw.length, lrecl));
-          return outBytes;
-        }
+        if (srcRow >= 0) return originalRecord(srcRow, lrecl);
       }
       return adapter.record(sb.sortText(at[1]));
     }
     if (b instanceof SrcBlock) {
       int srcRow = ((SrcBlock) b).srcRow + at[1];
-      byte[] raw = reader == null ? null : reader.rowRaw(srcRow);
-      if (raw != null && raw.length == lrecl) return raw;
-      byte[] out = new byte[lrecl];
-      if (raw != null) System.arraycopy(raw, 0, out, 0, Math.min(raw.length, lrecl));
-      return out;
+      return originalRecord(srcRow, lrecl);
     }
     return adapter.record(cellText(((TxtBlock) b).cells.get(at[1])));
+  }
+
+  /**
+   * Copia intatta di un record originale. Un record che non si riesce a
+   * leggere e' un errore, mai un record di zeri: completare con {@code 0x00}
+   * andrebbe bene solo per l'ultimo record corto, gia' gestito qui sotto.
+   */
+  private byte[] originalRecord(int srcRow, int lrecl) throws IOException {
+    ViewSession r = reader;
+    if (r == null) {
+      readerLost = true;
+      throw new IOException("the original file is no longer open: the file was not written");
+    }
+    byte[] raw = r.rowRaw(srcRow);
+    if (raw == null) {
+      readLost = true;
+      throw new IOException("a record of the original file could not be read (row "
+          + (srcRow + 1) + "): the file was not written");
+    }
+    if (raw.length > lrecl)
+      throw new IOException("record " + (srcRow + 1) + " is longer than LRECL " + lrecl);
+    if (raw.length == lrecl) return raw;
+    byte[] out = new byte[lrecl];
+    System.arraycopy(raw, 0, out, 0, raw.length); // ultimo record corto: zeri in coda
+    return out;
   }
 
   /** IOException sollevata dentro l'iteratore dei record (che non puo' lanciarla). */
@@ -1552,7 +1707,22 @@ public final class DiskEditSession implements AutoCloseable {
       int bl = base.length();
       String pref = base.substring(0, Math.min(left - 1, bl));
       String suff = bl > right ? base.substring(right) : "";
-      return pref + middle(order.get(o)) + suff;
+      return pref + middle(orderAt(o)) + suff;
+    }
+
+    /**
+     * Posizione di origine di una riga di output. Un valore fuori intervallo
+     * (tipicamente -1 da una pagina corrotta dell'ordine) segna {@link #sortLost}
+     * e restituisce -1: il testo letto non e' affidabile e il salvataggio verra'
+     * rifiutato, mai scritto.
+     */
+    int orderAt(int o) {
+      int pos = order.get(o);
+      if (pos < 0 || pos >= size) {
+        sortLost = true;
+        return -1;
+      }
+      return pos;
     }
 
     private String middle(int pos) {
@@ -1583,7 +1753,7 @@ public final class DiskEditSession implements AutoCloseable {
       if (b instanceof SrcBlock) return enc(((SrcBlock) b).srcRow + off);
       if (b instanceof SortBlock) {
         SortBlock s = (SortBlock) b;
-        return s.source.baseId(s.source.order.get(s.offset + off));
+        return s.source.baseId(s.source.orderAt(s.offset + off));
       }
       return ((TxtBlock) b).cells.get(off).id;
     }
@@ -1604,7 +1774,7 @@ public final class DiskEditSession implements AutoCloseable {
     /** True quando la riga di output differisce dall'originale. */
     boolean changedAt(int out) {
       if (sblocks == null) return false;
-      int pos = order.get(out);
+      int pos = orderAt(out);
       return pos != out || baseChanged(pos);
     }
 

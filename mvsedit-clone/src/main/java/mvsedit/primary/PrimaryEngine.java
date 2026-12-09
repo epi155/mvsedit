@@ -836,7 +836,10 @@ public class PrimaryEngine {
     placeHit(b, firstRow, firstCol, repl.length());
     b.setCursorCol(firstCol + repl.length());
     cursorAtEnd = true;
-    return n + " occurrences changed" + (cancelled ? " (interrupted)" : "");
+    // Un ALL su un file enorme puo' aver superato il budget undo: lo step e'
+    // stato scartato, la sostituzione resta e il messaggio lo dichiara.
+    return n + " occurrences changed" + (cancelled ? " (interrupted)" : "")
+        + (b.undoDropped() ? " - too large for UNDO" : "");
   }
 
   /** Replace every match on one line (X/NX filter, bounds and word rule honoured).
@@ -1391,7 +1394,9 @@ public class PrimaryEngine {
       b.setText(idx[k], head.get(k) + seg + tail.get(k));
     }
     b.touch();
-    return "Sorted";
+    // Un SORT in memoria di un range enorme puo' aver superato il budget undo:
+    // la permutazione resta, la storia e' stata scartata e lo si dichiara.
+    return "Sorted" + (b.undoDropped() ? " - too large for UNDO" : "");
   }
 
   /**
@@ -1433,7 +1438,7 @@ public class PrimaryEngine {
     } catch (RuntimeException e) {
       r.order.close();
       o.ok = false;
-      return "SORT: temporary file error";
+      return SortSpace.TEMP_ERROR;
     }
     b.discardUndo();
     b.touch();
@@ -1532,7 +1537,7 @@ public class PrimaryEngine {
     b.touch();
     String msg = "Trimmed " + done + " lines";
     if (stopped) msg += " (interrupted)";
-    if (dropUndo) msg += " - too large for UNDO";
+    if (dropUndo || b.undoDropped()) msg += " - too large for UNDO";
     return msg;
   }
 

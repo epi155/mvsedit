@@ -68,11 +68,21 @@ public final class TextEntry {
     return at;
   }
 
-  /** First and last row of the open text entry area, or null when there is none. */
+  /**
+   * First and last row of the open text entry area, or null when there is none.
+   *
+   * <p>Ogni riga dell'area e' anche una riga pending-insert, quindi la ricerca
+   * parte dall'indice cache {@link Buffer#pendingRows()} invece di scorrere
+   * tutto il file: in EDIT su disco un Enter a meta' di un file da milioni di
+   * righe non deve pagare una scansione completa a ogni pressione di tasto.
+   */
   public static int[] area(Buffer b) {
     if (b == null) return null;
     int first = -1;
-    for (int i = 0; i < b.size(); i++) if (b.line(i).isTextEntry()) { first = i; break; }
+    for (int i : b.pendingRows()) {
+      if (i < 0 || i >= b.size()) continue;
+      if (b.line(i).isTextEntry()) { first = i; break; }
+    }
     if (first < 0) return null;
     int last = first;
     while (last + 1 < b.size() && b.line(last + 1).isTextEntry()) last++;
@@ -175,7 +185,10 @@ public final class TextEntry {
         b.getLines().add(from + i, new Line(text));
       }
     }
-    for (int i = oldCount - 1; i >= out.size(); i--) b.getLines().remove(from + i);
+    // Le righe dell'area sono contigue: un solo intervallo invece di una
+    // `getLines().remove` per riga (quadratico su un file grande).
+    if (out.size() < oldCount)
+      b.removeRows(from + out.size(), oldCount - out.size());
     int row = out.isEmpty() ? Math.max(0, from - 1) : from;
     String message = out.isEmpty() ? "Text entry ended"
         : "Text entry ended: " + out.size() + (out.size() == 1 ? " line" : " lines");
@@ -211,9 +224,11 @@ public final class TextEntry {
       l.setPendingMulti(false);
       l.setTextEntry(false);
     }
-    for (int i = oldCount - 1; i >= kept.size(); i--) {
-      int at = from + i;
-      if (at < b.size() && b.line(at).isTextEntry()) b.getLines().remove(at);
+    // Le righe dell'area sono contigue: anche qui un solo intervallo.
+    if (kept.size() < oldCount) {
+      int at = from + kept.size();
+      int count = Math.min(oldCount - kept.size(), Math.max(0, b.size() - at));
+      if (count > 0) b.removeRows(at, count);
     }
     // any remaining entry row (unlikely) must not stay pending
     for (int i = from; i < b.size() && i < from + kept.size(); i++) {

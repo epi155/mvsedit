@@ -63,4 +63,25 @@ public class FileMonitorIdleTest {
       assertEquals(1, events.get());
     }
   }
+
+  @Test public void oneThrowingListenerDoesNotHideTheOtherEvents() throws Exception {
+    Path a = dir.resolve("d.txt");
+    Path b = dir.resolve("e.txt");
+    Files.writeString(a, "one");
+    Files.writeString(b, "one");
+    Path ia = FileStamp.identity(a);
+    Path ib = FileStamp.identity(b);
+    AtomicInteger events = new AtomicInteger();
+    try (FileMonitor m = new FileMonitor(60_000, (k, s) -> {
+      events.incrementAndGet();
+      throw new IllegalStateException("listener failure");
+    })) {
+      m.track(ia, FileStamp.capture(a));
+      m.track(ib, FileStamp.capture(b));
+      Files.writeString(a, "changed a");
+      Files.writeString(b, "changed b");
+      m.pollNow();
+      assertEquals(2, events.get(), "both events must be delivered");
+    }
+  }
 }

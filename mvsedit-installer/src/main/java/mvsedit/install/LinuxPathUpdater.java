@@ -8,24 +8,22 @@ import java.nio.file.Paths;
 public final class LinuxPathUpdater implements PathUpdater {
   @Override
   public void add(Path dir) throws IOException {
-    Path profile = Paths.get(System.getProperty("user.home")).resolve(".profile");
-    String marker = "# mvsedit-bin";
+    Path profile = profile();
     String content = Files.exists(profile) ? Files.readString(profile) : "";
-    if (content.contains(marker)) return;
-    String block = "\n" + marker + "\n" +
-        "case \":$PATH:\" in\n" +
-        "  *\":" + dir + ":\"*) ;;\n" +
-        "  *) export PATH=\"" + dir + ":$PATH\" ;;\n" +
-        "esac\n";
-    Files.writeString(profile, content + block);
+    String next = ShellProfile.add(content, dir);
+    if (!next.equals(content)) InstallFiles.writePrivate(profile, next);
   }
 
   @Override
   public void remove(Path dir) throws IOException {
-    Path profile = Paths.get(System.getProperty("user.home")).resolve(".profile");
+    Path profile = profile();
     if (!Files.exists(profile)) return;
     String content = Files.readString(profile);
-    content = content.replaceAll("(?s)\n# mvsedit-bin\n.*?esac\n", "\n");
-    Files.writeString(profile, content);
+    String next = ShellProfile.remove(content, dir);
+    if (!next.equals(content)) InstallFiles.writePrivate(profile, next);
+  }
+
+  private static Path profile() {
+    return Paths.get(System.getProperty("user.home")).resolve(".profile");
   }
 }

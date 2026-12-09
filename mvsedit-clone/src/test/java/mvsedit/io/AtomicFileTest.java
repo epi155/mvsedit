@@ -103,6 +103,68 @@ public class AtomicFileTest {
     assertEquals(0, tmpCount());
   }
 
+  @Test public void writeTextRefusesARowWithAnEmbeddedLineBreak() throws Exception {
+    Path p = dir.resolve("broken.txt");
+    Files.writeString(p, "keep me");
+    IOException ex = assertThrows(IOException.class,
+        () -> AtomicFile.writeText(p, StandardCharsets.UTF_8,
+            java.util.List.of("uno", "due\nspezzata")));
+    assertTrue(ex.getMessage().contains("line 2"), ex.getMessage());
+    assertTrue(ex.getMessage().contains("embedded line break"), ex.getMessage());
+    assertEquals("keep me", Files.readString(p));
+    assertEquals(0, tmpCount());
+  }
+
+  @Test public void writeTextRefusesACharacterTheCharsetCannotRepresent() throws Exception {
+    Path p = dir.resolve("strict.txt");
+    Files.writeString(p, "keep me");
+    IOException ex = assertThrows(IOException.class,
+        () -> AtomicFile.writeText(p, StandardCharsets.ISO_8859_1,
+            java.util.List.of("caffè", "€")));
+    assertTrue(ex.getMessage().contains("not representable"), ex.getMessage());
+    assertEquals("keep me", Files.readString(p));
+    assertEquals(0, tmpCount());
+  }
+
+  @Test public void writeTextWithoutReplaceNeverOverwritesAnExistingFile() throws Exception {
+    Path p = dir.resolve("existing.txt");
+    Files.writeString(p, "old");
+    assertThrows(java.nio.file.FileAlreadyExistsException.class,
+        () -> AtomicFile.writeText(p, StandardCharsets.UTF_8,
+            java.util.List.of("new"), false));
+    assertEquals("old", Files.readString(p));
+    assertEquals(0, tmpCount());
+  }
+
+  @Test public void writeTextWithoutReplaceCreatesANewFile() throws Exception {
+    Path p = dir.resolve("new-only.txt");
+    AtomicFile.writeText(p, StandardCharsets.UTF_8, java.util.List.of("one"), false);
+    assertEquals("one\n", Files.readString(p));
+    assertEquals(0, tmpCount());
+  }
+
+  @Test public void writeRecordsWithoutReplaceNeverOverwritesAnExistingFile() throws Exception {
+    Path p = dir.resolve("fixed.dat");
+    Files.writeString(p, "old");
+    assertThrows(java.nio.file.FileAlreadyExistsException.class,
+        () -> AtomicFile.writeRecords(p, 2, 1,
+            java.util.List.of(new byte[] { 'A', 'B' }), false));
+    assertEquals("old", Files.readString(p));
+    assertEquals(0, tmpCount());
+  }
+
+  @Test public void aSaveFollowsASymlinkAndKeepsIt() throws Exception {
+    assumeTrue(posix(), "symlink di test disponibili solo su POSIX");
+    Path real = dir.resolve("real.txt");
+    Files.writeString(real, "old");
+    Path link = dir.resolve("link.txt");
+    Files.createSymbolicLink(link, real.getFileName());
+    AtomicFile.writeText(link, StandardCharsets.UTF_8, java.util.List.of("new"));
+    assertTrue(Files.isSymbolicLink(link));
+    assertEquals("new\n", Files.readString(real));
+    assertEquals(0, tmpCount());
+  }
+
   // ---- attributi del file salvato (permessi) ----
 
   @Test public void aNewFileIsCreatedAsA0644File() throws Exception {

@@ -9,6 +9,8 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.PrimitiveIterator;
+import java.util.stream.IntStream;
 
 /**
  * Logica dei comandi primari CUT e PASTE, indipendente dalla UI.
@@ -58,7 +60,8 @@ public final class ClipService {
       return r;
     }
 
-    List<Integer> rows = new ArrayList<>();
+    List<Integer> kept = new ArrayList<>(); // solo per un M/MM (marche)
+    IntStream stream;
     boolean move = false;
     if (spec.posa != null) {
       int from = Positions.row(b, spec.posa);
@@ -72,39 +75,43 @@ public final class ClipService {
         r.message = "CUT: the first position is after the second";
         return r;
       }
-      for (int i = from; i <= to && i < b.size(); i++) rows.add(i);
+      stream = IntStream.rangeClosed(from, to);
     } else if (anyMark(marks)) {
       PrefixEngine.CutSource src = PrefixEngine.cutSource(marks);
       if (!src.ok) { r.ok = false; r.message = src.message; return r; }
-      rows.addAll(src.rows);
       move = src.move;
+      stream = src.rows.stream().mapToInt(Integer::intValue);
     } else {
       // Nessuna marca, nessun range: l'intero file (righe escluse comprese).
-      for (int i = 0; i < b.size(); i++) rows.add(i);
+      stream = IntStream.range(0, b.size());
     }
 
-    if (spec.xOnly || spec.nxOnly) {
-      List<Integer> filtered = new ArrayList<>();
-      for (int row : rows) {
-        if (row < 0 || row >= b.size()) continue;
-        boolean excluded = b.isExcluded(row);
-        if (spec.xOnly && !excluded) continue;
-        if (spec.nxOnly && excluded) continue;
-        filtered.add(row);
+    if (spec.xOnly) stream = stream.filter(b::isExcluded);
+    else if (spec.nxOnly) stream = stream.filter(row -> !b.isExcluded(row));
+
+    // Il limite di 8 MiB si controlla riga per riga, prima di accumulare il
+    // testo: un CUT dell'intero file su milioni di righe si ferma subito,
+    // senza materializzare tutto (OOM) per poi rifiutarlo.
+    List<String> texts = new ArrayList<>();
+    PrimitiveIterator.OfInt it = stream.iterator();
+    long bytes = 0;
+    while (it.hasNext()) {
+      int row = it.nextInt();
+      if (row < 0 || row >= b.size()) continue;
+      String s = b.text(row);
+      long add = ClipStore.bodyBytesOf(s);
+      if (bytes + add > ClipStore.MAX_BYTES) {
+        r.ok = false;
+        r.message = new ClipStore.TooLargeException().getMessage();
+        return r;
       }
-      rows = filtered;
+      bytes += add;
+      texts.add(s);
+      if (move) kept.add(row);
     }
 
-    if (rows.isEmpty()) {
+    if (texts.isEmpty()) {
       r.message = "No lines to cut";
-      return r;
-    }
-
-    List<String> texts = new ArrayList<>(rows.size());
-    for (int row : rows) texts.add(b.text(row));
-    if (ClipStore.bodyBytes(texts) > ClipStore.MAX_BYTES) {
-      r.ok = false;
-      r.message = new ClipStore.TooLargeException().getMessage();
       return r;
     }
 
@@ -146,7 +153,7 @@ public final class ClipService {
       b.snapshot();
       // righe in ordine decrescente, unite in intervalli contigui: un M di un
       // blocco enorme e' una sola cancellazione in blocco
-      List<Integer> sorted = new ArrayList<>(rows);
+      List<Integer> sorted = new ArrayList<>(kept);
       sorted.sort((x, y) -> Integer.compare(y, x));
       int end = -1, start = -1;
       for (int row : sorted) {

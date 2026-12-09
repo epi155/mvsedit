@@ -53,7 +53,7 @@ public final class RectBlock {
     int last = b.size() - 1;
     if (b.isFixedLrecl()) {
       int lrecl = Math.max(1, b.getLrecl());
-      RectMark m = RectMark.all(last, lrecl - 1, false);
+      RectMark m = RectMark.all(last, lrecl, false);
       return selectionBytes(b, m, false) > MAX_SELECTION_BYTES ? null : m;
     }
     long bytes = 0;
@@ -67,7 +67,7 @@ public final class RectBlock {
           .getBytes(java.nio.charset.StandardCharsets.UTF_8).length + 1;
       if (bytes > MAX_SELECTION_BYTES) return null;
     }
-    return RectMark.all(last, Math.max(0, longest - 1), true);
+    return RectMark.all(last, longest, true);
   }
 
   /**

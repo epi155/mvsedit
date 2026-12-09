@@ -139,6 +139,23 @@ public class CreateServiceTest {
         Files.readAllBytes(p));
   }
 
+  @Test public void anUnmappableCharacterLeavesTheTargetUntouched() throws Exception {
+    Path p = dir.resolve("latin.txt");
+    Files.writeString(p, "old");
+    java.io.IOException ex = assertThrows(java.io.IOException.class,
+        () -> CreateService.write(p, true, List.of("€"),
+            StandardCharsets.ISO_8859_1, null, 0));
+    assertTrue(ex.getMessage().contains("not representable"), ex.getMessage());
+    assertEquals("old", Files.readString(p));
+  }
+
+  @Test public void writeAcceptsAStreamingIterableWithItsCount() throws Exception {
+    Path p = dir.resolve("stream.txt");
+    CreateService.write(p, false, List.of("one", "two"), 2,
+        StandardCharsets.UTF_8, null, 0);
+    assertEquals("one\ntwo\n", Files.readString(p));
+  }
+
   // ---- record fissi ----
 
   @Test public void fixedRecordsArePaddedToLrecl() throws Exception {

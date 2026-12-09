@@ -38,7 +38,7 @@ java -jar mvsedit-clone-1.0.0-B2-SNAPSHOT.jar miofile.cbl --model 5  # schermo 1
 | `--view` | apre il file in sola lettura (VIEW) |
 | `--edit-large` | modifica direttamente su disco un file troppo grande per la memoria (senza domanda); `FIND`, `CHANGE` e `SAVE` sono più lenti |
 | `--charset NOME` | charset di questo tab: testo (senza `--lrecl`) accetta qualunque charset di `Charset File` (`UTF-8`, `ISO-8859-1`/`latin1`, `windows-1252`, ...) per lettura **e** scrittura; con `--lrecl` un charset single-byte (`IBM037` mappato a `IBM037-B`, `IBM280`, `IBM1047`, ...) usato per i record e per `Charset Hex` |
-| `--lrecl N` | legge il file come record a lunghezza fissa di `N` byte; EDIT con un charset biunivoco (o la sua variante `-B`), altrimenti VIEW con un avviso |
+| `--lrecl N` | legge il file come record a lunghezza fissa di `N` byte (`1..32760`); EDIT con un charset biunivoco (o la sua variante `-B`), altrimenti VIEW con un avviso |
 | `--model N\|CxR` | forza il modello di schermo 3270 per questa finestra (`2`=80x24, `3`=80x32, `4`=80x43, `5`=132x27, oppure `CxR` con 40..255 colonne e 12..64 righe) |
 | `--at X Y` | posiziona la finestra a queste coordinate dello schermo |
 | `--swap-dir DIR` | cartella esistente e scrivibile per il journal dell'EDIT su disco (default: `$MVSEDIT_SWAP_DIR`, altrimenti la cartella temporanea di sistema, oppure `~/.mvsedit/swap` quando questa è un ramdisk); va su un disco vero quando `/tmp` è un ramdisk |
@@ -61,6 +61,14 @@ come `Save As...` e ricorda il file scelto. Per creare la prima riga digitare
 premere `Enter`; `TE`/`TE[n]` apre nello stesso punto un'area di inserimento
 testo. Con zero righe `DOWN`/`TAB` vanno direttamente al marcatore
 `Bottom of Data`.
+
+Un file indicato sulla riga di comando che esiste ma non può essere letto
+(permessi, errore di I/O, memoria esaurita) lascia la finestra su un buffer
+vuoto **non** legato a quel percorso: il tab è `noname.txt`, `SAVE` si comporta
+come `Save As...` e la riga di stato dice che il buffer vuoto non è legato al
+file. Un file illeggibile non viene quindi mai troncato da un `SAVE`
+successivo. Un percorso che non esisteva ancora resta invece legato al buffer
+vuoto, così `SAVE` lo crea.
 
 Una finestra si apre sempre con il cursore sulla **riga comando** (come `HOME`,
 anche in VIEW e con `--lrecl`): digitare subito il comando, oppure premere
@@ -118,8 +126,9 @@ Disposizione:
   dentro lo span; le frecce sinistra/destra fanno scorrere il testo quando c'è
   qualcosa di nascosto, `Home` torna all'inizio e `End` cancella fino alla fine
   dell'intero comando. `Ctrl+Home` ha lo stesso effetto di `Home`; `Ctrl+End`
-  porta il cursore sull'ultimo carattere non blank dell'intero comando,
-  scorrendo la finestra sulla coda, mentre `End` semplice mantiene
+  porta il cursore subito dopo l'ultimo carattere dell'intero comando
+  (`Ctrl+Shift+End` seleziona fino a lì), scorrendo la finestra sulla coda,
+  mentre `End` semplice mantiene
   l'erase-to-end ISPF. Oltre 512 caratteri la tastiera si blocca (`command field
   full`). La selezione è logica: `Ctrl+A` seleziona tutto il comando (anche la
   parte nascosta) quando il cursore è nel campo comando e solo il valore reale
@@ -254,7 +263,11 @@ Keyboard/Screen/Fonts/Antialias/Charset Hex/Charset File. La lettera premuta con
 `Ctrl+Q` è l'opposto di `Ctrl+W`: il primo propone di salvare ogni tab
 modificato, il secondo butta via il lavoro del buffer attivo. `Esc`/la `X` del
 popup lasciano l'editor com'è; se il salvataggio fallisce (o `Save As` viene
-annullato) l'editor resta aperto e il messaggio spiega cosa è successo. La `X`
+annullato) l'editor resta aperto e il messaggio spiega cosa è successo. Un
+salvataggio di testo codifica con il `Charset File` del tab e **fallisce
+lasciando intatto il file di destinazione** se un carattere non è
+rappresentabile (non viene mai sostituito con `?`); un salvataggio segue il
+symlink fino al file puntato. La `X`
 della finestra chiude tutta l'applicazione e chiede una volta per ogni tab
 modificato (`No` scarta, `Esc` resta); usare `Ctrl+Q` o `File > Quit` per la
 stessa scelta da tastiera.
@@ -273,7 +286,12 @@ Nell'area dati:
   mouse; cambiare modalità converte la selezione attiva nel nuovo tipo,
   mantenendo ancora ed estremi (il successivo `Shift+freccia` prosegue nel
   nuovo modello).
-- `Shift+frecce` seleziona (`Esc` la cancella). La
+- `Shift+frecce` seleziona (`Esc` la cancella). Ancora e cursore sono **confini
+  di inserimento**, come in un text editor: `Shift+Right` sul primo carattere
+  di una parola ne seleziona uno solo e lascia il cursore sulla cella
+  successiva, `Shift+Left` seleziona il carattere precedente, e un
+  `Shift+Down`/`Shift+Up` verticale è un vero blocco di una colonna (in `Text`
+  seleziona il resto della riga più l'inizio della successiva). La
   selezione è ancorata alle celle del file: lo scroll (tasti o rotellina,
   verticale o orizzontale) non la modifica e non la cancella, si sposta con il
   testo e può uscire dalla finestra; `Ctrl+C`/`Ctrl+X` la usano comunque. Dopo
@@ -286,7 +304,18 @@ Nell'area dati:
   indipendente da `Scroll ===>`; solo verticale, e la rotella è ignorata
   quando la tastiera è bloccata.
 - Un doppio clic seleziona la parola sotto il cursore (il cursore va all'inizio
-  della parola).
+  della parola). Trascinando con il tasto sinistro si seleziona dalla cella del
+  click: la cella sotto il mouse è sempre inclusa, il cursore va sulla cella
+  successiva andando avanti e resta sulla cella del mouse andando indietro.
+- **Il tasto centrale incolla** sulla cella sotto il puntatore: il cursore si
+  sposta lì e il testo è inserito esattamente come `Ctrl+V`, quindi valgono
+  ancora la modalità overwrite, la riga `I` in sospeso e i limiti dei record
+  fissi descritti sotto. Su Unix il testo incollato è la selezione **PRIMARY**
+  di X11 (ciò che è selezionato in un'altra applicazione), con ripiego sugli
+  appunti di sistema quando la selezione è vuota; `Ctrl+C`/`Ctrl+X` pubblicano
+  il blocco copiato anche in PRIMARY, così una copia fatta qui si reincolla col
+  tasto centrale. Fuori dall'area dati (prefisso, marker, righe virtuali) il
+  tasto centrale non fa nulla.
 - `Ctrl+C` copia, `Ctrl+X` taglia (svuota le celle), `Ctrl+V` incolla in
   modalità overwrite (estendendo il file). Gli appunti di sistema sono usati in
   entrambe le direzioni, con un fallback interno; taglia/incolla sono
@@ -303,10 +332,12 @@ Nell'area dati:
 - La selezione è ancorata alle **colonne del file**: con lo scroll orizzontale
   il blocco evidenziato si muove con il testo, quindi le celle copiate o
   tagliate sono sempre quelle del file, anche quando non sono visibili.
-- `Ctrl+Home`/`Ctrl+End` vanno al primo/ultimo carattere non blank della riga.
+- `Ctrl+Home` va al primo carattere non blank della riga; `Ctrl+End` va
+  **subito dopo l'ultimo carattere** (spazi in coda compresi).
   `Ctrl+Right`/`Ctrl+Left` vanno all'inizio della parola successiva/
   corrente-precedente. Con `Shift` la selezione si estende alla nuova cella
-  (`Shift+Ctrl+Right` = fino all'inizio della parola successiva, e così via).
+  (`Shift+Ctrl+Right` = fino all'inizio della parola successiva,
+  `Shift+Ctrl+End` = fino a dopo l'ultimo carattere, e così via).
 - Cosa è una parola dipende dal linguaggio (`Language`): con `Off` è
   l'espressione regolare `\w` (lettere, cifre, `_`); ogni linguaggio aggiunge la
   punteggiatura ammessa nei suoi nomi — COBOL il trattino (`W-DT-OGGI-MM` è una
@@ -339,7 +370,8 @@ Special...` segue la stessa regola dei tab con un selettore su una riga che
 offre `Fixed`, `LRECL`, `View` e `Charset`. Senza `Fixed` la combo è la lista
 `Charset File`, il charset scelto vale per lettura e scrittura di quel tab e un
 single-byte non biunivoco produce un avviso in status bar. Con `Fixed` il file
-è letto come record di `LRECL` byte (default 80) e la combo tiene solo charset
+è letto come record di `LRECL` byte (default 80, intervallo valido 1..32760) e
+la combo tiene solo charset
 single-byte **biunivoci** da `Charset File` + `Charset Hex`, sostituendo un
 base EBCDIC con la variante `-B`; lettura e scrittura usano lo stesso charset.
 Un charset scelto che non è nelle liste salvate diventa per quel tab una voce
@@ -347,18 +379,24 @@ temporanea selezionata, mai salvata. `End`,
 `Cancel` e l'icona di chiusura di un tab chiudono quel tab; l'ultimo chiude
 l'applicazione.
 
-Un file già aperto per la **modifica** in un altro tab della stessa finestra non
-viene aperto una seconda volta: si passa a quel tab. I tab in `VIEW` non hanno
-limiti, quindi lo stesso file può essere aperto in sola lettura più volte. Un
-file già aperto in modifica in **un'altra finestra** (un altro processo) viene
-riconosciuto dal registro per utente in `~/.mvsedit/open`: l'editor chiede prima
-di aprire una seconda copia modificabile (`Apri comunque` / `Annulla`, default
-`Annulla`). Con un file aperto l'editor ne controlla lo stato su disco ogni due
+Aprire un file già aperto in un altro tab della stessa finestra **nello stesso
+modo** è un errore: l'editor lo segnala e passa a quel tab (`EDIT` al tab
+`EDIT`, `VIEW` al tab `VIEW`). Una `VIEW` di un file aperto per la **modifica**
+è invece permessa e apre un nuovo tab in sola lettura, con un avviso nella riga
+di stato: lo stesso file può quindi essere modificato e visto in sola lettura
+contemporaneamente, e un `EDIT` di un file mostrato in `VIEW` apre la copia
+modificabile. Un file già aperto in modifica in **un'altra finestra** (un altro
+processo) viene riconosciuto dal registro per utente in `~/.mvsedit/open`:
+l'editor chiede prima di aprire una seconda copia modificabile (`Apri comunque`
+/ `Annulla`, default `Annulla`). Con un file aperto l'editor ne controlla lo
+stato su disco ogni due
 secondi: se è stato modificato o cancellato fuori dall'editor compare una
 finestra con `Ricarica`, `Confronta`, `Mantieni`, `Salva con nome...` e
 `Annulla`. `Ricarica` sostituisce il contenuto del tab con il file su disco
 conservando posizione del cursore, formato (testo/fixed/VIEW) e charset del tab;
-`Confronta` apre un diff unificato di sola lettura fra il contenuto dell'editor
+se il tab ha modifiche non salvate il pulsante dice `Ricarica (scarta le
+modifiche)`, così è chiaro che ricaricare le perde. `Confronta` apre un diff
+unificato di sola lettura fra il contenuto dell'editor
 e il file su disco (numeri di riga, conteggio di righe aggiunte e rimosse, `Esc`
 chiude) e poi richiede di nuovo la scelta: confrontare non risolve mai il
 conflitto da solo. `Mantieni` accetta lo stato attuale del disco, così `SALVA` lo
@@ -445,7 +483,8 @@ Regole da conoscere:
   due marcatori sono a schermate di distanza (dopo `F7`/`F8`, `LOCATE`,
   `FIND`). Per cancellare una sola riga si usa `D`; un blocco di milioni di
   righe viene rimosso in blocco e, se e' troppo grande per la storia
-  dell'undo, la barra di stato dice `- too large for UNDO`.
+  dell'undo, la barra di stato dice `- too large for UNDO` (il controllo copre
+  anche i byte delle pre-immagini, non solo il numero di righe).
 - `A` = dopo, `B` = prima, `O` = sovrapposizione. `A[n]`/`B[n]` inseriscono
   l'intero blocco `n` volte; `O[n]` sovrappone a `n` righe riceventi; `OO..OO`
   sovrappone il blocco tra i due marcatori. La sovrapposizione si comporta come
@@ -629,7 +668,8 @@ appena si seleziona un modello standard.
 `START ([FV]B? (n)?)? (charset)?`: senza operandi il nuovo tab eredita charset,
 LRECL e formato a record fissi dal tab corrente. `V`/`VB` creano un tab
 testuale con LRECL `n` (80 se omesso) e `F`/`FB` un tab a record fissi il cui
-LRECL diventa un attributo del file non più modificabile (80 se omesso); il
+LRECL diventa un attributo del file non più modificabile (80 se omesso,
+intervallo valido 1..32760); il
 suffisso `B` non ha effetto (viene dalla sintassi di definizione dei file sul
 mainframe). Il solo charset mantiene formato e LRECL del tab corrente. Il
 charset esplicito segue le regole del formato: per il testo deve essere un
@@ -640,20 +680,34 @@ modo, quindi `START F` dentro un tab UTF-8 viene rifiutato con un messaggio
 rosso invece di aprire un tab fisso con un charset inutilizzabile. Esempi:
 `START`, `START V 80`, `START FB 1024 ibm1047`.
 
-`EDIT [path] [CHARSET nome]` apre un altro file in questa finestra, come la
-sessione ISPF annidata (la barra dei tab è la pila delle sessioni); `VIEW` fa
-lo stesso in sola lettura. Senza path, o con una directory, il pannello `Open
-Special` parte da lì (la directory del tab attivo, la home quando il tab è
-vuoto) e per `VIEW` la casella `View` è preselezionata. Un path relativo parte
-dalla directory del tab attivo, `~`/`~/...` si espandono nella home e gli spazi
-richiedono gli apici: `EDIT 'mia dir/mio file.txt'`. Il charset esplicito è
-quello di lettura e scrittura del tab e deve essere testuale (niente EBCDIC,
-UTF-16 o charset con stato); senza di esso si eredita quello del tab attivo se
-ancora valido per il testo, altrimenti l'attivo di `Charset File`. Un file
-inesistente è un messaggio rosso e non apre alcun tab; un tab vuoto e pulito
-viene sostituito, altrimenti si aggiunge un nuovo tab. Un file già aperto in
-EDIT passa al suo tab; `VIEW` preferisce un tab `VIEW` esistente dello stesso
-file (Open... continua a permettere più tab in sola lettura).
+`EDIT [path] [V|VB|F|FB][n] [CHARSET nome]` apre un altro file in questa
+finestra, come la sessione ISPF annidata (la barra dei tab è la pila delle
+sessioni); `VIEW` fa lo stesso in sola lettura. Il formato segue `START`: senza
+formato il file è testuale, `V`/`VB` forzano il testo e `F`/`FB` i record fissi,
+con LRECL 80 quando il numero manca. Il numero può essere attaccato o separato
+(`F1024`, `F 1024`) e il suffisso `B` non ha effetto. Per il testo il numero è
+accettato per simmetria; la larghezza segue comunque la riga più lunga. Un
+token di formato con cifre è sempre un formato; un `F`/`V`/`FB`/`VB` da solo è
+il nome di un file a meno che non ci sia un altro operando, quindi un file
+chiamato `f80` richiede
+`EDIT 'f80'` (oppure `./f80`). Senza path, o con una directory, il pannello
+`Open Special` parte da lì (la directory del tab attivo, la home quando il tab
+è vuoto); per `VIEW` la casella `View` è preselezionata, per `F`/`FB` lo sono
+`Fixed` e la LRECL. Un path relativo parte dalla directory del tab attivo,
+`~`/`~/...` si espandono nella home e gli spazi richiedono gli apici:
+`EDIT 'mia dir/mio file.txt'`. Il charset segue il formato risultante: il testo
+accetta solo charset di `Charset File` (niente EBCDIC, UTF-16 o charset con
+stato); i record fissi richiedono un charset single-byte biunivoco (un base
+EBCDIC del gruppo A diventa la variante `-B`). Senza `CHARSET` il charset
+ereditato viene rivalidato: per il testo quello del tab attivo se ancora
+valido, altrimenti `Charset File`; per i fissi quello di lettura di un tab
+fixed, altrimenti `Charset File`. Un charset ereditato non valido è un errore,
+mai un fallback silenzioso. Un file inesistente è un messaggio rosso e non apre
+alcun tab; un tab vuoto e pulito viene sostituito, altrimenti si aggiunge un
+nuovo tab. Lo stesso file non può essere aperto due volte nello stesso modo: un
+secondo `EDIT` o una seconda `VIEW` sono un errore e passano al tab relativo.
+Una `VIEW` di un file già aperto in `EDIT` è permessa: apre un nuovo tab in sola
+lettura con un avviso.
 
 `COMPARE [path]` mostra un diff unificato in sola lettura fra il tab corrente e
 un file, usando formato e charset di lettura del tab: un tab testuale legge il
@@ -707,6 +761,28 @@ differenze deliberate da ISPF](#limiti-noti-e-differenze-deliberate-da-ispf)).
 
 `MOVE` è riconosciuto ma non applicabile localmente; `COPY`, `CREATE` e
 `REPLACE` sono descritti sopra.
+
+### Più comandi su una riga
+
+Un'estensione del clone permette di incatenare più comandi primari sulla riga
+`Command ===>`, separati da un punto e virgola:
+
+```
+X ALL; F FOO ALL
+```
+
+I comandi vengono eseguiti da sinistra a destra sullo stesso buffer e la riga
+di stato mostra il messaggio dell'ultimo comando eseguito. La sequenza **si
+ferma al primo comando che fallisce** (comando o operando non valido, rifiuto
+in VIEW) e a un comando che apre una finestra o cambia tab: `TREE`, `JTREE`,
+`STRUCT`, `STRUCTURE`, `HELP`, `MODEL`, `START`, `EDIT`, `VIEW`, `COMPARE`,
+`END`, `CANCEL`. I comandi di riga in sospeso vengono eseguiti una sola volta,
+prima del primo comando.
+
+Un punto e virgola dentro un operando fra apici fa parte dell'operando e non
+separa i comandi: `FIND 'A;B'`, `EDIT 'dir;1/file.txt'`. I segmenti vuoti sono
+ignorati, quindi un `;` finale non è un errore. La cronologia conserva l'intera
+riga, quindi `RETRIEVE` e `=` restituiscono la sequenza come è stata digitata.
 
 ### FIND
 
@@ -909,7 +985,13 @@ field := [A|D] start_col [end_col]
   temporanei nella cartella di swap e vengono fuse, e la piece table applica la
   permutazione in modo pigro (nessuna copia riga per riga). Questo percorso
   scarta la storia undo e riporta `Sorted - too large for UNDO`; `Esc` lo
-  interrompe (`Sort interrupted`) lasciando le righe com'erano. Un tab in
+  interrompe (`Sort interrupted`) lasciando le righe com'erano. Nella cartella
+  di swap gira un solo merge esterno alla volta: un secondo `SORT` riporta
+  `SORT: swap space busy (another SORT is running) - try again later` e non
+  cambia nulla. Lo spazio richiesto è valutato sulle righe che partecipano
+  davvero al sort e, quando l'ordine finale vive su disco, anche sul suo file;
+  se lo swap si riempie durante il merge il sort si ferma con `SORT: not
+  enough swap space (disk full)` e le righe restano com'erano. Un tab in
   memoria oltre il budget viene ancora rifiutato (`SORT: N rows too large for
   memory`) senza cambiare nulla.
 
@@ -1023,7 +1105,10 @@ verifica che il numero di righe corrisponda, altrimenti non cambia nulla;
 come `K truncated`), mentre un overlay che supererebbe il record è rifiutato.
 Un record fisso è una sequenza di byte: la clipboard conserva ogni carattere,
 quindi i byte 0x0A/0x0D (U+000A/U+000D nel testo) sono dati, non fine riga, e
-attraversano `CUT`/`PASTE` senza modifiche.
+attraversano `CUT`/`PASTE` senza modifiche. La stessa riga incollata in un tab
+di testo viene rifiutata, perché un file di testo non può contenere un
+terminatore dentro un record senza spezzarlo in due; il messaggio indica la
+riga della clipboard.
 
 Il nome predefinito è `DEFAULT`; sono disponibili altri 50 nomi, 8 MiB
 ciascuno. I buffer sono file sotto `~/.mvsedit/clip`, condivisi tra le
@@ -1075,6 +1160,10 @@ di un ciclo che torna su un antenato.*
   mostra il nome della variabile), e `LINK PROGRAM(x)` dentro
   `EXEC CICS ... END-EXEC` → `>> x (link)` (l'operando `PROGRAM(...)` può
   estendersi su più righe). I programmi esterni non vengono espansi.
+- Una catena di `PERFORM` patologicamente profonda si ferma dopo 1.000 livelli:
+  l'albero viene costruito e reso senza ricorsione e `TREE` chiude il ramo con
+  una riga `... (tree truncated)` invece di fallire o produrre un testo senza
+  limite.
 
 `TREE` apre un'area di testo in sola lettura (font fisso, selezionabile e
 copiabile); `JTREE` mostra lo stesso albero come `JTree`, inizialmente tutto
@@ -1085,7 +1174,8 @@ più profonda — una label COBOL più la sua annidatura — invece di una largh
 fissa. `GOTO` esegue
 `L n` sulla label del nodo cliccato; è disabilitato sui nodi esterni `>> ...` e
 sui nodi `(LABEL)` non presenti nel file. `TREE` è ammesso solo sotto 200.000
-righe (e, in VIEW, sotto circa 256 MB stimati).
+righe (e, quando il testo non è già in memoria — VIEW o EDIT su disco — sotto
+circa 256 MB stimati).
 
 ### STRUCT / STRUCTURE (layout del record COBOL)
 
@@ -1109,10 +1199,17 @@ byte 1-based di un record di copybook.*
   delle label, deve contenere esattamente un livello 01: con più di uno il
   comando riporta `STRUCT: name required (N level-01 records)`, con nessuno
   `STRUCT: no level-01 record found`.
+- Un livello 01 che fa **`REDEFINES`** di un livello 01 precedente è un'altra
+  vista della stessa area di memoria, non un secondo record: conta come parte
+  dello stesso record e, senza nome, la finestra mostra il record base seguito
+  dalle sue ridefinizioni (ognuna con la propria intestazione). Anche una
+  catena di ridefinizioni conta come un'unica area; un livello 01 che non
+  ridefinisce l'area è un nuovo record.
 - L'intervallo di label (due label o numeri di riga, `.ZFIRST`/`.ZLAST`
   comprese) limita solo la ricerca del record, non taglia il layout. La
-  struttura va dal livello 01 scelto al successivo livello 01, al successivo
-  livello 77, a un'intestazione `SECTION`/`DIVISION` o alla fine del file.
+  struttura va dal livello 01 scelto al successivo livello 01 (uno che non
+  ridefinisce l'area), al successivo livello 77, a un'intestazione
+  `SECTION`/`DIVISION` o alla fine del file.
 - Il sorgente si legge nel formato fisso COBOL: le colonne 1-6 sono ignorate,
   la colonna 7 è l'indicatore (spazio = codice, `D`/`d` = riga di debug, sempre
   codice, `*`/`/` = commento, `-` = continuazione, qualsiasi altro carattere =
@@ -1154,7 +1251,8 @@ byte 1-based di un record di copybook.*
 - `SYNC` non viene mai applicato: la tabella inizia con
   `* SYNC ignored: offsets are unaligned`. I livelli 66 e 88 non sono storage e
   vengono esclusi (un nome 88 ha un messaggio dedicato). Il limite di righe è
-  quello di `TREE` (200.000 righe e circa 256 MB stimati in VIEW).
+  quello di `TREE` (200.000 righe e circa 256 MB stimati in VIEW o in EDIT su
+  disco).
 
 ## Visualizzazione esadecimale
 
@@ -1347,7 +1445,10 @@ disco.
   quando anche la memoria è esaurita vale il normale comportamento di
   out-of-memory.
 - `UNDO`/`REDO` mantengono i soliti 50 livelli e il budget di 64 MiB: si
-  salvano solo le righe cambiate, mai l'intero file.
+  salvano solo le righe cambiate, mai l'intero file. Uno step che da solo
+  supera il budget (un `CHANGE ALL`, una copia/ripetizione di blocco o un
+  `SORT` in memoria su un range enorme) viene scartato, non conservato in
+  parte: la modifica resta e il comando dice `- too large for UNDO`.
 - Il journal è **cifrato** (AES-128-GCM con chiave casuale tenuta solo in
   memoria) e il file è `0600` dentro una cartella `0700`: il
   testo modificato non resta mai in chiaro su disco, nemmeno dopo un crash, e un
@@ -1413,7 +1514,8 @@ java -jar mvsedit-clone-1.0.0-B2-SNAPSHOT.jar --charset IBM037 --lrecl 250 data.
   Sono provider di charset della JVM, quindi compaiono in
   `Charset Hex > Select...` e sono accettate da `--charset`. `IBM1047` e
   `x-IBM1097` sono già biunivoci e mantengono la mappatura Java senza suffisso.
-- `--lrecl N` richiede un intero `> 0`. Senza `--view` il charset decide il
+- `--lrecl N` richiede un intero fra 1 e 32760 (il limite dei record ISPF).
+  Senza `--view` il charset decide il
   modo: un charset **biunivoco** apre in **EDIT** con quel charset; un EBCDIC
   del gruppo A apre in EDIT con la variante `-B` (per esempio `--charset
   IBM037` usa `IBM037-B`, con un messaggio in barra di stato); ogni altro
@@ -1587,4 +1689,8 @@ tooltip se differisce dall'impostazione).
 - `F1` / `HELP` nell'editor — un riferimento rapido condensato; il menu
   `Help` apre anche i riferimenti ai comandi di riga, ai comandi primari e
   alle estensioni primarie, e `About` mostra la versione in uso e i crediti.
+  Ogni pagina si apre in un pannello monospaziato, in sola lettura e
+  selezionabile, largo quanto la sua riga più lunga (fino a un massimo fisso)
+  e con l'altezza limitata, quindi una pagina breve resta stretta e una lunga
+  scorre invece di diventare una colonna alta.
 - `README.md` della radice del progetto — come compilare e installare.

@@ -86,7 +86,11 @@ public final class TextFlow {
       if (k < src.size()) b.setText(src.get(k), text);
       else b.getLines().add(src.get(0) + k, new Line(text));
     }
-    for (int k = src.size() - 1; k >= out.size(); k--) b.getLines().remove((int) src.get(k));
+    // Le righe del paragrafo sono contigue: quelle che avanzano si tolgono in
+    // un solo intervallo (una operazione undo, un solo removeRange in EDIT su
+    // disco), non una `getLines().remove` per riga.
+    if (out.size() < src.size())
+      b.removeRows(src.get(out.size()), src.size() - out.size());
     return new Result(startRow, left - 1,
         "Text flowed to column " + col + " (" + out.size()
             + (out.size() == 1 ? " line)" : " lines)"), out.size());
@@ -134,6 +138,9 @@ public final class TextFlow {
    * @param width number of columns of the bounds window
    */
   static String joinWrapped(List<String> segments, int width) {
+    // width 0/1 (bounds degenerate) non deve far leggere charAt(-1): il
+    // chiamante reale lo clampa gia', ma la classe e' un helper puro.
+    int w = Math.max(1, width);
     StringBuilder sb = new StringBuilder();
     boolean split = false;
     for (int i = 0; i < segments.size(); i++) {
@@ -143,7 +150,7 @@ public final class TextFlow {
       boolean continuesWord = split && !raw.isEmpty() && raw.charAt(0) != ' ';
       if (sb.length() > 0 && !continuesWord) sb.append(' ');
       sb.append(s);
-      split = raw.length() >= width && raw.charAt(width - 1) != ' ';
+      split = raw.length() >= w && raw.charAt(w - 1) != ' ';
     }
     return sb.toString();
   }

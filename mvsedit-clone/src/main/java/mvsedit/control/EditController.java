@@ -390,7 +390,7 @@ public class EditController {
         FileConflict.options(state, t.buffer.isDirty(), t.buffer.isView());
     int chosen = AppIcon.choose(frame, FileConflict.title(),
         FileConflict.message(name, state, t.buffer.isDirty()),
-        JOptionPane.WARNING_MESSAGE, FileConflict.labels(options));
+        JOptionPane.WARNING_MESSAGE, FileConflict.labels(options, t.buffer.isDirty()));
     return FileConflict.action(options, chosen);
   }
 
@@ -675,6 +675,8 @@ public class EditController {
       if (t == active) frame.refreshHeader(t.buffer);
     });
     p.setOnWheel(rotation -> { if (t == active) wheelScroll(rotation); });
+    // tasto centrale: incolla gli appunti di sistema (PRIMARY, poi CLIPBOARD)
+    p.setOnMiddlePaste(() -> { if (t == active && !checkLocked()) rectPaste(true); });
     p.setSelectionMode(selectionMode);
     p.addKeyListener(new KeyAdapter() {
       @Override public void keyPressed(KeyEvent e) { if (t == active) onKeyPressed(e); }
@@ -793,15 +795,52 @@ public class EditController {
       }
       @Override public void failed(Throwable error) {
         SwingUtilities.invokeLater(() -> {
-          if (t.disposed || shuttingDown || t != active) return;
-          busy = false;
+          if (t.disposed || shuttingDown || !tabs.contains(t)) return;
           String msg = "EDIT open failed: " + describeError(error);
-          say(msg, true);
-          frame.setStatus(msg, true);
-          panel.requestFocusInWindow();
+          if (t == active) {
+            busy = false;
+            say(msg, true);
+            frame.setStatus(msg, true);
+          }
+          // Mai lasciare un tab scrivibile legato al path quando la sessione
+          // non e' leggibile: un SAVE scriverebbe righe vuote. Si chiude il
+          // tab (se era l'unico si sostituisce con un tab vuoto).
+          discardFailedDiskTab(t);
         });
       }
     });
+  }
+
+  /**
+   * Chiude un tab EDIT su disco la cui sessione non e' leggibile. Se era
+   * l'unico tab non si chiude l'applicazione: lo si sostituisce con un tab
+   * vuoto, cosi' non resta nessun buffer scrivibile legato al file fallito.
+   */
+  private void discardFailedDiskTab(Tab t) {
+    if (t == null || t.disposed || !tabs.contains(t)) return;
+    if (tabs.size() > 1) {
+      int index = tabs.indexOf(t);
+      closeTab(index, active == t ? null : active);
+      return;
+    }
+    // unico tab: via il pannello, dentro un buffer nuovo (nessun path)
+    active = null;
+    t.disposed = true;
+    if (t.identity != null) {
+      fileMonitor.untrack(t.identity);
+      if (openFiles != null) openFiles.remove(t.identity);
+    }
+    try { t.buffer.closeView(); } catch (Exception ignored) { /* best effort */ }
+    t.panel.stopBlink();
+    tabs.clear();
+    frame.removeTabItem(0);
+    frame.removePanel(t.panel);
+    Buffer nb = new Buffer();
+    nb.setDatasetName("");
+    addTab(nb, null);
+    applyLanguage(LanguagePref.load());
+    frame.refreshHeader(buf);
+    panel.requestFocusInWindow();
   }
 
   /** Indice dell'EDIT su disco pronto: LRECL, lingua, header, messaggio. */
@@ -1105,7 +1144,7 @@ public class EditController {
     PrimaryParser.Cmd c = PrimaryParser.parse(raw);
     boolean interactive = c.verb.equals("JTREE");
     if (!interactive && !c.verb.equals("TREE")) return null;
-    String refuse = TreeLimit.refusal(c.verb, buf.isView(), buf.size(), buf.getLrecl());
+    String refuse = TreeLimit.refusal(c.verb, buf.isView() || buf.isDiskEdit(), buf.size(), buf.getLrecl());
     if (refuse != null) return new Handled(false, refuse);
     if (panel.getLanguage() != Language.COBOL)
       return new Handled(false, c.verb + " needs a COBOL program (HILITE COBOL to set it)");
@@ -1128,8 +1167,11 @@ public class EditController {
    * STRUCT / STRUCTURE: the record layout of a COBOL copybook, in a new
    * window. Only a level-01 record is accepted; an optional label range limits
    * the search, and without a name the range must contain exactly one record.
-   * The structure runs from the selected level 01 to the next level 01, the
-   * next level 77, a SECTION/DIVISION header or the end of the file.
+   * A level-01 entry that REDEFINES a previous one is another view of the same
+   * memory area: it does not count as a second record and its layout is shown
+   * after the base record. The structure runs from the selected level 01 to the
+   * next level 01 (one that does not redefine the area), the next level 77, a
+   * SECTION/DIVISION header or the end of the file.
    *
    * @return null when the command is not a STRUCT/STRUCTURE one
    */
@@ -1138,7 +1180,7 @@ public class EditController {
     if (!c.verb.equals("STRUCT") && !c.verb.equals("STRUCTURE")) return null;
     StructureSpec spec = StructureSpec.parse(c.args);
     if (spec.error != null) return new Handled(false, spec.error);
-    String refuse = TreeLimit.refusal(c.verb, buf.isView(), buf.size(), buf.getLrecl());
+    String refuse = TreeLimit.refusal(c.verb, buf.isView() || buf.isDiskEdit(), buf.size(), buf.getLrecl());
     if (refuse != null) return new Handled(false, refuse);
     int from = 0, to = Math.max(0, buf.size() - 1);
     if (spec.posa != null) {
@@ -1168,11 +1210,24 @@ public class EditController {
     }
     if (record == null && !layout.roots.isEmpty()) record = layout.roots.get(0);
     if (record == null) return new Handled(false, "STRUCT: '" + sel.name + "' not found");
-    String table = LayoutText.render(layout, record);
+    List<CobolLayout.Field> records = new ArrayList<>();
+    if (sel.area) {
+      // La zona di memoria: il record base e i suoi REDEFINES di livello 01.
+      for (CobolLayout.Field f : layout.roots) {
+        if (f.level == 1) records.add(f);
+      }
+    }
+    if (records.isEmpty()) records.add(record);
+    String table = LayoutText.renderAll(layout, records);
+    int length = 0;
+    int fields = 0;
+    for (CobolLayout.Field r : records) {
+      length = Math.max(length, r.totalLength);
+      fields += layout.fieldCount(r);
+    }
     String title = "STRUCTURE " + record.name;
     StructureWindow.show(table, title, panel.getFontSpec());
-    return new Handled(true, title + " (" + record.totalLength + " bytes, "
-        + layout.fieldCount(record) + " fields)");
+    return new Handled(true, title + " (" + length + " bytes, " + fields + " fields)");
   }
 
   /**
@@ -1524,19 +1579,19 @@ public class EditController {
     }
   }
 
-  /** Enter anywhere on the command row: pending prefixes first, then the primary command. */
+  /** Enter anywhere on the command row: pending prefixes first, then the primary commands. */
   private void doCommandEnter() {
     completeScrollField(); // P/H/C/... -> full value on Enter
-    String c = frame.getCommandText();
-    if (c.equals("=") && !lastCommand.isEmpty()) c = lastCommand;
-    String verb = PrimaryParser.parse(c).verb;
+    String line = frame.getCommandText();
+    if (line.equals("=") && !lastCommand.isEmpty()) line = lastCommand;
+    String verb = PrimaryParser.parse(line).verb;
     // RETRIEVE proposes (never runs) an earlier command and is not itself recorded
-    if (verb.equals("RETRIEVE") || verb.equals("RETR")) { doRetrieve(c); return; }
-    if (!c.isEmpty()) { lastCommand = c; history.add(c); }
+    if (verb.equals("RETRIEVE") || verb.equals("RETR")) { doRetrieve(line); return; }
+    if (!line.isEmpty()) { lastCommand = line; history.add(line); }
     try { ScrollPref.save(frame.getScrollText()); } catch (Exception ignored) { /* prefs best-effort */ }
     // a bare Enter on the command row also ends an open TE text entry area
     // (ISPF: "To end text entry mode: Press Enter")
-    if (c.trim().isEmpty() && TextEntry.area(buf) != null) {
+    if (line.trim().isEmpty() && TextEntry.area(buf) != null) {
       TextEntry.Enter te = TextEntry.enter(buf, -1, buf.getProfile().leftBound,
           buf.getProfile().rightBound);
       if (te != null) {
@@ -1548,105 +1603,130 @@ public class EditController {
         return;
       }
     }
+    // Several primary commands on one line, separated by ';' (clone extension):
+    // they run left to right on the same buffer, in the order typed. The history
+    // keeps the whole line, so RETRIEVE and '=' give it back as it was typed.
+    List<String> parts = PrimaryParser.splitCommands(line);
+    if (parts.isEmpty()) { execCommandPart("", true); return; } // pending marks only
+    // A RESET anywhere on the line drops the waiting line commands before they
+    // run, exactly like a RESET typed alone.
+    for (String p : parts) clearPendingMarksIfReset(p);
+    boolean first = true;
+    for (String p : parts) {
+      if (!execCommandPart(p, first)) break;
+      first = false;
+    }
+  }
+
+  /**
+   * One primary command of the command line: one segment of a {@code ;}
+   * sequence, or the whole line when there is no separator.
+   *
+   * @param c     the command text (already trimmed)
+   * @param first true for the first segment: the pending line commands and the
+   *              virtual-row/mask edits run once, before it
+   * @return true when the next segment of the sequence may run
+   */
+  private boolean execCommandPart(String c, boolean first) {
+    String verb = PrimaryParser.parse(c).verb;
     // CUT/PASTE consume the pending C/CC/M/MM (or A/B/O/OO) marks themselves:
     // intercept before the normal prefix execution runs them in place.
-    if (verb.equals("CUT") || verb.equals("PASTE")) { handleClipCommand(c, verb); return; }
+    if (verb.equals("CUT") || verb.equals("PASTE")) return handleClipCommand(c, verb);
     // COPY [path] [AFTER|BEFORE label] [CHARSET nome]: copia un file DENTRO il
     // buffer, alla label o alle marche A/B (come ISPF, non e' un salvataggio).
-    if (verb.equals("COPY")) { handleCopyCommand(c); return; }
+    if (verb.equals("COPY")) return handleCopyCommand(c);
     // CREATE/REPLACE [path] [labela labelb] [CHARSET nome]: scrivono le righe
     // selezionate (C/M o range) in un file; CREATE non sovrascrive.
-    if (verb.equals("CREATE") || verb.equals("REPLACE")) {
-      handleCreateCommand(c, verb.equals("REPLACE"));
-      return;
-    }
-    // RESET clears the line commands still waiting, so it is never blocked by them
-    clearPendingMarksIfReset(c);
-    // marker A/B copy-move targets fold into the row map (sentinel rows -1/size);
-    // I[n] inserts run in applyMarkers below
-    foldMarkers();
-    panel.setPrefixTyping(false); // Enter ends the typing phase: line commands right-align
-    panel.setMarkerTyping(false); // Top/Bottom commands right-align too
-    // line commands typed on excluded-lines messages expand to the whole block;
-    // a bad one halts the batch right here, keeping every mark for fixing
-    String gapErr = foldGaps();
-    if (!gapErr.isEmpty()) {
-      say(gapErr, true);
-      panel.requestFocusInWindow();
-      return;
-    }
-    // =TABS> line commands (D/DELETE) typed on the virtual rows
-    String tabsErr = foldTabs();
-    if (!tabsErr.isEmpty()) {
-      say(tabsErr, true);
-      panel.requestFocusInWindow();
-      return;
-    }
-    // =COLS> line commands (D/DELETE) typed on the virtual rows
-    String rulerErr = foldRuler();
-    if (!rulerErr.isEmpty()) {
-      say(rulerErr, true);
-      panel.requestFocusInWindow();
-      return;
-    }
-    // =BNDS> line commands (D/DELETE) typed on the virtual rows
-    String bndsErr = foldBnds();
-    if (!bndsErr.isEmpty()) {
-      say(bndsErr, true);
-      panel.requestFocusInWindow();
-      return;
-    }
-    // =MASK> line commands (D/DELETE) typed on the virtual row
-    String maskErr = foldMask();
-    if (!maskErr.isEmpty()) {
-      say(maskErr, true);
-      panel.requestFocusInWindow();
-      return;
-    }
-    // Enter confirms the mask text (draft -> defined), like ISPF
-    buf.getProfile().mask.commit();
-    // pending prefixes are executed first (ISPF order), then primary; marks still
-    // waiting for a target (or a partner mark) stay in the prefix area
+    if (verb.equals("CREATE") || verb.equals("REPLACE"))
+      return handleCreateCommand(c, verb.equals("REPLACE"));
+    // pending prefixes run once, before the first primary command of the line
     String waitMsg = "";
-    if (!panel.getPrefixEdits().isEmpty()) {
-      PrefixEngine.Result r = prefixEngine.apply(buf, new HashMap<>(panel.getPrefixEdits()),
-          splitRow(), panel.getGridCol(), teAreaRows());
-      panel.getPrefixEdits().clear();
-      panel.getPrefixEdits().putAll(r.pending);
-      rerouteHiddenPending(); // waiting marks on hidden rows go back to their message row
-      resyncHiddenCursor();
-      frame.refreshHeader(buf);
-      panel.repaint();
-      if (r.halted) { // bad cell: nothing ran, every mark stays for fixing
-        say(r.message, true);
+    if (first) {
+      // marker A/B copy-move targets fold into the row map (sentinel rows -1/size);
+      // I[n] inserts run in applyMarkers below
+      foldMarkers();
+      panel.setPrefixTyping(false); // Enter ends the typing phase: line commands right-align
+      panel.setMarkerTyping(false); // Top/Bottom commands right-align too
+      // line commands typed on excluded-lines messages expand to the whole block;
+      // a bad one halts the batch right here, keeping every mark for fixing
+      String gapErr = foldGaps();
+      if (!gapErr.isEmpty()) {
+        say(gapErr, true);
         panel.requestFocusInWindow();
-        return;
+        return false;
       }
-      if (!r.pending.isEmpty()) waitMsg = r.message;
-      if (r.cursorRow >= 0) {
-        if (r.caretOnMask) caretOnMaskRow(r.cursorRow, r.cursorCol);
-        else if (r.caretOnTabs) caretOnTabsRow(r.cursorRow, r.cursorCol);
-        else if (r.caretOnBnds) caretOnBndsRow(r.cursorRow, r.cursorCol);
-        else syncGridCursor(r.cursorRow, r.cursorCol);
+      // =TABS> line commands (D/DELETE) typed on the virtual rows
+      String tabsErr = foldTabs();
+      if (!tabsErr.isEmpty()) {
+        say(tabsErr, true);
+        panel.requestFocusInWindow();
+        return false;
       }
-      repositionFindMark(); // line commands may have inserted/deleted rows
-    }
-    // marker prefix edits (Top/Bottom of Data) execute on the same Enter
-    if (!panel.getTopMarkEdit().isEmpty() || !panel.getBotMarkEdit().isEmpty()) {
-      PrefixEngine.Result mr = prefixEngine.applyMarkers(buf, panel.getTopMarkEdit(), panel.getBotMarkEdit(), teAreaRows());
-      if (mr.locked) { // VIEW: rifiutato, la marca resta per la correzione
-        lock.lock("read-only VIEW");
-        panel.setKeyboardLocked(true);
-        say(mr.message, true);
+      // =COLS> line commands (D/DELETE) typed on the virtual rows
+      String rulerErr = foldRuler();
+      if (!rulerErr.isEmpty()) {
+        say(rulerErr, true);
+        panel.requestFocusInWindow();
+        return false;
+      }
+      // =BNDS> line commands (D/DELETE) typed on the virtual rows
+      String bndsErr = foldBnds();
+      if (!bndsErr.isEmpty()) {
+        say(bndsErr, true);
+        panel.requestFocusInWindow();
+        return false;
+      }
+      // =MASK> line commands (D/DELETE) typed on the virtual row
+      String maskErr = foldMask();
+      if (!maskErr.isEmpty()) {
+        say(maskErr, true);
+        panel.requestFocusInWindow();
+        return false;
+      }
+      // Enter confirms the mask text (draft -> defined), like ISPF
+      buf.getProfile().mask.commit();
+      // pending prefixes are executed first (ISPF order), then primary; marks still
+      // waiting for a target (or a partner mark) stay in the prefix area
+      if (!panel.getPrefixEdits().isEmpty()) {
+        PrefixEngine.Result r = prefixEngine.apply(buf, new HashMap<>(panel.getPrefixEdits()),
+            splitRow(), panel.getGridCol(), teAreaRows());
+        panel.getPrefixEdits().clear();
+        panel.getPrefixEdits().putAll(r.pending);
+        rerouteHiddenPending(); // waiting marks on hidden rows go back to their message row
+        resyncHiddenCursor();
         frame.refreshHeader(buf);
         panel.repaint();
-        panel.requestFocusInWindow();
-        return;
+        if (r.halted) { // bad cell: nothing ran, every mark stays for fixing
+          say(r.message, true);
+          panel.requestFocusInWindow();
+          return false;
+        }
+        if (!r.pending.isEmpty()) waitMsg = r.message;
+        if (r.cursorRow >= 0) {
+          if (r.caretOnMask) caretOnMaskRow(r.cursorRow, r.cursorCol);
+          else if (r.caretOnTabs) caretOnTabsRow(r.cursorRow, r.cursorCol);
+          else if (r.caretOnBnds) caretOnBndsRow(r.cursorRow, r.cursorCol);
+          else syncGridCursor(r.cursorRow, r.cursorCol);
+        }
+        repositionFindMark(); // line commands may have inserted/deleted rows
       }
-      if (!mr.ok) { say(mr.message, true); frame.refreshHeader(buf); panel.repaint(); panel.requestFocusInWindow(); return; }
-      panel.setTopMarkEdit(""); panel.setBotMarkEdit("");
-      syncMarkerCursor();
-      repositionFindMark(); // I[n] at Top/Bottom shifts the rows
+      // marker prefix edits (Top/Bottom of Data) execute on the same Enter
+      if (!panel.getTopMarkEdit().isEmpty() || !panel.getBotMarkEdit().isEmpty()) {
+        PrefixEngine.Result mr = prefixEngine.applyMarkers(buf, panel.getTopMarkEdit(), panel.getBotMarkEdit(), teAreaRows());
+        if (mr.locked) { // VIEW: rifiutato, la marca resta per la correzione
+          lock.lock("read-only VIEW");
+          panel.setKeyboardLocked(true);
+          say(mr.message, true);
+          frame.refreshHeader(buf);
+          panel.repaint();
+          panel.requestFocusInWindow();
+          return false;
+        }
+        if (!mr.ok) { say(mr.message, true); frame.refreshHeader(buf); panel.repaint(); panel.requestFocusInWindow(); return false; }
+        panel.setTopMarkEdit(""); panel.setBotMarkEdit("");
+        syncMarkerCursor();
+        repositionFindMark(); // I[n] at Top/Bottom shifts the rows
+      }
     }
     String hi = tryHiLite(c);
     if (hi != null) {
@@ -1654,7 +1734,7 @@ public class EditController {
       say(hi, false);
       frame.setStatus(hi);
       caretToCommand();
-      return;
+      return true;
     }
     // TREE / JTREE open a window with the PERFORM call tree
     Handled tr = tryTree(c);
@@ -1663,7 +1743,7 @@ public class EditController {
       say(tr.message, !tr.ok);
       frame.setStatus(tr.message, !tr.ok);
       caretToCommand();
-      return;
+      return false; // a window command ends the sequence
     }
     // STRUCT / STRUCTURE show the record layout of a COBOL copybook
     Handled st = tryStructure(c);
@@ -1672,48 +1752,49 @@ public class EditController {
       say(st.message, !st.ok);
       frame.setStatus(st.message, !st.ok);
       caretToCommand();
-      return;
+      return false; // a window command ends the sequence
     }
     // HELP/? shows the key-help popup (same as F1) instead of a long status message
     if (verb.equals("HELP") || verb.equals("?")) {
       frame.setCmdRow("", frame.getScrollText());
       caretToCommand();
       help();
-      return;
+      return false; // a modal command ends the sequence
     }
     // MODEL [n|CxR] changes the terminal size after startup, exactly like
     // --model but live; the Screen menu follows and the chosen size persists.
     if (verb.equals("MODEL")) {
       applyModelCommand(PrimaryParser.parse(c));
-      return;
+      return false;
     }
     // START [FB [n]] [charset]: un nuovo tab vuoto in questa finestra, che
     // eredita formato, LRECL e charset dal tab attivo (comando di finestra
     // come MODEL, non del buffer).
     if (verb.equals("START")) {
       startCommand(PrimaryParser.parse(c));
-      return;
+      return false; // a new tab: the remaining commands would hit another buffer
     }
-    // EDIT/VIEW [path] [CHARSET nome]: un altro file in un tab, come la
-    // sessione annidata di ISPF (qui la pila delle sessioni e' la barra tab).
+    // EDIT/VIEW [path] [V|VB|F|FB][n] [CHARSET nome]: un altro file in un tab,
+    // come la sessione annidata di ISPF (qui la pila e' la barra dei tab).
     if (verb.equals("EDIT") || verb.equals("VIEW")) {
       editViewCommand(PrimaryParser.parse(c), verb.equals("VIEW"));
-      return;
+      return false; // the active buffer changes: stop here
     }
     // COMPARE [path]: diff di sola lettura fra il tab attivo e un file, con il
     // formato (testo/fixed), l'LRECL e il charset di lettura del tab.
     if (verb.equals("COMPARE")) {
       compareCommand(PrimaryParser.parse(c));
-      return;
+      return false; // a modal window ends the sequence
     }
     // REDO (estensione del clone, ISPF non lo ha): stesso percorso di Ctrl+Y,
     // con denyIfView e afterUndoRedo. Il motore lo riconosce comunque come
     // fallback testabile, ma qui serve il refresh della griglia e del titolo.
     if (verb.equals("REDO")) {
       frame.setCmdRow("", frame.getScrollText());
+      boolean editable = buf.isEdit();
       doRedo();
       caretToCommand();
-      return;
+      return editable; // VIEW: REDO is denied and the keyboard is locked
     }
     int oldTop = buf.getTopLine(), oldLeft = buf.getLeftCol();
     int execWidth = Math.max(10, panel.visibleCols());
@@ -1730,6 +1811,9 @@ public class EditController {
     frame.setCmdRow("", frame.getScrollText());
     if (c.isEmpty()) panel.requestFocusInWindow(); // nothing typed: only the pending marks ran
     else caretToCommand();                        // the command is consumed: cursor on the command row
+    // a failed segment (invalid command/operand), END/CANCEL and a VIEW denial
+    // stop the sequence: the next command would run on a half-done state
+    return o.ok && !o.requestExit && !o.cancelExit && !o.locked;
   }
 
   /**
@@ -1806,19 +1890,22 @@ public class EditController {
     panel.requestFocusInWindow();
   }
 
-  /** CUT/PASTE from the command row: their marks are consumed here, not run in place. */
-  private void handleClipCommand(String cmd, String verb) {
+  /**
+   * CUT/PASTE from the command row: their marks are consumed here, not run in
+   * place. @return true when the command succeeded (a sequence may continue)
+   */
+  private boolean handleClipCommand(String cmd, String verb) {
     if (verb.equals("PASTE") && denyIfView("PASTE")) {
       frame.setCmdRow("", frame.getScrollText());
       caretToCommand();
-      return;
+      return false;
     }
     String gapErr = foldGaps(); // message-row marks become regular prefix marks
     if (!gapErr.isEmpty()) {
       say(gapErr, true);
       frame.setStatus(gapErr, true);
       panel.requestFocusInWindow();
-      return;
+      return false;
     }
     // A/B targets on Top/Bottom of Data are folded inside runClip, after the
     // pending block has been closed: the marker edits stay put when PASTE fails.
@@ -1838,6 +1925,7 @@ public class EditController {
     panel.repaint();
     say(res.message, !res.ok);
     frame.setStatus(res.message, !res.ok); // keep the error colour (say would be reset)
+    return res.ok;
   }
 
   private static final class ClipResult { boolean ok; String message = ""; int cursorRow = -1; }
@@ -1886,24 +1974,24 @@ public class EditController {
    * COPY dalla command row: le marche A/B vengono consumate qui, non eseguite
    * in place. Come PASTE, un errore lascia le marche per la correzione.
    */
-  private void handleCopyCommand(String cmd) {
+  private boolean handleCopyCommand(String cmd) {
     if (denyIfView("COPY")) {
       frame.setCmdRow("", frame.getScrollText());
       caretToCommand();
-      return;
+      return false;
     }
     String gapErr = foldGaps();
     if (!gapErr.isEmpty()) {
       say(gapErr, true);
       frame.setStatus(gapErr, true);
       panel.requestFocusInWindow();
-      return;
+      return false;
     }
     CopyResult res = runCopy(cmd);
     if (res.cancelled) {
       frame.setCmdRow("", frame.getScrollText());
       caretToCommand();
-      return;
+      return false;
     }
     if (res.ok) {
       panel.getPrefixEdits().clear();
@@ -1919,6 +2007,7 @@ public class EditController {
     panel.repaint();
     say(res.message, !res.ok);
     frame.setStatus(res.message, !res.ok);
+    return res.ok;
   }
 
   private static final class CopyResult {
@@ -1999,19 +2088,19 @@ public class EditController {
    * CREATE/REPLACE dalla command row: le marche C/CC/M/MM vengono consumate
    * qui. Un errore lascia le marche per la correzione, un successo le toglie.
    */
-  private void handleCreateCommand(String cmd, boolean replace) {
+  private boolean handleCreateCommand(String cmd, boolean replace) {
     String gapErr = foldGaps();
     if (!gapErr.isEmpty()) {
       say(gapErr, true);
       frame.setStatus(gapErr, true);
       panel.requestFocusInWindow();
-      return;
+      return false;
     }
     CreateResult res = runCreate(cmd, replace);
     if (res.cancelled) {
       frame.setCmdRow("", frame.getScrollText());
       caretToCommand();
-      return;
+      return false;
     }
     if (res.ok) {
       panel.getPrefixEdits().clear();
@@ -2027,6 +2116,7 @@ public class EditController {
     panel.repaint();
     say(res.message, !res.ok);
     frame.setStatus(res.message, !res.ok);
+    return res.ok;
   }
 
   private static final class CreateResult {
@@ -2125,15 +2215,15 @@ public class EditController {
       return res;
     }
 
-    List<String> texts = new ArrayList<>(sel.rows.size());
-    int first = Integer.MAX_VALUE, last = -1;
-    for (int row : sel.rows) {
-      texts.add(buf.text(row));
-      first = Math.min(first, row);
-      last = Math.max(last, row);
-    }
+    final List<Integer> rows = sel.rows;
+    final int first = sel.firstRow();
+    Iterable<String> texts = () -> new java.util.Iterator<String>() {
+      private int i;
+      @Override public boolean hasNext() { return i < rows.size(); }
+      @Override public String next() { return buf.text(rows.get(i++)); }
+    };
     try {
-      CreateService.write(target, replace, texts, textCs, fixedCs,
+      CreateService.write(target, replace, texts, rows.size(), textCs, fixedCs,
           fixed ? buf.getLrecl() : 0);
     } catch (java.nio.file.FileAlreadyExistsException e) {
       res.message = "CREATE: " + name + " already exists (use REPLACE)";
@@ -2144,12 +2234,12 @@ public class EditController {
     }
 
     int cursor = -1;
-    if (sel.move && !sel.rows.isEmpty()) {
-      removeSelectedRows(sel.rows);
+    if (sel.move && !rows.isEmpty()) {
+      removeSelectedRows(rows);
       cursor = Math.max(0, Math.min(first, buf.size() - 1));
     }
     res.ok = true;
-    int n = texts.size();
+    int n = rows.size();
     res.cursorRow = cursor;
     res.message = n + (n == 1 ? " line" : " lines")
         + (sel.move ? " moved to " : " written to ") + name;
@@ -2502,6 +2592,20 @@ public class EditController {
     // row labels and padding instead).
     bindChromeCtrl(f, KeyEvent.VK_HOME, "cHomeCtrl", () -> gotoCommand());
     bindChromeCtrl(f, KeyEvent.VK_END, "cEndCtrl", () -> frame.commandCaretToEnd());
+    // Ctrl+Shift+End: like Shift+End, select the whole logical command up to
+    // the position after its last character (the native binding would select
+    // the row labels and padding too).
+    int[] endSelectMasks = { java.awt.event.InputEvent.CTRL_DOWN_MASK | java.awt.event.InputEvent.SHIFT_DOWN_MASK,
+        java.awt.event.InputEvent.META_DOWN_MASK | java.awt.event.InputEvent.SHIFT_DOWN_MASK };
+    for (int mask : endSelectMasks) {
+      String key = "cSelEndCtrl" + mask;
+      im.put(KeyStroke.getKeyStroke(KeyEvent.VK_END, mask), key);
+      am.put(key, new AbstractAction() {
+        @Override public void actionPerformed(java.awt.event.ActionEvent e) {
+          chromeAct(() -> frame.commandSelectToEnd());
+        }
+      });
+    }
     im.put(KeyStroke.getKeyStroke(KeyEvent.VK_TAB, 0), "cTab");
     am.put("cTab", new AbstractAction() {
       @Override public void actionPerformed(java.awt.event.ActionEvent e) { chromeTab(false); }
@@ -2831,7 +2935,7 @@ public class EditController {
     showHelp(HelpText.aboutTitle(), HelpText.aboutBody());
   }
   private void showHelp(String title, String body) {
-    AppIcon.message(frame, title, body, JOptionPane.INFORMATION_MESSAGE);
+    HelpWindow.show(frame, title, body);
   }
   /**
    * END/F3: with one tab it closes the window as before. With several tabs it
@@ -3218,7 +3322,7 @@ public class EditController {
     int r = primaryEngine.hitRow(buf);
     int c = primaryEngine.findCol, len = primaryEngine.findLen;
     if (r < 0 || r >= buf.size() || c < 0 || len <= 0) { panel.clearFindMark(); return; }
-    panel.setFindMark(RectMark.of(r, c, r, c + len - 1), panel.isFindMarkChange());
+    panel.setFindMark(RectMark.cells(r, c, r, c + len - 1), panel.isFindMarkChange());
   }
 
   /** Single-hit FIND: block cursor to match start, match highlighted with the
@@ -3241,7 +3345,7 @@ public class EditController {
     panel.setGridRow(r);
     // CHANGE/RCHANGE leave the cursor at the END of the new text, mark still on it
     panel.setGridCol(primaryEngine.cursorAtEnd ? c + len : c);
-    panel.setFindMark(RectMark.of(r, c, r, c + len - 1), primaryEngine.isChangePending());
+    panel.setFindMark(RectMark.cells(r, c, r, c + len - 1), primaryEngine.isChangePending());
     panel.repaint();
   }
 
@@ -3249,7 +3353,7 @@ public class EditController {
   private void restorePendingMark() {
     int r = primaryEngine.hitRow(buf), c = primaryEngine.findCol, len = primaryEngine.findLen;
     if (c < 0 || r < 0 || r >= buf.size() || len <= 0) return;
-    panel.setFindMark(RectMark.of(r, c, r, c + len - 1), true);
+    panel.setFindMark(RectMark.cells(r, c, r, c + len - 1), true);
   }
 
   /** Cursor move: drop selection + its mark, then restore the pending change mark. */
@@ -3416,7 +3520,7 @@ public class EditController {
     Path p = Path.of(d.getDirectory(), d.getFile());
     String err = openInThisWindow(p);
     if (OPEN_CANCELLED.equals(err)) return;
-    say(err, err != null);
+    if (err != null) say(err, true);
   }
 
   /**
@@ -3440,7 +3544,7 @@ public class EditController {
     try {
       // un file gia' in EDIT in un altro tab non si apre una seconda volta:
       // si porta davanti quel tab (una VIEW resta sempre possibile)
-      Tab editing = editingTab(p, active);
+      Tab editing = special != null && special.view ? null : editingTab(p, active);
       if (editing != null) {
         switchTab(editing);
         return "Already open for EDIT - switched to its tab";
@@ -3494,7 +3598,8 @@ public class EditController {
       panel.repaint();
       panel.requestFocusInWindow();
       syncTabBar(); // Replace cambia nome e path del tab (etichetta e tooltip)
-      return openNote("Opened " + p.getFileName(), special);
+      say(openNote("Opened " + p.getFileName(), special), false);
+      return null;
     } catch (IOException ex) {
       return "Open failed: " + ex.getMessage();
     }
@@ -3651,38 +3756,29 @@ public class EditController {
    * <i>Open...</i>: tab corrente se vuoto e pulito, altrimenti nuovo tab.
    */
   private void openPathSpecial(Path p, OpenSpecialOptions options) {
-    if (options == null || !options.view) {
-      Tab editing = editingTab(p, null);
-      if (editing != null) {
-        switchTab(editing);
-        say("Already open for EDIT - switched to its tab", true);
-        return;
-      }
-    }
-    if (openInCurrentWindow(file != null, buf.size(), buf.isDirty())) {
-      String err = openInThisWindow(p, options);
-      if (OPEN_CANCELLED.equals(err)) return;
-      say(err, err != null);
-      return;
-    }
-    String err = openInNewTab(p, options);
+    boolean view = options != null && options.view;
+    if (sameModeOpen(p, view)) return;
+    OpenSpecialOptions opts = viewOverEdit(p, view, options);
+    String err = openInCurrentWindow(file != null, buf.size(), buf.isDirty())
+        ? openInThisWindow(p, opts) : openInNewTab(p, opts);
     if (OPEN_CANCELLED.equals(err)) return;
-    say(err, err != null);
+    if (err != null) say(err, true);
   }
 
   /**
-   * {@code EDIT}/{@code VIEW} {@code [path] [CHARSET nome]} dalla command row:
-   * apre un altro file in un tab, come la sessione annidata di ISPF (la pila
-   * delle sessioni qui e' la barra dei tab). Il path relativo parte dalla
-   * directory del tab attivo (home quando il tab non ha un file); un operando
-   * che e' una directory apre il pannello <i>Open Special</i> su quella
-   * directory; un path inesistente produce un messaggio e nessun tab.
+   * {@code EDIT}/{@code VIEW} {@code [path] [V|VB|F|FB][n] [CHARSET nome]}
+   * dalla command row: apre un altro file in un tab, come la sessione annidata
+   * di ISPF (la pila delle sessioni qui e' la barra dei tab). Il path relativo
+   * parte dalla directory del tab attivo (home quando il tab non ha un file);
+   * un operando che e' una directory apre il pannello <i>Open Special</i> su
+   * quella directory; un path inesistente produce un messaggio e nessun tab.
    *
-   * <p>Il charset esplicito e' testuale (lettura e scrittura del nuovo tab).
-   * Senza {@code CHARSET} si eredita quello del tab attivo se e' ancora
-   * ammesso per il testo, altrimenti l'attivo di <i>Charset File</i>: un tab a
-   * record fissi puo' avere un EBCDIC in {@code charsetSave}, che non va
-   * ereditato da un file di testo.
+   * <p>Formato, LRECL e regole del charset sono quelli di {@code START}, ma
+   * senza formato il comando resta testuale (non eredita i record fissi del
+   * tab attivo). Senza {@code CHARSET} il charset ereditato viene rivalidato:
+   * per il testo e' quello del tab attivo se ancora ammesso, altrimenti
+   * l'attivo di <i>Charset File</i>; per i fixed il charset di lettura del tab
+   * se e' fixed, altrimenti l'attivo di <i>Charset File</i>.
    */
   private void editViewCommand(PrimaryParser.Cmd p, boolean view) {
     frame.setCmdRow("", frame.getScrollText());
@@ -3692,8 +3788,14 @@ public class EditController {
       caretToCommand();
       return;
     }
+    EditSpec.Resolved resolved = spec.resolve(textOpenCharset().name(), fixedOpenCharset());
+    if (!resolved.ok()) {
+      say(resolved.error, true);
+      caretToCommand();
+      return;
+    }
     if (spec.path == null) {
-      openPicked(view, startDir(), spec);
+      openPicked(view, startDir(), resolved);
       return;
     }
     Path path = PathRef.resolve(spec.path, PathRef.baseFor(file));
@@ -3703,7 +3805,7 @@ public class EditController {
       return;
     }
     if (Files.isDirectory(path)) {
-      openPicked(view, path.toString(), spec);
+      openPicked(view, path.toString(), resolved);
       return;
     }
     if (!Files.exists(path)) {
@@ -3711,21 +3813,31 @@ public class EditController {
       caretToCommand();
       return;
     }
-    openWithRule(path, spec);
+    openWithRule(path, resolved, view);
+  }
+
+  /**
+   * Charset ereditato da un {@code EDIT}/{@code VIEW} a record fissi senza
+   * {@code CHARSET}: il charset di lettura del tab attivo quando e' fixed,
+   * altrimenti l'attivo di <i>Charset File</i>, come {@code START}.
+   */
+  private String fixedOpenCharset() {
+    return buf.isFixedLrecl() ? buf.getReadCharset() : charsetSave;
   }
 
   /**
    * Pannello <i>Open Special</i> per {@code EDIT}/{@code VIEW} senza operando
    * (o con una directory): la casella <i>View</i> parte selezionata per il
-   * comando {@code VIEW} e il charset iniziale e' quello richiesto con
-   * {@code CHARSET}, altrimenti {@link #textOpenCharset()}.
+   * comando {@code VIEW}, <i>Fixed</i> e LRECL partono dalle scelte del
+   * comando e il charset iniziale e' quello risolto.
    */
-  private void openPicked(boolean view, String directory, EditSpec spec) {
+  private void openPicked(boolean view, String directory, EditSpec.Resolved resolved) {
     CharsetSelection fileSel = CharsetSelection.load(CharsetContext.FILE);
     CharsetSelection hexSel = CharsetSelection.load(CharsetContext.HEX);
-    String def = spec.charset != null ? spec.charset.name() : textOpenCharset().name();
+    String def = resolved.charset.name();
     OpenSpecialDialog.Result r = OpenSpecialDialog.show(frame, directory, def,
-        fileSel.names(), hexSel.names(), view);
+        fileSel.names(), hexSel.names(), view, resolved.fixed,
+        resolved.fixed ? resolved.lrecl : OpenSpecialOptions.DEFAULT_LRECL);
     if (r == null) return;
     OpenSpecialOptions chosen = r.options;
     // VIEW resta sola lettura anche se la casella viene deselezionata: il
@@ -3743,35 +3855,64 @@ public class EditController {
     openWithRule(r.file, chosen);
   }
 
-  /** Apre il file di un comando EDIT/VIEW con le scelte testuali del comando. */
-  private void openWithRule(Path p, EditSpec spec) {
-    Charset cs = spec.charset != null ? spec.charset : textOpenCharset();
-    openWithRule(p, OpenSpecialOptions.of(false, false, "", cs.name()));
+  /** Apre il file di un comando EDIT/VIEW con formato e charset risolti. */
+  private void openWithRule(Path p, EditSpec.Resolved resolved, boolean view) {
+    OpenSpecialOptions options = OpenSpecialOptions.of(view, resolved.fixed,
+        resolved.fixed ? String.valueOf(resolved.lrecl) : "", resolved.charset.name());
+    if (!options.ok()) {
+      say(Messages.format(options.errorKey, options.errorArg), true);
+      caretToCommand();
+      return;
+    }
+    openWithRule(p, options);
   }
 
   /**
-   * Regola dei tab per {@code EDIT}/{@code VIEW}: un EDIT gia' aperto si
-   * riusa (una VIEW preferisce un tab VIEW dello stesso file, altrimenti si
-   * ferma sul tab EDIT che lo mostra); se non c'e' un tab da riusare, il file
-   * prende il tab attivo quando e' vuoto e pulito ({@link #replaceableTab}),
-   * altrimenti un nuovo tab.
+   * Regola dei tab per {@code EDIT}/{@code VIEW}: lo stesso file non si apre
+   * due volte nello stesso modo (un doppio EDIT o una doppia VIEW sono un
+   * errore e attivano il tab che lo mostra gia'). Una VIEW di un file aperto
+   * in EDIT e' invece permessa: apre un nuovo tab in sola lettura e il
+   * messaggio di apertura avverte che l'altro tab lo sta modificando. Se non
+   * c'e' un duplicato, il file prende il tab attivo quando e' vuoto e pulito
+   * ({@link #replaceableTab}), altrimenti un nuovo tab.
    */
   private void openWithRule(Path p, OpenSpecialOptions options) {
     boolean view = options != null && options.view;
-    Tab existing = view ? viewTab(p) : editingTab(p, null);
-    if (view && existing == null) existing = editingTab(p, null);
-    if (existing != null) {
-      switchTab(existing);
-      say(view ? "Already open - switched to its tab"
-              : "Already open for EDIT - switched to its tab", !view);
-      panel.requestFocusInWindow();
-      return;
-    }
-    String err = replaceableTab(buf, file) ? openInThisWindow(p, options)
-                                           : openInNewTab(p, options);
+    if (sameModeOpen(p, view)) return;
+    OpenSpecialOptions opts = viewOverEdit(p, view, options);
+    String err = replaceableTab(buf, file) ? openInThisWindow(p, opts)
+                                           : openInNewTab(p, opts);
     if (OPEN_CANCELLED.equals(err)) return;
-    say(err, err != null);
-    if (err == null) panel.requestFocusInWindow();
+    if (err != null) say(err, true);
+    else panel.requestFocusInWindow();
+  }
+
+  /**
+   * Doppio dello stesso modo: attiva il tab che mostra gia' il file e lo
+   * segnala come errore. Le VIEW sono confrontate con {@link #viewTab}, gli
+   * EDIT con {@link #editingTab}.
+   *
+   * @return true quando il file era gia' aperto in quel modo
+   */
+  private boolean sameModeOpen(Path p, boolean view) {
+    Tab existing = view ? viewTab(p) : editingTab(p, null);
+    if (existing == null) return false;
+    switchTab(existing);
+    say(view ? "Already open in VIEW - switched to its tab"
+            : "Already open for EDIT - switched to its tab", true);
+    panel.requestFocusInWindow();
+    return true;
+  }
+
+  /**
+   * Avviso della VIEW aperta su un file che un altro tab sta gia' modificando:
+   * l'apertura e' permessa, ma il messaggio dice che esiste gia' una copia in
+   * EDIT. Aggiunge l'avviso alle scelte del pannello, cosi' finisce nel
+   * messaggio di apertura (non in rosso).
+   */
+  private OpenSpecialOptions viewOverEdit(Path p, boolean view, OpenSpecialOptions options) {
+    if (!view || options == null || editingTab(p, null) == null) return options;
+    return options.withWarning("already open for EDIT in another tab");
   }
 
   /** Tab in sola lettura che mostra gia' {@code p} (null se non c'e'). */
@@ -3920,21 +4061,11 @@ public class EditController {
    * behaves exactly like "Open...".
    */
   private void openPath(Path p) {
-    Tab editing = editingTab(p, null);
-    if (editing != null) {
-      switchTab(editing);
-      say("Already open for EDIT - switched to its tab", true);
-      return;
-    }
-    if (openInCurrentWindow(file != null, buf.size(), buf.isDirty())) {
-      String err = openInThisWindow(p);
-      if (OPEN_CANCELLED.equals(err)) return;
-      say(err, err != null);
-      return;
-    }
-    String err = openInNewTab(p);
+    if (sameModeOpen(p, false)) return;
+    String err = openInCurrentWindow(file != null, buf.size(), buf.isDirty())
+        ? openInThisWindow(p) : openInNewTab(p, null);
     if (OPEN_CANCELLED.equals(err)) return;
-    say(err, err != null);
+    if (err != null) say(err, true);
   }
 
   /**
@@ -3957,16 +4088,6 @@ public class EditController {
     frame.refreshHeader(buf);
     panel.repaint();
     return t;
-  }
-
-  /**
-   * Carica un file in un NUOVO tab del terminale corrente (Open/DnD quando il
-   * tab attivo non e' vuoto). Cancel nel popup = nessun tab aggiunto.
-   *
-   * @return null on success, the error text otherwise
-   */
-  private String openInNewTab(Path p) {
-    return openInNewTab(p, null);
   }
 
   /**
@@ -3998,7 +4119,8 @@ public class EditController {
       frame.refreshHeader(buf);
       panel.repaint();
       panel.requestFocusInWindow();
-      return openNote("Opened " + p.getFileName(), special);
+      say(openNote("Opened " + p.getFileName(), special), false);
+      return null;
     } catch (IOException ex) {
       return "Open failed: " + ex.getMessage();
     }
@@ -4034,13 +4156,49 @@ public class EditController {
     d.setVisible(true);
     if (d.getFile() == null || d.getFile().isEmpty())
       return new SaveResult(false, "Save As cancelled - the file was not written");
+    Path target = Path.of(d.getDirectory(), d.getFile());
+    String name = target.getFileName() == null ? target.toString()
+        : target.getFileName().toString();
+    if (Files.isDirectory(target))
+      return new SaveResult(false, "Not a file: " + target);
+    // Lo stesso file gia' in EDIT in un altro tab o in un'altra finestra non
+    // va sovrascritto da qui: l'altra copia resterebbe con un contenuto
+    // diverso da quello su disco (e il suo sensore chiederebbe un reload).
+    Tab other = editingTab(target, active);
+    if (other != null)
+      return new SaveResult(false, "Target is open for EDIT in another tab: " + name);
+    // Riscrivere il file gia' legato a questo tab e' un SAVE con un altro nome
+    // (il controllo delle modifiche esterne resta in doSave): non lo si rifiuta
+    // solo perche' un'altra finestra lo ha aperto, come non lo rifiuta SAVE.
+    Path targetIdentity = FileStamp.identity(target);
+    Path mine = active != null && active.identity != null ? active.identity
+        : (file == null ? null : FileStamp.identity(file));
+    if (openFiles != null && targetIdentity != null && !targetIdentity.equals(mine)
+        && !openFiles.otherOwners(targetIdentity).isEmpty())
+      return new SaveResult(false, "Target is open for EDIT in another window: " + name);
+    Path oldFile = file;
+    String oldName = buf.getDatasetName();
     Path oldIdentity = active == null ? null : active.identity;
-    file = Path.of(d.getDirectory(), d.getFile());
+    file = target;
     buf.setDatasetName(file.getFileName().toString());
     if (active != null) active.file = file;
     retrackTab(active, oldIdentity); // nuovo path: impronta e sensore sul file scelto
     syncTabBar(); // nuovo nome e path anche nel tab (tooltip)
-    return doSave();
+    SaveResult result = doSave();
+    if (!result.ok) {
+      // Un Save As fallito non deve lasciare il tab legato a un path che non
+      // e' stato scritto: si torna al file precedente (identita', stampa,
+      // sensore e nome del tab compresi).
+      Path newIdentity = FileStamp.identity(file);
+      file = oldFile;
+      buf.setDatasetName(oldName);
+      if (active != null) active.file = oldFile;
+      retrackTab(active, newIdentity);
+      syncTabBar();
+      frame.refreshHeader(buf);
+      panel.repaint();
+    }
+    return result;
   }
 
   // ---- grid key handling ----
@@ -5185,11 +5343,12 @@ public class EditController {
 
   /**
    * Ctrl+Home / Ctrl+End: il cursore va al primo carattere non blank della riga
-   * (colonna 1 se la riga e' di soli blank) o all'ultimo non blank (l'ultimo
-   * carattere se la riga e' di soli blank). Shift estende il rettangolo.
+   * (colonna 1 se la riga e' di soli blank) o <b>subito dopo l'ultimo
+   * carattere</b> ({@code text.length()}), come in un text editor. Shift
+   * estende la selezione fino a quella posizione.
    */
   private void lineEdge(boolean begin, boolean extend) {
-    textMove(extend, t -> begin ? WordNav.beginOfLine(t) : WordNav.endOfLine(t));
+    textMove(extend, t -> begin ? WordNav.beginOfLine(t) : WordNav.afterLastChar(t));
   }
 
   /**
@@ -5300,6 +5459,7 @@ public class EditController {
     boolean excludeFormal = panel.isNullsOn();
     rectClip = SelectionBlock.copy(buf, panel.getSelection(), excludeFormal);
     SysClip.write(RectBlock.toText(rectClip)); // system first, internal kept as fallback
+    SysClip.writePrimary(RectBlock.toText(rectClip)); // X11: middle click pastes it too
     Selection sel = panel.getSelection();
     if (sel.isBlock()) {
       int[] n = sel.bounds();
@@ -5315,6 +5475,7 @@ public class EditController {
     boolean excludeFormal = panel.isNullsOn();
     rectClip = SelectionBlock.copy(buf, panel.getSelection(), excludeFormal);
     SysClip.write(RectBlock.toText(rectClip));
+    SysClip.writePrimary(RectBlock.toText(rectClip)); // X11: middle click pastes it too
     SelectionBlock.cut(buf, panel.getSelection(), excludeFormal);
     panel.clearSelection();
     frame.refreshHeader(buf);
@@ -5356,9 +5517,23 @@ public class EditController {
   }
 
   private void rectPaste() {
+    rectPaste(false);
+  }
+
+  /**
+   * Incolla gli appunti sulla cella del cursore.
+   *
+   * @param primaryFirst true per il tasto centrale: prima la selezione PRIMARY
+   *                     di X11, poi la CLIPBOARD (nulla da incollare se sono
+   *                     entrambe vuote); false per {@code Ctrl+V}/{@code PASTE},
+   *                     che leggono solo la CLIPBOARD
+   */
+  private void rectPaste(boolean primaryFirst) {
     if (denyIfView("PASTE")) return;
     // system clipboard wins (cross-application); internal is the fallback
-    String sys = SysClip.read();
+    String sys = primaryFirst
+        ? SysClip.pick(SysClip.readPrimary(), SysClip.read())
+        : SysClip.read();
     List<String> data = (sys != null && !sys.isEmpty()) ? RectBlock.parseText(sys) : rectClip;
     if (data.isEmpty()) { say("Clipboard empty", true); return; }
     if (panel.isOnTopMarker() || panel.isOnBottomMarker() || panel.isOnRuler() || panel.isOnPlace() || panel.getBelowBottom() > 0 || panel.isInPrefix()) {
@@ -5462,7 +5637,7 @@ public class EditController {
     // Una selezione attiva si elimina davvero (Block: coda a sinistra,
     // Text: righe unite); senza selezione resta la cancellazione di un carattere.
     Selection sel = panel.getSelection();
-    if (sel != null && !sel.isSingleCell() && deleteSelection()) return;
+    if (sel != null && !sel.isEmpty() && deleteSelection()) return;
     panel.clearSelection();
     // VIEW: le celle dati sono protette (il prefisso, sopra, resta scrivibile)
     if (!buf.isEdit()) { keyboardLock("read-only VIEW"); return; }
@@ -5642,7 +5817,7 @@ public class EditController {
     // Una selezione attiva si elimina davvero (Block: coda a sinistra,
     // Text: righe unite); senza selezione resta la cancellazione di un carattere.
     Selection sel = panel.getSelection();
-    if (sel != null && !sel.isSingleCell() && deleteSelection()) return;
+    if (sel != null && !sel.isEmpty() && deleteSelection()) return;
     panel.clearSelection();
     if (!buf.isEdit()) { keyboardLock("read-only VIEW"); return; }
     int row = panel.getGridRow(), col = panel.getGridCol();

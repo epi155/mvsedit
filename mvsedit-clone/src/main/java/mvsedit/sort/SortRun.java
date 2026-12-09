@@ -81,13 +81,18 @@ public final class SortRun implements AutoCloseable {
     }
   }
 
-  /** Chiude la scrittura e apre il file per la lettura sequenziale. */
+  /**
+   * Chiude la scrittura. Il canale di lettura non viene aperto qui: un SORT
+   * esterno puo' creare migliaia di run e tenerli aperti tutti insieme
+   * esaurirebbe i descrittori di file. {@link #cursor()} lo apre al momento
+   * del merge, quando i run di un gruppo sono al massimo
+   * {@code ExternalSort.MAX_FANIN}.
+   */
   public void finishWriting() throws IOException {
     if (out == null) return;
     flush();
     out.close();
     out = null;
-    in = FileChannel.open(file, StandardOpenOption.READ);
   }
 
   private void flush() throws IOException {
@@ -110,7 +115,10 @@ public final class SortRun implements AutoCloseable {
 
   /** Cursore di lettura sequenziale; va chiuso. */
   public Cursor cursor() throws IOException {
-    if (in == null) finishWriting();
+    if (out != null) finishWriting();
+    if (closed) throw new IOException("sort run closed");
+    if (in == null || !in.isOpen())
+      in = FileChannel.open(file, StandardOpenOption.READ);
     return new Cursor(in, key, fieldCount, withKeys, written);
   }
 

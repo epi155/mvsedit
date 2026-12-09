@@ -51,9 +51,14 @@ class InstallIntegrationIT {
         assertTrue(mimeapps.contains(type + "=mvsedit.desktop"), mimeapps);
       assertTrue(Files.exists(installDir.resolve("install.properties")));
 
-      // uninstall
+      // uninstall: solo i file dell'installazione spariscono; il file
+      // dell'utente resta, quindi la cartella non viene cancellata
       Installer.run(new String[]{"--dir", installDir.toString(), "--yes", "--console", "--uninstall"});
-      assertFalse(Files.exists(installDir));
+      assertTrue(Files.exists(keep), "il file dell'utente non va toccato");
+      assertFalse(Files.exists(installDir.resolve("mvsedit-clone-1.0.0-B2-SNAPSHOT.jar")));
+      assertFalse(Files.exists(installDir.resolve("ispf-e-128.png")));
+      assertFalse(Files.exists(installDir.resolve("install.properties")));
+      assertFalse(Files.exists(script));
       assertFalse(Files.exists(home.resolve(".local/share/applications/mvsedit.desktop")));
     } finally {
       System.setProperty("user.home", oldHome);

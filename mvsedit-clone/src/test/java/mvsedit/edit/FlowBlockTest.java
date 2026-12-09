@@ -18,24 +18,24 @@ public class FlowBlockTest {
 
   @Test public void copyTakesTheFirstAndLastRowPartially() {
     Buffer b = buf("abcdef", "ghij", "klmnop");
-    FlowMark m = FlowMark.of(0, 2, 2, 3);
+    FlowMark m = FlowMark.cells(0, 2, 2, 3);
     assertEquals(Arrays.asList("cdef", "ghij", "klmn"), FlowBlock.copy(b, m));
   }
 
   @Test public void copyIsTheSameBackwards() {
     Buffer b = buf("abcdef", "ghij", "klmnop");
     assertEquals(Arrays.asList("cdef", "ghij", "klmn"),
-        FlowBlock.copy(b, FlowMark.of(2, 3, 0, 2)));
+        FlowBlock.copy(b, FlowMark.cells(2, 3, 0, 2)));
   }
 
   @Test public void copyNeverPadsShortRows() {
     Buffer b = buf("ab", "", "cdef");
-    assertEquals(Arrays.asList("b", "", "cd"), FlowBlock.copy(b, FlowMark.of(0, 1, 2, 1)));
+    assertEquals(Arrays.asList("b", "", "cd"), FlowBlock.copy(b, FlowMark.cells(0, 1, 2, 1)));
   }
 
   @Test public void cutBlanksTheCellsAndKeepsTheRows() {
     Buffer b = buf("abcdef", "ghij", "klmnop");
-    FlowBlock.cut(b, FlowMark.of(0, 2, 2, 3));
+    FlowBlock.cut(b, FlowMark.cells(0, 2, 2, 3));
     assertEquals(3, b.size());
     assertEquals("ab    ", b.line(0).getText());
     assertEquals("    ", b.line(1).getText());
@@ -44,13 +44,13 @@ public class FlowBlockTest {
 
   @Test public void cutNeverSplitsASurrogatePair() {
     Buffer b = buf("a\uD83D\uDE00b");
-    FlowBlock.cut(b, FlowMark.of(0, 1, 0, 1));
+    FlowBlock.cut(b, FlowMark.cells(0, 1, 0, 1));
     assertEquals("a  b", b.line(0).getText());
   }
 
   @Test public void selectionBytesCountsOneNewlinePerRow() {
     Buffer b = buf("abc", "de");
-    FlowMark m = FlowMark.of(0, 0, 1, 1);
+    FlowMark m = FlowMark.cells(0, 0, 1, 1);
     assertEquals(3 + 1 + 2 + 1, FlowBlock.selectionBytes(b, m));
   }
 
@@ -69,19 +69,19 @@ public class FlowBlockTest {
 
   @Test public void deleteSameRowRemovesTheRange() {
     Buffer b = buf("abcdef");
-    DeleteResult r = FlowBlock.delete(b, FlowMark.of(0, 1, 0, 4));
+    DeleteResult r = FlowBlock.delete(b, FlowMark.cells(0, 1, 0, 4));
     assertTrue(r.ok);
     assertEquals("af", b.line(0).getText());
     assertEquals(0, r.row);
     assertEquals(1, r.col);
     b = buf("abcdef");
-    FlowBlock.delete(b, FlowMark.of(0, 4, 0, 1)); // backwards
+    FlowBlock.delete(b, FlowMark.cells(0, 4, 0, 1)); // backwards
     assertEquals("af", b.line(0).getText());
   }
 
   @Test public void deleteAcrossRowsJoinsTheLines() {
     Buffer b = buf("abcdef", "ghij", "klmnop");
-    DeleteResult r = FlowBlock.delete(b, FlowMark.of(0, 2, 2, 3));
+    DeleteResult r = FlowBlock.delete(b, FlowMark.cells(0, 2, 2, 3));
     assertTrue(r.ok);
     assertEquals(1, b.size());
     assertEquals("abop", b.line(0).getText());
@@ -89,16 +89,31 @@ public class FlowBlockTest {
     assertEquals(2, r.col);
   }
 
+  @Test public void anEndAtTheNextRowStartCopiesTheLineBreak() {
+    Buffer b = buf("abc", "ghi");
+    // boundaries (0,1)..(1,0): the selected cells are "bc" plus the line break,
+    // no cell of the second row
+    assertEquals(Arrays.asList("bc", ""), FlowBlock.copy(b, FlowMark.of(0, 1, 1, 0)));
+  }
+
+  @Test public void deleteOfAnEndAtTheNextRowStartKeepsTheNextRow() {
+    Buffer b = buf("abc", "ghi");
+    DeleteResult r = FlowBlock.delete(b, FlowMark.of(0, 1, 1, 0));
+    assertTrue(r.ok);
+    assertEquals(1, b.size());
+    assertEquals("aghi", b.line(0).getText(), "the second row survives, joined to the first");
+  }
+
   @Test public void deleteRemovesTheEmptyRowsInTheMiddle() {
     Buffer b = buf("abc", "", "def");
-    FlowBlock.delete(b, FlowMark.of(0, 1, 2, 1));
+    FlowBlock.delete(b, FlowMark.cells(0, 1, 2, 1));
     assertEquals(1, b.size());
     assertEquals("af", b.line(0).getText());
   }
 
   @Test public void deleteParkTheCaretWhenTheEndIsPastTheText() {
     Buffer b = buf("abc", "de");
-    FlowBlock.delete(b, FlowMark.of(0, 1, 1, 99));
+    FlowBlock.delete(b, FlowMark.cells(0, 1, 1, 99));
     assertEquals(1, b.size());
     assertEquals("a", b.line(0).getText());
   }
@@ -116,14 +131,14 @@ public class FlowBlockTest {
 
   @Test public void deleteNeverSplitsASurrogatePair() {
     Buffer b = buf("a\uD83D\uDE00b");
-    FlowBlock.delete(b, FlowMark.of(0, 1, 0, 1));
+    FlowBlock.delete(b, FlowMark.cells(0, 1, 0, 1));
     assertEquals("ab", b.line(0).getText());
   }
 
   @Test public void aFixedMergeOverLreclIsRefusedWithoutChanges() {
     Buffer b = buf("ABCDE", "FGHIJ");
     b.setFixedLrecl(5);
-    DeleteResult r = FlowBlock.delete(b, FlowMark.of(0, 4, 1, 0));
+    DeleteResult r = FlowBlock.delete(b, FlowMark.cells(0, 4, 1, 0));
     assertFalse(r.ok);
     assertTrue(r.message.contains("FIXED record"), r.message);
     assertEquals(2, b.size());
@@ -135,7 +150,7 @@ public class FlowBlockTest {
   @Test public void aFixedMergeThatFitsIsAllowed() {
     Buffer b = buf("ABC", "DEF");
     b.setFixedLrecl(8);
-    DeleteResult r = FlowBlock.delete(b, FlowMark.of(0, 1, 1, 1));
+    DeleteResult r = FlowBlock.delete(b, FlowMark.cells(0, 1, 1, 1));
     assertTrue(r.ok, r.message);
     assertEquals(1, b.size());
     assertEquals("AF", b.line(0).getText());
@@ -144,7 +159,7 @@ public class FlowBlockTest {
   @Test public void deleteIsUndoable() {
     Buffer b = buf("abc", "def");
     b.snapshot(); // baseline
-    FlowBlock.delete(b, FlowMark.of(0, 1, 1, 1));
+    FlowBlock.delete(b, FlowMark.cells(0, 1, 1, 1));
     assertEquals(1, b.size());
     assertTrue(b.undo());
     assertEquals(2, b.size());
@@ -162,8 +177,8 @@ public class FlowBlockTest {
     assertEquals(Arrays.asList("abc", "def"), SelectionBlock.copy(b, text, false));
     Buffer br = buf("abc");
     Buffer bt = buf("abc");
-    assertTrue(SelectionBlock.delete(br, RectMark.of(0, 1, 0, 1)).ok);
-    assertTrue(SelectionBlock.delete(bt, FlowMark.of(0, 1, 0, 1)).ok);
+    assertTrue(SelectionBlock.delete(br, RectMark.cells(0, 1, 0, 1)).ok);
+    assertTrue(SelectionBlock.delete(bt, FlowMark.cells(0, 1, 0, 1)).ok);
     assertEquals("ac", br.line(0).getText());
     assertEquals("ac", bt.line(0).getText());
   }

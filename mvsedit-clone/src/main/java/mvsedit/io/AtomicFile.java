@@ -1,8 +1,11 @@
 package mvsedit.io;
 
 import java.io.*;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -18,13 +21,40 @@ import java.nio.file.StandardCopyOption;
  * <p>Attributes: a new file is created with the usual new-file permissions
  * (0666 masked by the umask: 0644 with the common 022) and an overwritten file
  * keeps the attributes of the file it replaces - see {@link FileAttributes}.
+ *
+ * <p>Encoding: text is encoded with a <b>strict</b> encoder. A character the
+ * chosen charset cannot represent is a save error that leaves the target
+ * untouched, never a silent {@code ?} in the file (the old default of
+ * {@link OutputStreamWriter} replaced it). This is the same rule the fixed
+ * records already followed.
+ *
+ * <p>Symlinks: an existing target is resolved with {@link Path#toRealPath}
+ * first, so a save writes the file the link points to and does not replace the
+ * link itself with a regular file.
  */
 public final class AtomicFile {
   private AtomicFile() {}
 
+  /**
+   * The path a save must really write: an existing target is followed through
+   * symlinks; a missing one resolves its parent (so the temp file lands next to
+   * the real file even when the directory is a link).
+   */
+  public static Path resolved(Path p) {
+    Path abs = p.toAbsolutePath();
+    try {
+      if (Files.exists(abs)) return abs.toRealPath();
+      Path parent = abs.getParent();
+      if (parent != null) return parent.toRealPath().resolve(abs.getFileName());
+    } catch (IOException | RuntimeException ignored) {
+      /* dangling link, exotic provider: keep the path as given */
+    }
+    return abs;
+  }
+
   /** Replace p with bytes; IOException when the file was not fully written. */
   public static void write(Path p, byte[] bytes) throws IOException {
-    Path target = p.toAbsolutePath();
+    Path target = resolved(p);
     Path tmp = FileAttributes.tempFile(target);
     try {
       Files.write(tmp, bytes);
@@ -32,14 +62,12 @@ public final class AtomicFile {
       if (onTmp != bytes.length)
         throw new IOException("short write: " + onTmp + " of " + bytes.length + " bytes");
       FileAttributes.copy(target, tmp); // overwrite: the target keeps its own attributes
-      try {
-        Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-      } catch (AtomicMoveNotSupportedException e) {
-        Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
-      }
+      FileAttributes.force(tmp);
+      commit(tmp, target, true);
       long onTarget = Files.size(target);
       if (onTarget != bytes.length)
         throw new IOException("save incomplete: " + onTarget + " of " + bytes.length + " bytes");
+      FileAttributes.forceDirectory(target);
     } catch (IOException | RuntimeException ex) {
       FileAttributes.deleteQuietly(tmp);
       throw ex;
@@ -55,14 +83,33 @@ public final class AtomicFile {
    * 200 MB {@code byte[]} just to write them out.
    */
   public static void writeText(Path p, Charset cs, Iterable<String> lines) throws IOException {
-    Path target = p.toAbsolutePath();
+    writeText(p, cs, lines, true);
+  }
+
+  /**
+   * Like {@link #writeText(Path, Charset, Iterable)}, with an explicit
+   * {@code replace} flag. With {@code replace=false} the target must not exist:
+   * the move is a hard link ({@code createLink}) that fails atomically with
+   * {@link FileAlreadyExistsException}, so CREATE cannot lose the race against
+   * another writer.
+   */
+  public static void writeText(Path p, Charset cs, Iterable<String> lines, boolean replace)
+      throws IOException {
+    Path target = resolved(p);
     Path tmp = FileAttributes.tempFile(target);
+    Charset charset = cs == null ? java.nio.charset.StandardCharsets.UTF_8 : cs;
     try {
       CountingStream counter = new CountingStream(
           new BufferedOutputStream(Files.newOutputStream(tmp), 1 << 16));
-      try (Writer w = new BufferedWriter(new OutputStreamWriter(counter, cs), 1 << 16)) {
+      try (Writer w = new BufferedWriter(
+          new StrictTextWriter(counter, charset), 1 << 16)) {
+        long row = 0;
         for (String l : lines) {
-          w.write(l == null ? "" : l);
+          String s = l == null ? "" : l;
+          // un terminatore incorporato spezzerebbe la riga alla rilettura:
+          // meglio rifiutare il salvataggio che perdere il testo in silenzio
+          TextRows.check(s, ++row);
+          w.write(s);
           w.write('\n');
         }
       }
@@ -71,14 +118,15 @@ public final class AtomicFile {
       if (onTmp != written)
         throw new IOException("short write: " + onTmp + " of " + written + " bytes");
       FileAttributes.copy(target, tmp); // overwrite: the target keeps its own attributes
-      try {
-        Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-      } catch (AtomicMoveNotSupportedException e) {
-        Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
-      }
+      FileAttributes.force(tmp);
+      commit(tmp, target, replace);
       long onTarget = Files.size(target);
       if (onTarget != written)
         throw new IOException("save incomplete: " + onTarget + " of " + written + " bytes");
+      FileAttributes.forceDirectory(target);
+    } catch (CharacterCodingException ex) {
+      FileAttributes.deleteQuietly(tmp);
+      throw new IOException("character not representable in " + charset.name(), ex);
     } catch (IOException | RuntimeException ex) {
       FileAttributes.deleteQuietly(tmp);
       throw ex;
@@ -93,7 +141,13 @@ public final class AtomicFile {
    */
   public static void writeRecords(Path p, long recordSize, long records,
       Iterable<byte[]> data) throws IOException {
-    Path target = p.toAbsolutePath();
+    writeRecords(p, recordSize, records, data, true);
+  }
+
+  /** Like {@link #writeRecords(Path, long, long, Iterable)}, with {@code replace}. */
+  public static void writeRecords(Path p, long recordSize, long records,
+      Iterable<byte[]> data, boolean replace) throws IOException {
+    Path target = resolved(p);
     Path tmp = FileAttributes.tempFile(target);
     long expected = recordSize * records;
     try {
@@ -114,17 +168,44 @@ public final class AtomicFile {
       if (onTmp != expected)
         throw new IOException("short write: " + onTmp + " of " + expected + " bytes");
       FileAttributes.copy(target, tmp);
-      try {
-        Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-      } catch (AtomicMoveNotSupportedException e) {
-        Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
-      }
+      FileAttributes.force(tmp);
+      commit(tmp, target, replace);
       long onTarget = Files.size(target);
       if (onTarget != expected)
         throw new IOException("save incomplete: " + onTarget + " of " + expected + " bytes");
+      FileAttributes.forceDirectory(target);
     } catch (IOException | RuntimeException ex) {
       FileAttributes.deleteQuietly(tmp);
       throw ex;
+    }
+  }
+
+  /**
+   * Move the finished temp file onto the target. With {@code replace=false}
+   * the target is created as a hard link to the temp file: {@code link(2)}
+   * fails atomically when the name already exists, so no check-then-write race
+   * can overwrite a file. File systems without hard links fall back to a plain
+   * {@link Files#move} without {@code REPLACE_EXISTING}, which still refuses an
+   * existing target.
+   */
+  private static void commit(Path tmp, Path target, boolean replace) throws IOException {
+    if (!replace) {
+      try {
+        Files.createLink(target, tmp);
+        FileAttributes.deleteQuietly(tmp);
+        return;
+      } catch (FileAlreadyExistsException e) {
+        throw e;
+      } catch (UnsupportedOperationException | FileSystemException e) {
+        // FAT/exFAT, some network shares: no hard links, use the no-replace move
+      }
+      Files.move(tmp, target);
+      return;
+    }
+    try {
+      Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+    } catch (AtomicMoveNotSupportedException e) {
+      Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
     }
   }
 

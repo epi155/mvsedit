@@ -6,6 +6,7 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -68,9 +69,14 @@ public final class InstanceRegistry {
       for (int i = 0; i < 4; i++) hex.append(String.format("%02x", rnd.nextInt(256)));
       String id = ProcessHandle.current().pid() + "-" + hex;
       Path f = dir.resolve(id + ".lock");
-      if (Files.exists(f)) continue;
-      FileChannel ch = FileChannel.open(f, StandardOpenOption.CREATE_NEW,
-          StandardOpenOption.WRITE);
+      FileChannel ch;
+      try {
+        // CREATE_NEW e' gia' il controllo atomico: il vecchio exists()+open
+        // poteva perdere la corsa con un'altra istanza e far fallire l'avvio.
+        ch = FileChannel.open(f, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+      } catch (FileAlreadyExistsException e) {
+        continue; // id gia' preso nel frattempo: se ne prova un altro
+      }
       filePerms(f);
       try {
         FileLock l = ch.tryLock();
@@ -141,13 +147,34 @@ public final class InstanceRegistry {
     }
   }
 
+  /**
+   * Scrive la chiave pubblica in modo atomico: un'altra istanza che legge il
+   * file nello stesso momento vede la versione vecchia o quella nuova, mai un
+   * file troncato. Il temporaneo e' nella stessa directory (rename atomico) ed
+   * e' gia' 0600.
+   */
   private void publishPublicKey() throws IOException, GeneralSecurityException {
     String pub = ClipCrypto.encodePublic(keys.getPublic());
-    Files.writeString(pubFile, MAGIC + " " + VERSION + " " + host + "\n" + pub + "\n",
-        StandardCharsets.US_ASCII,
-        StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
-        StandardOpenOption.WRITE);
-    filePerms(pubFile);
+    String content = MAGIC + " " + VERSION + " " + host + "\n" + pub + "\n";
+    Path tmp = Files.createTempFile(dir, ".pub-", ".tmp");
+    boolean moved = false;
+    try {
+      Files.writeString(tmp, content, StandardCharsets.US_ASCII,
+          StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+      filePerms(tmp);
+      try (FileChannel ch = FileChannel.open(tmp, StandardOpenOption.WRITE)) {
+        ch.force(true);
+      }
+      try {
+        Files.move(tmp, pubFile, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+      } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+        Files.move(tmp, pubFile, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+      }
+      moved = true;
+    } finally {
+      if (!moved) deleteQuietly(tmp);
+    }
   }
 
   /**

@@ -664,6 +664,20 @@ public class PrimaryEngineTest {
     assertTrue(e.isChangeArmed());                      // F5 still walks what is left over
   }
 
+  @Test public void changeAllOverTheUndoBudgetSaysTheHistoryWasDropped() {
+    Buffer b = buf("a", "a", "a");
+    b.setUndoBudget(500); // two pre-images fit, the third exceeds it
+    PrimaryEngine e = new PrimaryEngine();
+    String repl = "x".repeat(100);
+    PrimaryEngine.Outcome o = e.exec(b, "CHANGE a " + repl + " ALL", 20, 72);
+    assertTrue(o.ok, o.message);
+    assertEquals("3 occurrences changed - too large for UNDO", o.message);
+    assertEquals(repl, b.text(0)); // the replacement is kept, only undo is gone
+    assertEquals(repl, b.text(2));
+    assertTrue(b.isDirty());
+    assertFalse(b.undo(), "the oversized step is not undoable");
+  }
+
   @Test public void changeHonoursTheStartColumn() {
     Buffer b = buf("ab ab ab");
     PrimaryEngine e = new PrimaryEngine();

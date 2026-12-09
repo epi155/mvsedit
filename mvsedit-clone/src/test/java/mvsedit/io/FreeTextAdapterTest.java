@@ -1,14 +1,19 @@
 package mvsedit.io;
 
 import mvsedit.model.Buffer;
+import mvsedit.model.Line;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Every file is plain text: the whole line is kept and the record width
  *  (LRECL) is the length of the longest line. */
@@ -54,6 +59,17 @@ public class FreeTextAdapterTest {
     assertEquals(1, seen.get(0)[0]);
     assertEquals(3, seen.get(2)[0]);
     assertEquals(3, seen.get(2)[1]);
+  }
+
+  @Test public void saveRefusesARowWithAnEmbeddedLineBreak() throws Exception {
+    Buffer b = new Buffer();
+    b.getLines().add(new Line("prima"));
+    b.getLines().add(new Line("due\nrighe"));
+    Path q = tmp.resolve("bad.txt");
+    IOException ex = assertThrows(IOException.class, () -> new FreeTextAdapter().save(b, q));
+    assertTrue(ex.getMessage().contains("line 2"), ex.getMessage());
+    assertTrue(ex.getMessage().contains("embedded line break"), ex.getMessage());
+    assertFalse(Files.exists(q), "nothing may be written");
   }
 
   @Test public void anEmptyFileGetsOneBlankLine() throws Exception {

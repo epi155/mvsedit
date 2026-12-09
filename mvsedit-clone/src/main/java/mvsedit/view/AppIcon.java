@@ -71,7 +71,7 @@ public final class AppIcon {
   }
 
   /** A message dialog (the icon is on the window, next to the title). */
-  public static void message(Component owner, String title, String message, int type) {
+  public static void message(Component owner, String title, Object message, int type) {
     JOptionPane pane = new JOptionPane(message, type);
     show(owner, pane, title);
   }

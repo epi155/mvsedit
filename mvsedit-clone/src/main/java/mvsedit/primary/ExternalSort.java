@@ -2,6 +2,7 @@ package mvsedit.primary;
 
 import mvsedit.sort.Order;
 import mvsedit.sort.SortFiles;
+import mvsedit.sort.SortLock;
 import mvsedit.sort.SortRun;
 
 import java.io.IOException;
@@ -38,8 +39,6 @@ public final class ExternalSort {
   public static final int MAX_FANIN = 32;
   /** Righe fra due controlli di interruzione. */
   public static final int PUMP_ROWS = 1000;
-  /** Righe minime di un blocco (sotto, troppi run). */
-  static final int MIN_CHUNK = 1000;
   /** Righe massime di un blocco (limita gli array del blocco). */
   static final int MAX_CHUNK = 2_000_000;
 
@@ -98,11 +97,21 @@ public final class ExternalSort {
     return 4L * Math.max(0, keyWidth) + 96L;
   }
 
-  /** Righe per blocco in base al budget di memoria. */
+  /**
+   * Righe per blocco in base al budget di memoria.
+   *
+   * <p>Il budget vince sempre: una chiave molto larga (il SORT dell'intero
+   * record fisso: fino a ~128 KB per riga) con un minimo fisso di righe
+   * allocherebbe centinaia di MB ignorando il budget e potrebbe finire in
+   * {@link OutOfMemoryError}. Con chiavi del genere si accettano piu' run
+   * (il merge k-way li gestisce a gruppi di {@link #MAX_FANIN}); i canali di
+   * lettura dei run vengono aperti solo al merge, quindi il loro numero non
+   * consuma descrittori.
+   */
   static int chunkRows(long memoryBudget, int keyWidth) {
     long perRow = chunkRowBytes(keyWidth);
-    long n = perRow <= 0 ? MAX_CHUNK : memoryBudget / perRow;
-    if (n < MIN_CHUNK) n = MIN_CHUNK;
+    long n = perRow <= 0 ? MAX_CHUNK : Math.max(0L, memoryBudget) / perRow;
+    if (n < 1) n = 1; // almeno una riga per blocco
     if (n > MAX_CHUNK) n = MAX_CHUNK;
     return (int) n;
   }
@@ -135,29 +144,57 @@ public final class ExternalSort {
     if (n <= 0) {
       try {
         return Result.ok(Order.writer(dir, 0, 0).finish());
-      } catch (IOException e) {
-        return Result.error("SORT: cannot create the temporary order");
+      } catch (IOException | RuntimeException e) {
+        return Result.error(SortSpace.writeError(freeBytes(dir)));
       }
     }
     int keyWidth = 0;
     for (SortSpec.Field field : fields) {
       keyWidth += Math.max(0, field.end - field.start + 1);
     }
-    SortSpace.Plan space = SortSpace.plan(freeBytes, n, keyWidth);
-    if (space.mode == SortSpace.Mode.REFUSE) {
-      return Result.error("SORT: not enough swap space");
-    }
-    boolean withKeys = space.mode == SortSpace.Mode.KEYS;
-    // Il merito del merge deve essere conteggiato una volta sola per il progresso.
+    // Il piano conta solo le righe che partecipano (X/NX) e i byte dell'ordine
+    // solo quando vivra' su disco: prima contava tutte le righe del range e
+    // ignorava il file dell'ordine, quindi poteva sbagliare la stima in entrambe
+    // le direzioni.
     long total = 0;
     for (int i = 0; i < n; i++) if (rows.participates(i)) total++;
+    long orderRows = Order.storedOnDisk(n, orderBudget) ? n : 0;
+    SortSpace.Plan space = SortSpace.plan(freeBytes, total, orderRows, keyWidth);
+    if (space.mode == SortSpace.Mode.REFUSE) {
+      return Result.error(SortSpace.NO_SPACE);
+    }
+    // Un solo SORT esterno alla volta nella cartella di swap: due merge
+    // concorrenti (anche di finestre diverse) pianificherebbero lo stesso
+    // spazio libero e insieme lo esaurirebbero. Il lock e' tenuto per tutto il
+    // merge; il suo file resta in place (vedi SortLock).
+    SortLock lock;
+    try {
+      lock = SortLock.tryAcquire(dir);
+    } catch (IOException | RuntimeException e) {
+      return Result.error(SortSpace.writeError(freeBytes(dir)));
+    }
+    if (lock == null) return Result.error(SortSpace.BUSY);
+    try (SortLock held = lock) {
+      return sortLocked(dir, rows, fields, charset, memoryBudget, orderBudget, f,
+          n, keyWidth, total, space);
+    }
+  }
+
+  /** Il merge vero e proprio, eseguito con il lock dello swap gia' preso. */
+  private static Result sortLocked(Path dir, Rows rows, List<SortSpec.Field> fields,
+                                   Charset charset, long memoryBudget, long orderBudget,
+                                   Feedback f, int n, int keyWidth, long total,
+                                   SortSpace.Plan space) {
+    boolean withKeys = space.mode == SortSpace.Mode.KEYS;
     if (total <= 1) {
+      Order.Writer w = null;
       try {
-        Order.Writer w = Order.writer(dir, n, orderBudget);
+        w = Order.writer(dir, n, orderBudget);
         for (int o = 0; o < n; o++) w.set(o, o);
         return Result.ok(w.finish());
-      } catch (IOException e) {
-        return Result.error("SORT: cannot create the temporary order");
+      } catch (IOException | RuntimeException e) {
+        if (w != null) w.abort();
+        return Result.error(SortSpace.writeError(freeBytes(dir)));
       }
     }
 
@@ -208,7 +245,9 @@ public final class ExternalSort {
     } catch (Cancelled ignored) {
       return abort(runs, null);
     } catch (IOException | RuntimeException e) {
-      return abort(runs, Result.error("SORT: temporary file error"));
+      // Sonda lo spazio prima di abort(): chiudere i run libererebbe spazio e
+      // nasconderebbe un disco pieno dietro un errore generico.
+      return abort(runs, Result.error(SortSpace.writeError(freeBytes(dir))));
     }
   }
 

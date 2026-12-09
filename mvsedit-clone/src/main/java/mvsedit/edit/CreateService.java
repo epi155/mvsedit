@@ -9,13 +9,13 @@ import mvsedit.primary.Positions;
 import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.FileAlreadyExistsException;
-import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.RandomAccess;
 
 /**
  * Selezione e scrittura dei comandi {@code CREATE}/{@code REPLACE}.
@@ -32,11 +32,51 @@ public final class CreateService {
   public static final class Selection {
     public boolean ok = true;
     public String error = "";
-    public final List<Integer> rows = new ArrayList<>();
+    /**
+     * Righe selezionate. Per un range o per l'intero file e' una vista lazy
+     * ({@link RangeRows}): nessuna lista di milioni di {@link Integer}. Le
+     * marche C/M restano una lista vera (sono poche righe digitate).
+     */
+    public List<Integer> rows = new ArrayList<>();
     /** True con le marche M/MM: le righe vanno tolte dal buffer. */
     public boolean move;
     /** True quando non c'erano ne' range ne' marche: tutto il buffer. */
     public boolean wholeFile;
+
+    /** Prima riga selezionata, {@link Integer#MAX_VALUE} quando non ce n'e'. */
+    public int firstRow() {
+      if (rows.isEmpty()) return Integer.MAX_VALUE;
+      if (rows instanceof RangeRows) return ((RangeRows) rows).from;
+      int min = Integer.MAX_VALUE;
+      for (int row : rows) min = Math.min(min, row);
+      return min;
+    }
+
+    /** Ultima riga selezionata, -1 quando non ce n'e'. */
+    public int lastRow() {
+      if (rows.isEmpty()) return -1;
+      if (rows instanceof RangeRows) return ((RangeRows) rows).to;
+      int max = -1;
+      for (int row : rows) max = Math.max(max, row);
+      return max;
+    }
+  }
+
+  /** Vista lazy di un intervallo inclusivo di indici (nessuna allocazione). */
+  private static final class RangeRows extends AbstractList<Integer> implements RandomAccess {
+    final int from, to;
+
+    RangeRows(int from, int to) {
+      this.from = from;
+      this.to = to;
+    }
+
+    @Override public Integer get(int index) {
+      if (index < 0 || index >= size()) throw new IndexOutOfBoundsException("index " + index);
+      return from + index;
+    }
+
+    @Override public int size() { return to < from ? 0 : to - from + 1; }
   }
 
   /**
@@ -79,7 +119,7 @@ public final class CreateService {
         s.error = v + ": the first label is after the second";
         return s;
       }
-      for (int i = from; i <= to; i++) s.rows.add(i);
+      s.rows = new RangeRows(from, to);
       return s;
     }
     if (hasMarks) {
@@ -95,7 +135,7 @@ public final class CreateService {
       return s;
     }
     s.wholeFile = true;
-    for (int i = 0; i < b.size(); i++) s.rows.add(i);
+    s.rows = new RangeRows(0, b.size() - 1);
     return s;
   }
 
@@ -111,39 +151,53 @@ public final class CreateService {
   public static void write(Path target, boolean replace, List<String> lines,
                            Charset textCharset, Charset fixedCharset, int lrecl)
       throws IOException {
+    write(target, replace, lines, lines == null ? 0 : lines.size(),
+        textCharset, fixedCharset, lrecl);
+  }
+
+  /**
+   * Scrittura streaming: le righe arrivano da un {@link Iterable} e il conteggio
+   * e' noto, quindi CREATE/REPLACE su un file enorme non costruisce mai la
+   * lista completa dei testi. Con {@code replace} false il target viene creato
+   * con un hard link atomico: se esiste gia' la scrittura fallisce senza
+   * sovrascriverlo (niente controllo-poi-scrittura).
+   *
+   * @param lines        testi delle righe, gia' nell'ordine finale
+   * @param count        numero di righe che {@code lines} produrra'
+   */
+  public static void write(Path target, boolean replace, Iterable<String> lines, long count,
+                           Charset textCharset, Charset fixedCharset, int lrecl)
+      throws IOException {
     if (target == null) throw new IOException("no target file");
-    if (!replace && Files.exists(target))
-      throw new FileAlreadyExistsException(target.toString());
     if (lrecl > 0) {
       Charset cs = fixedCharset == null ? StandardCharsets.ISO_8859_1 : fixedCharset;
       FixedRecordAdapter adapter = new FixedRecordAdapter(cs, lrecl);
       try {
-        AtomicFile.writeRecords(target, lrecl, lines.size(),
-            () -> new RecordCursor(lines, adapter));
+        AtomicFile.writeRecords(target, lrecl, count,
+            () -> new RecordCursor(lines, adapter), replace);
       } catch (RecordError e) {
         throw e.io;
       }
     } else {
       Charset cs = textCharset == null ? StandardCharsets.UTF_8 : textCharset;
-      AtomicFile.writeText(target, cs, lines);
+      AtomicFile.writeText(target, cs, lines, replace);
     }
   }
 
   /** Iteratore di record che traduce l'IOException di {@code record}. */
   private static final class RecordCursor implements Iterator<byte[]> {
-    private final List<String> lines;
+    private final Iterator<String> lines;
     private final FixedRecordAdapter adapter;
-    private int i;
 
-    RecordCursor(List<String> lines, FixedRecordAdapter adapter) {
-      this.lines = lines;
+    RecordCursor(Iterable<String> lines, FixedRecordAdapter adapter) {
+      this.lines = lines.iterator();
       this.adapter = adapter;
     }
 
-    @Override public boolean hasNext() { return i < lines.size(); }
+    @Override public boolean hasNext() { return lines.hasNext(); }
 
     @Override public byte[] next() {
-      String s = lines.get(i++);
+      String s = lines.next();
       try {
         return adapter.record(s);
       } catch (IOException e) {

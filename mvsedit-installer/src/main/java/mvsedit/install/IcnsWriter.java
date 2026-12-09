@@ -26,8 +26,7 @@ public final class IcnsWriter {
     out.write(chunkType);
     writeInt(out, 8 + png.length);
     out.write(png);
-    if (icnsTarget.getParent() != null) Files.createDirectories(icnsTarget.getParent());
-    Files.write(icnsTarget, out.toByteArray());
+    InstallFiles.writeBytes(icnsTarget, out.toByteArray());
   }
 
   /** ICNS chunk tag for the given pixel width (128 when unknown). */

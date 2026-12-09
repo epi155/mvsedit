@@ -3,6 +3,7 @@ package mvsedit.primary;
 import mvsedit.charset.CharsetContext;
 import mvsedit.charset.CharsetRules;
 import mvsedit.charset.FixedCharsets;
+import mvsedit.model.Buffer;
 
 import java.nio.charset.Charset;
 import java.util.ArrayList;
@@ -78,9 +79,11 @@ public final class StartSpec {
       if (!fmt.digits.isEmpty()) {
         lrecl = parseLrecl(fmt.digits);
         if (lrecl == null) error = lreclError(fmt.digits);
+        else if (fmt.fixed && lrecl > Buffer.MAX_FIXED_LRECL) error = fixedLreclError(fmt.digits);
       } else if (i < toks.size() && isNumber(toks.get(i))) {
         lrecl = parseLrecl(toks.get(i));
         if (lrecl == null) error = lreclError(toks.get(i));
+        else if (fmt.fixed && lrecl > Buffer.MAX_FIXED_LRECL) error = fixedLreclError(toks.get(i));
         i++;
       }
     } else if (!toks.isEmpty() && isNumber(toks.get(0))) {
@@ -112,6 +115,9 @@ public final class StartSpec {
     if (lrecl != null) n = lrecl;
     else if (format == Format.INHERIT) n = currentLrecl >= 1 ? currentLrecl : DEFAULT_LRECL;
     else n = DEFAULT_LRECL;
+
+    if (fixed && (n < 1 || n > Buffer.MAX_FIXED_LRECL))
+      return Resolved.failed(fixedLreclError(Integer.toString(n)));
 
     String name = charsetName != null ? charsetName : currentCharset;
     if (name == null || name.trim().isEmpty()) name = "UTF-8";
@@ -205,5 +211,9 @@ public final class StartSpec {
 
   private static String lreclError(String raw) {
     return "Invalid LRECL '" + raw + "' (1.." + Integer.MAX_VALUE + ")";
+  }
+
+  private static String fixedLreclError(String raw) {
+    return "Invalid LRECL '" + raw + "' (1.." + Buffer.MAX_FIXED_LRECL + ")";
   }
 }

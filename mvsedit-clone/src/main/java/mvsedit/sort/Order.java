@@ -45,13 +45,22 @@ public interface Order extends AutoCloseable {
   }
 
   /**
+   * True quando la permutazione finira' su disco invece che in un
+   * {@code int[]}: serve a {@code SortSpace} per contare (o no) i byte
+   * dell'ordine nello spazio di swap richiesto.
+   */
+  public static boolean storedOnDisk(int size, long memoryBudget) {
+    if (size <= 0) return false;
+    return 4L * size > Math.max(0, memoryBudget);
+  }
+
+  /**
    * Crea lo scrittore: in memoria quando il budget lo consente, altrimenti su
    * disco nella cartella indicata.
    */
   static Writer writer(Path dir, int size, long memoryBudget) throws IOException {
     if (size <= 0) return new ArrayOrder.Writer(0);
-    long bytes = 4L * size;
-    if (bytes <= Math.max(0, memoryBudget)) return new ArrayOrder.Writer(size);
+    if (!storedOnDisk(size, memoryBudget)) return new ArrayOrder.Writer(size);
     return new StoreOrder.Writer(dir, size);
   }
 }

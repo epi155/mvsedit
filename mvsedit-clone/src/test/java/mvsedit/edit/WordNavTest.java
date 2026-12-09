@@ -30,6 +30,14 @@ public class WordNavTest {
     assertEquals(0, WordNav.endOfLine(null));
   }
 
+  @Test public void afterLastCharIsTheTextLength() {
+    assertEquals(6, WordNav.afterLastChar("abc   "), "Ctrl+End va dopo l'ultimo carattere");
+    assertEquals(3, WordNav.afterLastChar("abc"));
+    assertEquals(3, WordNav.afterLastChar("   "));
+    assertEquals(0, WordNav.afterLastChar(""));
+    assertEquals(0, WordNav.afterLastChar(null));
+  }
+
   @Test public void beginNextWordSkipsTheCurrentWordAndTheBlanks() {
     String line = "abc def";
     assertEquals(4, WordNav.beginNextWord(line, 0, OFF)); // inizio della prima parola

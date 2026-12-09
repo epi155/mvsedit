@@ -178,9 +178,14 @@ public final class ClipStore {
     if (lines == null) return 0;
     long n = 0;
     for (String s : lines) {
-      n += encodeRow(s).getBytes(StandardCharsets.UTF_8).length + 1;
+      n += bodyBytesOf(s);
     }
     return n;
+  }
+
+  /** Byte di una singola riga nel corpo escapato (usato per il limite early). */
+  public static long bodyBytesOf(String line) {
+    return encodeRow(line).getBytes(StandardCharsets.UTF_8).length + 1;
   }
 
   private Path fileFor(String name) { return dir.resolve(normalize(name) + ".clip"); }
