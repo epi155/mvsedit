@@ -351,6 +351,75 @@ public class PrefixEngineTest {
     assertTrue(b.line(0).getText().startsWith("abc"));
     assertEquals("ABC", b.line(1).getText().trim());
   }
+
+  /** UC[n]/LC[n] convert the marked row and the n-1 rows below it. */
+  @Test public void caseCountConvertsTheFollowingRows() {
+    Buffer b = buf("abc", "def", "ghi");
+    Map<Integer,String> m = new HashMap<>(); m.put(0, "UC2");
+    PrefixEngine.Result r = new PrefixEngine().apply(b, m);
+    assertTrue(r.ok, r.message);
+    assertEquals("ABC", b.line(0).getText());
+    assertEquals("DEF", b.line(1).getText());
+    assertEquals("ghi", b.line(2).getText(), "only two rows are converted");
+
+    Map<Integer,String> m2 = new HashMap<>(); m2.put(1, "LC3"); // a count past the end
+    assertTrue(new PrefixEngine().apply(b, m2).ok);
+    assertEquals("def", b.line(1).getText());
+    assertEquals("ghi", b.line(2).getText());
+  }
+
+  /** UCC/UCUC mark a block with two marks, like CC; both spellings mix. */
+  @Test public void caseBlockConvertsTheMarkedBlock() {
+    Buffer b = buf("abc", "def", "ghi", "jkl");
+    Map<Integer,String> m = new HashMap<>(); m.put(0, "UCC"); m.put(2, "UCUC");
+    PrefixEngine.Result r = new PrefixEngine().apply(b, m);
+    assertTrue(r.ok, r.message);
+    assertEquals("ABC", b.line(0).getText());
+    assertEquals("DEF", b.line(1).getText());
+    assertEquals("GHI", b.line(2).getText());
+    assertEquals("jkl", b.line(3).getText());
+
+    Map<Integer,String> m2 = new HashMap<>(); m2.put(1, "LCC"); m2.put(3, "LCLC");
+    assertTrue(new PrefixEngine().apply(b, m2).ok);
+    assertEquals("def", b.line(1).getText());
+    assertEquals("ghi", b.line(2).getText());
+    assertEquals("jkl", b.line(3).getText());
+  }
+
+  /** A lone block mark waits (and changes nothing) like a lone CC/DD. */
+  @Test public void aLoneCaseBlockMarkWaitsForItsPartner() {
+    Buffer b = buf("abc", "def", "ghi");
+    Map<Integer,String> m = new HashMap<>(); m.put(0, "UCC");
+    PrefixEngine.Result r = new PrefixEngine().apply(b, m);
+    assertFalse(r.ok);
+    assertEquals("abc", b.line(0).getText(), "nothing converted yet");
+    assertEquals("UCC", r.pending.get(0));
+    assertTrue(r.message.contains("Incomplete UCC block"), r.message);
+
+    Map<Integer,String> next = new HashMap<>(r.pending);
+    next.put(2, "UCUC");
+    PrefixEngine.Result r2 = new PrefixEngine().apply(b, next);
+    assertTrue(r2.ok, r2.message);
+    assertEquals("ABC", b.line(0).getText());
+    assertEquals("DEF", b.line(1).getText());
+    assertEquals("GHI", b.line(2).getText());
+  }
+
+  /** The whole batch is one undo step, single or block. */
+  @Test public void caseConversionIsOneUndoStep() {
+    Buffer b = buf("ABC", "DEF", "GHI");
+    Map<Integer,String> m = new HashMap<>(); m.put(0, "LCC"); m.put(2, "LCLC");
+    PrefixEngine.Result r = new PrefixEngine().apply(b, m);
+    assertTrue(r.ok, r.message);
+    assertEquals("abc", b.line(0).getText());
+    assertEquals("def", b.line(1).getText());
+    assertEquals("ghi", b.line(2).getText());
+    assertTrue(b.undo());
+    assertEquals("ABC", b.line(0).getText());
+    assertEquals("DEF", b.line(1).getText());
+    assertEquals("GHI", b.line(2).getText());
+  }
+
   @Test public void columnShiftUsesBoundsAndDeletesAtTheBound() {
     Buffer b = buf("ABCDEF");
     b.getProfile().leftBound = 2;

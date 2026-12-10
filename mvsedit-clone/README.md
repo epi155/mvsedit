@@ -441,7 +441,8 @@ blocks are supported (`C3`, `I5`, `CC..CC`, `MM..MM`, ...).
 | `X` / `XX..XX` | exclude rows from the display |
 | `S` / `SS..SS` | show excluded rows |
 | `F` / `L[n]` | show the first / last `n` rows of an excluded group |
-| `UC` / `LC` | upper / lower case |
+| `UC[n]` / `UCC` / `UCUC` | upper case `n` rows, or the block between two marks |
+| `LC[n]` / `LCC` / `LCLC` | lower case `n` rows, or the block between two marks |
 | `<` / `>` / `<<` / `>>` | data shift left/right (body only) |
 | `(` / `)` / `((` / `))` | column shift left/right (whole window) |
 | `TE[n]` | text entry area below the row |
@@ -477,6 +478,12 @@ Rules worth knowing:
   the pending block still open. `A` on `Top of Data` is a copy/move target
   (after the top), and `B` on `Bottom of Data` is a target before the last row;
   no insert command is accepted on `Bottom of Data`.
+- `UC[n]`/`LC[n]` convert the marked row (with `n`, the row and the following
+  `n-1` rows). `UCC`/`UCUC` and `LCC`/`LCLC` are **block** commands: type the
+  mark on the first and on the last row of the block and the whole inclusive
+  block is converted on `Enter`; the two spellings are equivalent and can be
+  mixed. A lone block mark waits for its partner, like `CC`/`DD`, so the block
+  also works after `F7`/`F8`, `LOCATE` or `FIND`.
 - `<`/`>` shift only the body of the statement (after the label, before an
   inline comment), leaving label and comments in place. The body moves rigidly
   (internal blanks are never changed) and a comment-only row never moves. Only
@@ -491,12 +498,13 @@ Rules worth knowing:
   right is protected. A command typed on the placeholder applies to the whole
   hidden group (`D` deletes every row in the group, `S`/`SS` show it, `F[n]`/
   `L[n]` show its first/last `n` rows, `C`/`M` become `C[n]`/`M[n]`, `R[n]`
-  becomes `RR[n]`, `UC`/`LC`/`<n`/`>n` repeat per row, `A`/`B`/`O` target the
+  becomes `RR[n]`, `UC`/`LC` (and the `UCC`/`LCC` block forms) and `<n`/`>n`
+  repeat per row, `A`/`B`/`O` target the
   group; `I`, `TE`/`TF`/`TS`, `COLS`, `MASK`, `TABS`, `BOUNDS` and labels are
   refused with a red message).
 - A line command waiting for its partner/target (`C/CC/M/MM` without
   `A/B/O`, `A/B/O/OO` without a source, unclosed `RR`/`SS`/`<<`/`>>`/`OO`
-  blocks) stays marked after `Enter`: the red `MOVE/COPY pending` warning
+  blocks, a lone `UCC`/`LCC` mark) stays marked after `Enter`: the red `MOVE/COPY pending` warning
   appears (or `No source for A/B/O target` / `Incomplete ... block - mark two
   lines`) and the next row that completes the command executes it. In this
   state `FIND`/`LOCATE` work but `CHANGE` is refused

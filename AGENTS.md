@@ -628,6 +628,16 @@ Swing components — the test suite never constructs a `JFrame`.
   or when a `LOCATE`/`FIND` runs on the same `Enter` (prefix commands run
   first). `D` is the single-row delete. Repeating the same lone `DD` does not
   delete a line; `RESET COMMAND` drops it.
+- **Case conversion has a single-row and a block form**: `UC`/`LC` convert the
+  marked row; a count converts the row and the following `n-1` rows
+  (`applyCase`, clamped to the buffer). `UCC`/`UCUC` and `LCC`/`LCLC` are the
+  two spellings of the same block mark (parsed to `UCC`/`LCC` with
+  `Parsed.block = true`): the block needs **two** marks, pairs them in file
+  order like `CC`/`RR`, converts the inclusive range in one undo step, and a
+  lone mark stays pending (`Incomplete UCC block - mark two lines`) so it works
+  across `F7`/`F8`/`LOCATE`/`FIND`. On the excluded-lines message row both
+  block spellings expand to a per-row `UC`/`LC` for the whole hidden group.
+  Neither op is in `ViewPolicy.PREFIX`, so VIEW keeps the mark and locks.
 - **The modified flag follows the undo timeline, not just the last edit**: each
   closed step gets a monotonic `state` id (`0` = loaded content), `currentState`
   is the state on screen, `cleanState` the one written by SAVE
@@ -750,6 +760,9 @@ Swing components — the test suite never constructs a `JFrame`.
   `DB` DBCS (`PIC G`/`DISPLAY-1`), `NA` national (`PIC N`/`NATIONAL`), `GR`
   group, `PT` pointer, `IX` index and `??` unsupported/unknown. `DISPLAY-1` is
   kept separate from `NATIONAL` in `usageOf` so the two codes stay distinct.
+  The code is decided by the picture **symbols outside the repeat counts**
+  (`X(39)` is `AN`, not `ZD`; `9(39)` is `ZD`): a bare `indexOf('9')` on the
+  normalized picture is wrong because the count is made of digits.
   Do not reintroduce a fixed 900x600 window:
   `StructureWindow.columns` sizes the frame like `TreeWindow`.
 - VIEW keeps memory constant: only the shown rows are in memory (plus a bounded

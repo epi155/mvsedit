@@ -169,7 +169,7 @@ public class ViewModeTest {
 
   @Test public void editingPrefixesAreRefusedWithTheMarksKept() throws Exception {
     Buffer b = viewBuffer();
-    for (String op : new String[] { "D", "DD", "I", "M", "MM", "R", "RR", "A", "B", "O", "OO", "UC", "LC" }) {
+    for (String op : new String[] { "D", "DD", "I", "M", "MM", "R", "RR", "A", "B", "O", "OO", "UC", "LC", "UCC", "LCC" }) {
       Map<Integer, String> m = new HashMap<>();
       m.put(1, op);
       PrefixEngine.Result r = prefix(b, m);

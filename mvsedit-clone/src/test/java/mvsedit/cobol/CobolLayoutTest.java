@@ -228,6 +228,9 @@ public class CobolLayoutTest {
         "01 R.",
         "   05 X1 PIC X(10).",
         "   05 A1 PIC A(10).",
+        "   05 X2 PIC X(39).",
+        "   05 A2 PIC A(9).",
+        "   05 Z2 PIC 9(39).",
         "   05 Z1 PIC S9(4)V99.",
         "   05 BI1 PIC S9(4) COMP.",
         "   05 PD1 PIC S9(4)V99 COMP-3.",
@@ -242,6 +245,9 @@ public class CobolLayoutTest {
     assertEquals("GR", l.roots.get(0).type());
     assertEquals("AN", field(l, "X1").type());
     assertEquals("AN", field(l, "A1").type());
+    assertEquals("AN", field(l, "X2").type(), "the 9 in X(39) is a count, not a digit");
+    assertEquals("AN", field(l, "A2").type(), "the 9 in A(9) is a count, not a digit");
+    assertEquals("ZD", field(l, "Z2").type());
     assertEquals("ZD", field(l, "Z1").type());
     assertEquals("BI", field(l, "BI1").type());
     assertEquals("PD", field(l, "PD1").type());
@@ -255,6 +261,22 @@ public class CobolLayoutTest {
     assertEquals("IX", field(l, "IX1").type());
     // PIC G is DBCS: two bytes per position.
     assertEquals(20, field(l, "DB1").length);
+  }
+
+  /** A 9 inside a repeat count (X(039)) is a count, not a decimal position. */
+  @Test public void fillerWithNineInTheCountStaysAlphanumeric() {
+    CobolLayout l = parse(
+        "01 ORANGE.",
+        "   05 SILVER PIC 9(003).",
+        "   05 GOLD.",
+        "      10 GOLDENROD PIC 9(001).",
+        "      10 FILLER PIC X(039).");
+    CobolLayout.Field filler = field(l, "FILLER");
+    assertEquals("AN", filler.type());
+    assertEquals("X(39)", filler.picture);
+    assertEquals(39, filler.length);
+    assertEquals("ZD", field(l, "SILVER").type());
+    assertEquals("ZD", field(l, "GOLDENROD").type());
   }
 
   @Test public void editedPicturesCountTheirPositions() {

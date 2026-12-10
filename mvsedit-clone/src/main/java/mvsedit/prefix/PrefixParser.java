@@ -1,7 +1,8 @@
 package mvsedit.prefix;
 
 /**
- * Parses prefix-area content, e.g. "C3", "CC", ">>", "A", "B2", "X", "I5", "D", "COLS", "HX3", "HXX".
+ * Parses prefix-area content, e.g. "C3", "CC", ">>", "A", "B2", "X", "I5", "D",
+ * "COLS", "HX3", "HXX", "UC3", "UCC", "LCLC".
  * Result: op (uppercased base) + count + isBlock (doubled form).
  */
 public class PrefixParser {
@@ -50,13 +51,22 @@ public class PrefixParser {
       } else if (head.equals(":")) { p.op = ":"; p.valid = true; }
       else return p;
     } else {
-      // multi-letter: COLS MASK TABS/TAB BNDS/BOUNDS TE TF TS UC LC HX HXX
+      // multi-letter: COLS MASK TABS/TAB BNDS/BOUNDS TE TF TS UC LC UCC/UCUC
+      // LCC/LCLC HX HXX
       if (head.equals("COLS") || head.equals("MASK") || head.equals("TABS")
           || head.equals("TAB")
           || isBounds(head)
           || head.equals("TE") || head.equals("TF") || head.equals("TS")
-          || head.equals("UC") || head.equals("LC") || head.equals("HX") || head.equals("HXX")) {
+          || head.equals("UC") || head.equals("LC")
+          || head.equals("UCC") || head.equals("UCUC")
+          || head.equals("LCC") || head.equals("LCLC")
+          || head.equals("HX") || head.equals("HXX")) {
         p.op = isBounds(head) ? "BOUNDS" : head.equals("TAB") ? "TABS" : head;
+        // the block forms have two spellings each (IBM: LCC or LCLC, UCC or
+        // UCUC on both the first and the last line of the block)
+        if (head.equals("UCUC")) { p.op = "UCC"; p.block = true; }
+        if (head.equals("LCLC")) { p.op = "LCC"; p.block = true; }
+        if (head.equals("UCC") || head.equals("LCC")) p.block = true;
         p.valid = true;
       } else return p;
     }

@@ -21,7 +21,9 @@ import java.util.Map;
  *       A/B/O target copies or moves the whole block;</li>
  *   <li>R becomes an RR pair carrying the same count: the block is repeated
  *       whole n times, never line by line;</li>
- *   <li>UC / LC and the four shifts repeat per row (a block shift is a shift of
+ *   <li>UC / LC and their block spellings UCC/UCUC and LCC/LCLC repeat per row
+ *       (a block case command on the message row converts the whole hidden
+ *       block); the four shifts repeat per row (a block shift is a shift of
  *       each line; &lt;&lt;/&gt;&gt;/((/)) move 2 columns, so they expand as
  *       &lt;2/&gt;2/(2/)2);</li>
  *   <li>A / B / O target the row after / before / at the block, OO its whole
@@ -89,9 +91,11 @@ public final class GapCommands {
         else { ops.put(first, withCount("RR", p)); ops.put(last, withCount("RR", p)); }
         return Expansion.good(ops);
       }
-      case "UC": case "LC":
-        for (int i = first; i <= last; i++) ops.put(i, op);
+      case "UC": case "LC": case "UCC": case "LCC": {
+        String rowOp = op.startsWith("U") ? "UC" : "LC";
+        for (int i = first; i <= last; i++) ops.put(i, rowOp);
         return Expansion.good(ops);
+      }
       case "<": case "<<": return Expansion.good(shiftRows(first, last, "<", p, op.equals("<<")));
       case ">": case ">>": return Expansion.good(shiftRows(first, last, ">", p, op.equals(">>")));
       case "(": case "((": return Expansion.good(shiftRows(first, last, "(", p, op.equals("((")));

@@ -130,12 +130,29 @@ public final class CobolLayout {
       if (usage.equals("DISPLAY-1")) return "DB";
       if (picture == null) return "??";
       String p = picture.toUpperCase(Locale.ROOT);
-      if (p.indexOf('N') >= 0) return "NA";
-      if (p.indexOf('G') >= 0) return "DB";
-      if (p.indexOf('9') >= 0 || p.indexOf('S') >= 0 || p.indexOf('V') >= 0
-          || p.indexOf('P') >= 0 || p.indexOf('Z') >= 0) return "ZD";
-      if (p.indexOf('A') >= 0 || p.indexOf('X') >= 0) return "AN";
+      // The repeat count inside parentheses is made of digits but is not a
+      // picture symbol: X(39) is alphanumeric, not zoned decimal. Only the
+      // symbols outside the counts decide the type.
+      if (pictureSymbol(p, "N")) return "NA";
+      if (pictureSymbol(p, "G")) return "DB";
+      if (pictureSymbol(p, "9SVPZ")) return "ZD";
+      if (pictureSymbol(p, "AX")) return "AN";
       return "??";
+    }
+
+    /** True when one of {@code symbols} appears in the picture outside a (count). */
+    private static boolean pictureSymbol(String picture, String symbols) {
+      for (int i = 0; i < picture.length(); i++) {
+        char c = picture.charAt(i);
+        if (c == '(') {
+          int close = picture.indexOf(')', i + 1);
+          if (close < 0) break; // malformed count: stop like the size parser
+          i = close;
+          continue;
+        }
+        if (symbols.indexOf(c) >= 0) return true;
+      }
+      return false;
     }
 
     /** PICTURE/USAGE/OCCURS/REDEFINES column. */

@@ -96,6 +96,12 @@ public class GapCommandsTest {
     assertEquals("UC", ops("UC").get(3));
     assertEquals("UC", ops("UC").get(4));
     assertEquals("LC", ops("lc").get(2));
+    // the block spellings convert the whole hidden block, one row at a time
+    assertEquals("UC", ops("UCC").get(3));
+    assertEquals("UC", ops("ucuc").get(3));
+    assertEquals("LC", ops("LCC").get(2));
+    assertEquals("LC", ops("lclc").get(2));
+    assertEquals(3, ops("UCC").size());
     assertEquals("<", ops("<").get(3));
     assertEquals("<2", ops("<<").get(3)); // << moves 2 columns in the engine
     assertEquals("<1", ops("<<1").get(3)); // explicit 1 must not fall back to default 2

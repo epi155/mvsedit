@@ -7,7 +7,8 @@ import java.util.*;
 
 /**
  * Executes pending prefix commands. Caller passes map lineIndex -> raw prefix text.
- * Supports singles + CC/MM/RR/DD/XX/SS/OO/&lt;&lt;/&gt;&gt;; CC/MM (and single C/M)
+ * Supports singles + CC/MM/RR/DD/XX/SS/OO/&lt;&lt;/&gt;&gt; and the UCC/LCC case
+ * blocks; CC/MM (and single C/M)
  * take the A/B/O targets, R/RR only repeat in place, plus overlays and shifts.
  */
 public class PrefixEngine {
@@ -109,7 +110,8 @@ public class PrefixEngine {
     List<Integer> cc = keysOf(ops, "CC"), mm = keysOf(ops, "MM"), rr = keysOf(ops, "RR"),
         ss = keysOf(ops, "SS"), shl = keysOf(ops, "<<"), shr = keysOf(ops, ">>"),
         chl = keysOf(ops, "(("), chr = keysOf(ops, "))"), hxx = keysOf(ops, "HXX"),
-        oo = keysOf(ops, "OO"), dd = keysOf(ops, "DD");
+        oo = keysOf(ops, "OO"), dd = keysOf(ops, "DD"),
+        ucc = keysOf(ops, "UCC"), lcc = keysOf(ops, "LCC");
     List<Integer> aT = new ArrayList<>(), bT = new ArrayList<>(), oT = new ArrayList<>();
     for (Map.Entry<Integer, PrefixParser.Parsed> e : ops.entrySet()) {
       String op = e.getValue().op;
@@ -128,6 +130,10 @@ public class PrefixEngine {
     if (chr.size() % 2 != 0) waiting.addAll(chr);
     if (hxx.size() % 2 != 0) waiting.addAll(hxx); // a block needs both HXX marks
     if (oo.size() % 2 != 0) waiting.addAll(oo);   // OO marks first and last target line
+    // UCC/LCC (or their UCUC/LCLC spellings) mark a case-conversion block with
+    // two marks, like CC/MM: a lone mark waits for its partner.
+    if (ucc.size() % 2 != 0) waiting.addAll(ucc);
+    if (lcc.size() % 2 != 0) waiting.addAll(lcc);
     // Un DD solitario aspetta il secondo marcatore: cosi' il blocco funziona
     // anche quando si scorre con F7/F8 o con LOCATE (che esegue i prefissi
     // prima del comando primario) e i due DD non sono nella stessa schermata.
@@ -144,6 +150,7 @@ public class PrefixEngine {
     dropRows(ss, waiting); dropRows(shl, waiting); dropRows(shr, waiting);
     dropRows(chl, waiting); dropRows(chr, waiting); dropRows(hxx, waiting);
     dropRows(dd, waiting);
+    dropRows(ucc, waiting); dropRows(lcc, waiting);
     ops.entrySet().removeIf(e -> waiting.contains(e.getKey()));
 
     // a display-only batch (exclude/show/colours) never dirties nor snapshots
@@ -400,7 +407,7 @@ public class PrefixEngine {
       if (op.equals("C") || op.equals("CC") || op.equals("M") || op.equals("MM"))
         return "MOVE/COPY pending"; // ISPF: the line is not moved until a destination arrives
     }
-    for (String op : new String[] {"DD", "RR", "HXX", "OO", "SS", "<<", ">>", "((", "))"})
+    for (String op : new String[] {"DD", "RR", "HXX", "OO", "SS", "<<", ">>", "((", "))", "UCC", "LCC"})
       if (countOp(ops, op) % 2 != 0) return "Incomplete " + op + " block - mark two lines";
     return "No source for A/B/O target";
   }
@@ -772,15 +779,40 @@ public class PrefixEngine {
     return false;
   }
 
+  /**
+   * Upper/lower case. {@code UC}/{@code LC} convert the marked row and the
+   * next {@code n-1} rows (a bare command converts one row); {@code UCC}/
+   * {@code LCC} convert the inclusive block between their two marks. The two
+   * spellings {@code UCUC}/{@code LCLC} are already normalized to the block op
+   * by {@link PrefixParser}. One undo step covers the whole batch.
+   */
   private void applyCase(Buffer b, Map<Integer, PrefixParser.Parsed> ops) {
     for (Map.Entry<Integer, PrefixParser.Parsed> e : ops.entrySet()) {
+      String op = e.getValue().op;
       int idx = e.getKey();
       if (idx < 0 || idx >= b.size()) continue;
-      if (e.getValue().op.equals("UC")) b.setText(idx, b.text(idx).toUpperCase());
-      if (e.getValue().op.equals("LC")) b.setText(idx, b.text(idx).toLowerCase());
-      if (e.getValue().op.equals("C") && false) { /* C handled as copy below */ }
+      if (op.equals("UC") || op.equals("LC"))
+        convertCase(b, idx, idx + cnt(e.getValue(), 1) - 1, op.equals("UC"));
     }
-    ops.entrySet().removeIf(e -> e.getValue().op.equals("UC") || e.getValue().op.equals("LC"));
+    for (String block : new String[] {"UCC", "LCC"}) {
+      List<Integer> marks = keysOf(ops, block);
+      for (int i = 0; i + 1 < marks.size(); i += 2)
+        convertCase(b, marks.get(i), marks.get(i + 1), block.equals("UCC"));
+    }
+    ops.entrySet().removeIf(e -> {
+      String op = e.getValue().op;
+      return op.equals("UC") || op.equals("LC") || op.equals("UCC") || op.equals("LCC");
+    });
+  }
+
+  /** Convert rows {@code from..to} (inclusive, clamped); {@code upper} picks the direction. */
+  private static void convertCase(Buffer b, int from, int to, boolean upper) {
+    int first = Math.max(0, from);
+    int last = Math.min(to, b.size() - 1);
+    for (int row = first; row <= last; row++) {
+      String text = b.text(row);
+      b.setText(row, upper ? text.toUpperCase(Locale.ROOT) : text.toLowerCase(Locale.ROOT));
+    }
   }
 
   /** Caret requested by the {@code TS} line command: the head line (its text is

@@ -460,7 +460,8 @@ e blocchi sono supportati (`C3`, `I5`, `CC..CC`, `MM..MM`, ...).
 | `X` / `XX..XX` | esclude righe dalla visualizzazione |
 | `S` / `SS..SS` | mostra righe escluse |
 | `F` / `L[n]` | mostra la prima / ultima `n` righe di un gruppo escluso |
-| `UC` / `LC` | maiuscole / minuscole |
+| `UC[n]` / `UCC` / `UCUC` | maiuscole su `n` righe, o sul blocco tra due marcatori |
+| `LC[n]` / `LCC` / `LCLC` | minuscole su `n` righe, o sul blocco tra due marcatori |
 | `<` / `>` / `<<` / `>>` | spostamento dati a sinistra/destra (solo corpo) |
 | `(` / `)` / `((` / `))` | spostamento colonne a sinistra/destra (intera finestra) |
 | `TE[n]` | area di inserimento testo sotto la riga |
@@ -499,6 +500,13 @@ Regole da conoscere:
   su `Top of Data` è un target di copia/move (dopo la cima) e `B` su
   `Bottom of Data` è un target prima dell'ultima riga; su `Bottom of Data` non
   è accettato alcun comando di inserimento.
+- `UC[n]`/`LC[n]` convertono la riga marcata (con `n`, la riga e le `n-1`
+  successive). `UCC`/`UCUC` e `LCC`/`LCLC` sono comandi di **blocco**: si
+  scrive il marcatore sulla prima e sull'ultima riga del blocco e su `Enter`
+  viene convertito tutto il blocco, estremi inclusi; le due grafie sono
+  equivalenti e si possono mescolare. Un marcatore di blocco isolato aspetta il
+  partner, come `CC`/`DD`, quindi il blocco funziona anche dopo `F7`/`F8`,
+  `LOCATE` o `FIND`.
 - `<`/`>` spostano solo il corpo dell'istruzione (dopo la label, prima di un
   commento in linea), lasciando label e commenti al loro posto. Il corpo si
   muove rigidamente (gli spazi interni non cambiano mai) e una riga di solo
@@ -515,12 +523,13 @@ Regole da conoscere:
   digitato sul segnaposto si applica all'intero gruppo nascosto (`D` cancella
   ogni riga del gruppo, `S`/`SS` lo mostra, `F[n]`/`L[n]` ne mostrano le
   prime/ultime `n` righe, `C`/`M` diventano `C[n]`/`M[n]`, `R[n]` diventa
-  `RR[n]`, `UC`/`LC`/`<n`/`>n` si ripetono per riga, `A`/`B`/`O` puntano al
+  `RR[n]`, `UC`/`LC` (e le forme di blocco `UCC`/`LCC`) e `<n`/`>n` si
+  ripetono per riga, `A`/`B`/`O` puntano al
   gruppo; `I`, `TE`/`TF`/`TS`, `COLS`, `MASK`, `TABS`, `BOUNDS` e le label sono
   rifiutati con un messaggio rosso).
 - Un comando di riga in attesa del partner/destinazione (`C/CC/M/MM` senza
   `A/B/O`, `A/B/O/OO` senza sorgente, blocchi `RR`/`SS`/`<<`/`>>`/`OO` non
-  chiusi) resta marcato dopo `Enter`: compare l'avviso rosso `MOVE/COPY pending`
+  chiusi, un marcatore `UCC`/`LCC` isolato) resta marcato dopo `Enter`: compare l'avviso rosso `MOVE/COPY pending`
   (oppure `No source for A/B/O target` / `Incomplete ... block - mark two
   lines`) e la riga successiva che completa il comando lo esegue. In questo
   stato `FIND`/`LOCATE` funzionano ma `CHANGE` è rifiutato (`CHANGE not allowed

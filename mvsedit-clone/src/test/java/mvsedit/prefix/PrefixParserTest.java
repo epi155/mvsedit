@@ -41,6 +41,28 @@ public class PrefixParserTest {
     assertEquals("))", PrefixParser.parse("))").op);
   }
 
+  /** UCC/UCUC and LCC/LCLC are the two spellings of the same case block. */
+  @Test public void caseBlockSpellingsAreEquivalents() {
+    for (String raw : new String[] {"UCC", "UCUC", "ucc", "ucuc"}) {
+      PrefixParser.Parsed p = PrefixParser.parse(raw);
+      assertTrue(p.valid, raw);
+      assertEquals("UCC", p.op, raw);
+      assertTrue(p.block, raw);
+    }
+    for (String raw : new String[] {"LCC", "LCLC", "lcc", "lclc"}) {
+      PrefixParser.Parsed p = PrefixParser.parse(raw);
+      assertTrue(p.valid, raw);
+      assertEquals("LCC", p.op, raw);
+      assertTrue(p.block, raw);
+    }
+    // the single-row forms stay singles
+    assertFalse(PrefixParser.parse("UC").block);
+    assertFalse(PrefixParser.parse("LC").block);
+    assertEquals(3, PrefixParser.parse("UC3").count);
+    PrefixParser.Parsed none = PrefixParser.parse("UCUCX"); // not a spelling
+    assertFalse(none.valid);
+  }
+
   @Test public void countPresenceDistinguishesBareIFromI1() {
     PrefixParser.Parsed bare = PrefixParser.parse("I");
     assertTrue(bare.valid);

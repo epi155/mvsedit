@@ -10,6 +10,14 @@ together under the same tag.
 
 ### Added
 
+- Case-conversion line commands follow the IBM reference: `UC[n]`/`LC[n]`
+  convert the marked row and, with `n`, the following `n-1` rows, while
+  `UCC`/`UCUC` and `LCC`/`LCLC` are the two spellings of the same block mark
+  (they can also be mixed): the inclusive block between the first and the last
+  mark is converted in one undo step. A lone block mark stays pending for its
+  partner, like `CC`/`DD`, so the block also works across `F7`/`F8`, `LOCATE`
+  and `FIND`; on the excluded-lines message row it converts the whole hidden
+  group.
 - Middle-click paste on the data grid (Unix convention): the middle button
   moves the cursor to the cell under the pointer and pastes there exactly like
   `Ctrl+V`. On X11 it reads the **PRIMARY** selection first and falls back to
@@ -448,6 +456,11 @@ together under the same tag.
 
 ### Fixed
 
+- `STRUCT` no longer reports `PIC X(39)`/`PIC A(9)` as zoned decimal (`ZD`):
+  the type was decided by looking for the digit `9` anywhere in the picture,
+  including the repeat count, so an alphanumeric `FILLER` with a count of 39
+  became `ZD`. The type now ignores everything inside `(...)`, so `X(39)` stays
+  `AN` while `9(39)` is still `ZD`.
 - `File > Open Special...` accepts a file name typed or pasted into the
   chooser's *File Name* field without selecting it in the list: the custom
   *Open* button used to read only the list selection and reported `Choose a

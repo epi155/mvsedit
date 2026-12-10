@@ -171,7 +171,9 @@ LINE COMMANDS (six-cell prefix, then Enter)
   A[n] / B[n] after / before  O[n] / OO..OO overlay
   R[n] / RR[n] repeat         X / XX..XX exclude   S / SS..SS show
   F / L[n] show first/last n of an excluded group
-  UC / LC upper/lower case    < > << >> data shift (body only)
+  UC[n] / UCC / UCUC upper case (n rows / block between two marks)
+  LC[n] / LCC / LCLC lower case (n rows / block between two marks)
+  < > << >> data shift (body only)
   ( ) (( )) column shift
   TE[n] text entry  TF[n] text flow  TS[n] text split
   COLS virtual ruler  BNDS/BOUNDS virtual boundary row
@@ -535,7 +537,7 @@ VIEW AND LARGE FILES
   PASTE, CREATE/REPLACE with M/MM, typing in the data or on
   the =BNDS>/=TABS>/=MASK> rows,
   M/MM, A/B/O/OO, I/In, D, R/RR,
-  TE/TF/TS, UC/LC and the shifts. The attempt shows a red message and locks
+  TE/TF/TS, UC/LC/UCC/LCC and the shifts. The attempt shows a red message and locks
   the keyboard; the prefix marks stay for correction.
   Memory use stays constant: only the shown rows are kept. A jump into an area
   never read beyond 20,000 rows restarts from a neutral highlighter state.
