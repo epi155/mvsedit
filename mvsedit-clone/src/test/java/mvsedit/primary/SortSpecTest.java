@@ -39,11 +39,11 @@ public class SortSpecTest {
     assertEquals(15, s.fields.get(0).end);
   }
 
-  @Test public void theOrderCanFollowTheColumns() {
-    SortSpec s = p("1", "15", "A");
-    assertNull(s.error);
-    assertTrue(s.fields.get(0).asc);
-    assertTrue(s.fields.get(0).orderGiven);
+  @Test public void theOrderMustPrecedeTheColumns() {
+    assertTrue(p("1", "15", "A").error.contains("Invalid SORT operand"), "trailing order");
+    assertTrue(p("1", "15", "D").error.contains("Invalid SORT operand"), "trailing order");
+    assertTrue(p("1", "15", "A", "20", "20", "D").error.contains("Invalid SORT operand"),
+        "trailing order of the last field");
   }
 
   @Test public void theOrderCanPrecedeTheColumns() {
@@ -65,7 +65,7 @@ public class SortSpecTest {
   }
 
   @Test public void twoFieldsWithTheirOwnOrder() {
-    SortSpec s = p("1", "15", "A", "20", "20", "D");
+    SortSpec s = p("A", "1", "15", "D", "20", "20");
     assertNull(s.error);
     assertEquals(2, s.fields.size());
     assertTrue(s.fields.get(0).asc);
@@ -114,8 +114,51 @@ public class SortSpecTest {
     assertTrue(p("1", "10", "20").error.contains("Both start and end"), "start/end");
   }
 
-  @Test public void aMixedOrderIsAnError() {
-    assertTrue(p("1", "10", "A", "20", "20").error.contains("A or D"), "order");
+  @Test public void aMissingOrderIsAscendingPerField() {
+    // 1-10 has no order (ascending), A opens the second field 20-20
+    SortSpec s = p("1", "10", "A", "20", "20");
+    assertNull(s.error);
+    assertEquals(2, s.fields.size());
+    assertTrue(s.fields.get(0).asc);
+    assertFalse(s.fields.get(0).orderGiven);
+    assertTrue(s.fields.get(1).asc);
+    assertTrue(s.fields.get(1).orderGiven);
+
+    // a field without an order is ascending even when another field is D
+    SortSpec t = p("65", "70", "D", "30", "50");
+    assertNull(t.error);
+    assertEquals(2, t.fields.size());
+    assertTrue(t.fields.get(0).asc);
+    assertFalse(t.fields.get(0).orderGiven);
+    assertEquals(65, t.fields.get(0).start);
+    assertEquals(70, t.fields.get(0).end);
+    assertFalse(t.fields.get(1).asc);
+    assertEquals(30, t.fields.get(1).start);
+    assertEquals(50, t.fields.get(1).end);
+  }
+
+  @Test public void compositeFieldsWithPrefixOrders() {
+    SortSpec s = p("A", "65", "70", "D", "30", "50");
+    assertNull(s.error);
+    assertEquals(2, s.fields.size());
+    assertTrue(s.fields.get(0).asc);
+    assertEquals(65, s.fields.get(0).start);
+    assertEquals(70, s.fields.get(0).end);
+    assertFalse(s.fields.get(1).asc);
+    assertEquals(30, s.fields.get(1).start);
+    assertEquals(50, s.fields.get(1).end);
+
+    SortSpec t = p("65", "70", "A", "30", "50");
+    assertNull(t.error);
+    assertEquals(2, t.fields.size());
+    assertTrue(t.fields.get(0).asc);
+    assertTrue(t.fields.get(1).asc);
+  }
+
+  @Test public void overlappingFieldsAreRejectedInBothOrders() {
+    assertTrue(p("A", "60", "70", "D", "55", "65").error.contains("overlap"), "overlap");
+    assertTrue(p("60", "70", "55", "65").error.contains("overlap"), "overlap");
+    assertTrue(p("55", "65", "60", "70").error.contains("overlap"), "overlap");
   }
 
   @Test public void moreThanFiveFieldsIsAnError() {
@@ -129,5 +172,122 @@ public class SortSpecTest {
 
   @Test public void tooManyLabelsAreAnError() {
     assertNotNull(p(".A", ".B", ".C").error);
+  }
+
+  @Test public void aPlainSortHasNoFilter() {
+    SortSpec s = p();
+    assertEquals(SortSpec.Filter.NONE, s.filter);
+    assertEquals(SortSpec.Policy.FIRST, s.policy);
+  }
+
+  @Test public void uniqueAloneDefaultsToFirst() {
+    SortSpec s = p("UNIQUE");
+    assertNull(s.error);
+    assertEquals(SortSpec.Filter.UNIQUE, s.filter);
+    assertEquals(SortSpec.Policy.FIRST, s.policy);
+  }
+
+  @Test public void theDfsortDuplicateTokensMapToTheFilter() {
+    assertDuplicateToken("FIRSTDUP", SortSpec.Policy.FIRST);
+    assertDuplicateToken("LASTDUP", SortSpec.Policy.LAST);
+    assertDuplicateToken("ALLDUPS", SortSpec.Policy.ALL);
+    assertDuplicateToken("NODUPS", SortSpec.Policy.DROP);
+  }
+
+  private void assertDuplicateToken(String tok, SortSpec.Policy policy) {
+    SortSpec s = p(tok);
+    assertNull(s.error, tok);
+    assertEquals(SortSpec.Filter.DUPS, s.filter, tok);
+    assertEquals(policy, s.policy, tok);
+  }
+
+  @Test public void theTokenNamesAreTheDfsortOnes() {
+    assertEquals("SORT", p().token());
+    assertEquals("UNIQUE", p("UNIQUE").token());
+    assertEquals("FIRSTDUP", p("FIRSTDUP").token());
+    assertEquals("LASTDUP", p("LASTDUP").token());
+    assertEquals("ALLDUPS", p("ALLDUPS").token());
+    assertEquals("NODUPS", p("NODUPS").token());
+  }
+
+  @Test public void theUniquePolicyIsParsed() {
+    assertEquals(SortSpec.Policy.LAST, p("UNIQUE", "LAST").policy);
+    assertEquals(SortSpec.Policy.FIRST, p("UNIQUE", "FIRST").policy);
+  }
+
+  @Test public void theFilterTokensCanAppearAnywhere() {
+    SortSpec s = p("1", "2", "UNIQUE", "LAST");
+    assertNull(s.error);
+    assertEquals(SortSpec.Filter.UNIQUE, s.filter);
+    assertEquals(SortSpec.Policy.LAST, s.policy);
+    assertEquals(1, s.fields.size());
+    assertEquals(1, s.fields.get(0).start);
+    assertEquals(2, s.fields.get(0).end);
+    SortSpec t = p("NODUPS", "3", "4");
+    assertNull(t.error);
+    assertEquals(SortSpec.Filter.DUPS, t.filter);
+    assertEquals(SortSpec.Policy.DROP, t.policy);
+    assertEquals(1, t.fields.size());
+  }
+
+  @Test public void twoFiltersAreAnError() {
+    assertNotNull(p("UNIQUE", "FIRSTDUP").error);
+    assertTrue(p("FIRSTDUP", "NODUPS").error.contains("Specify only one"));
+    assertNotNull(p("ALLDUPS", "UNIQUE").error);
+    assertNotNull(p("LASTDUP", "ALLDUPS").error);
+  }
+
+  @Test public void theSameFilterTwiceIsAnInvalidOperand() {
+    assertTrue(p("UNIQUE", "UNIQUE").error.contains("Invalid SORT operand 'UNIQUE'"));
+    assertTrue(p("NODUPS", "NODUPS").error.contains("Invalid SORT operand 'NODUPS'"));
+  }
+
+  @Test public void firstAndLastNeedUnique() {
+    assertTrue(p("FIRST").error.contains("Specify UNIQUE with FIRST"), "first");
+    assertTrue(p("LAST").error.contains("Specify UNIQUE with LAST"), "last");
+  }
+
+  @Test public void firstAndLastCannotFollowADuplicateToken() {
+    assertTrue(p("NODUPS", "FIRST").error.contains("can only be used with UNIQUE"), "nodups");
+    assertTrue(p("FIRSTDUP", "LAST").error.contains("can only be used with UNIQUE"), "firstdup");
+    assertTrue(p("ALLDUPS", "FIRST").error.contains("can only be used with UNIQUE"), "alldups");
+  }
+
+  @Test public void twoPoliciesAreAnError() {
+    assertNotNull(p("UNIQUE", "FIRST", "LAST").error);
+    assertNotNull(p("UNIQUE", "LAST", "FIRST").error);
+  }
+
+  @Test public void dupsAllAndDropAreNoLongerOperands() {
+    assertTrue(p("DUPS").error.contains("Invalid SORT operand 'DUPS'"));
+    assertTrue(p("DUPS", "FIRST").error.contains("Invalid SORT operand 'DUPS'"));
+    assertTrue(p("DUPS", "DROP").error.contains("Invalid SORT operand 'DUPS'"));
+    assertTrue(p("ALL").error.contains("Invalid SORT operand 'ALL'"));
+    assertTrue(p("DROP").error.contains("Invalid SORT operand 'DROP'"));
+  }
+
+  @Test public void aFilterCannotBeCombinedWithXorNx() {
+    assertEquals("SORT UNIQUE cannot be combined with X or NX", p("UNIQUE", "X").error);
+    assertEquals("SORT NODUPS cannot be combined with X or NX", p("NODUPS", "NX").error);
+    assertEquals("SORT FIRSTDUP cannot be combined with X or NX", p("FIRSTDUP", "X").error);
+    assertEquals("SORT ALLDUPS cannot be combined with X or NX", p("ALLDUPS", "NX").error);
+  }
+
+  @Test public void theRefusalMessagesNameTheFilter() {
+    assertEquals("SORT UNIQUE needs the whole record in the bounds (BOUNDS *)",
+        SortSpec.boundsRefusal("UNIQUE"));
+    assertEquals("SORT NODUPS needs the whole record in the bounds (BOUNDS *)",
+        SortSpec.boundsRefusal("NODUPS"));
+  }
+
+  @Test public void theDuplicateRefusalsNameTheToken() {
+    assertEquals("SORT FIRSTDUP: no duplicate keys - nothing removed",
+        SortSpec.noDuplicates("FIRSTDUP"));
+    assertEquals("SORT LASTDUP: no duplicate keys - nothing removed",
+        SortSpec.noDuplicates("LASTDUP"));
+    assertEquals("SORT ALLDUPS: no duplicate keys - nothing removed",
+        SortSpec.noDuplicates("ALLDUPS"));
+    assertEquals("SORT NODUPS: all records have duplicate keys - nothing removed",
+        SortSpec.allDuplicates("NODUPS"));
   }
 }

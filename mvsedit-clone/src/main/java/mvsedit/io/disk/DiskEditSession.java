@@ -698,20 +698,35 @@ public final class DiskEditSession implements AutoCloseable {
    * @param right       ultima colonna dei BOUNDS (1-based, inclusa)
    */
   public void installSort(int from, int toExclusive, Order order, int left, int right) {
+    installSort(from, toExclusive, order, left, right, false);
+  }
+
+  /**
+   * Installa il risultato del SORT esterno. Con {@code whole} la permutazione
+   * e' compattata (filtro UNIQUE o duplicati): l'ordine contiene solo
+   * le righe tenute, i BOUNDS coprono il record intero e la riga di output e'
+   * direttamente quella tenuta; il range si accorcia di altrettante righe.
+   */
+  public void installSort(int from, int toExclusive, Order order, int left, int right,
+                          boolean whole) {
     ensureBlocks();
     if (order == null) throw new IllegalArgumentException("missing sort order");
     if (from < 0) from = 0;
     if (toExclusive > size) toExclusive = size;
     if (from >= toExclusive) return;
-    if (order.size() != toExclusive - from)
+    int range = toExclusive - from;
+    if (order.size() > range || (order.size() < range && !whole))
       throw new IllegalArgumentException("sort order size mismatch");
+    if (order.size() == 0)
+      throw new IllegalArgumentException("empty sort order");
     int first = boundary(from);
     int last = boundary(toExclusive);
     if (last <= first) return;
     List<Block> captured = new ArrayList<>(blocks.subList(first, last));
     blocks.subList(first, last).clear();
-    SortSource src = new SortSource(order, captured, left, right);
-    blocks.add(first, new SortBlock(src, 0, toExclusive - from));
+    SortSource src = new SortSource(order, captured, left, right, whole);
+    blocks.add(first, new SortBlock(src, 0, order.size()));
+    size -= range - order.size();
     generation++;
     starts = null;
     pendingDirty = true;
@@ -1402,9 +1417,11 @@ public final class DiskEditSession implements AutoCloseable {
     if (b instanceof SortBlock) {
       SortBlock sb = (SortBlock) b;
       int out = sb.offset + at[1];
-      if (sb.source.orderAt(out) == out) {
-        // riga non spostata: il record originale si copia byte per byte
-        int srcRow = sb.source.baseSrcRow(out);
+      int pos = sb.source.orderAt(out);
+      if (pos == out && !sb.source.baseChanged(pos)) {
+        // riga non spostata e non modificata: il record originale si copia
+        // byte per byte
+        int srcRow = sb.source.baseSrcRow(pos);
         if (srcRow >= 0) return originalRecord(srcRow, lrecl);
       }
       return adapter.record(sb.sortText(at[1]));
@@ -1680,16 +1697,19 @@ public final class DiskEditSession implements AutoCloseable {
     final int left;
     final int right;
     final int size;
+    /** True con un filtro dei duplicati: la riga di output e' la riga tenuta. */
+    final boolean whole;
     private Block[] sblocks;
     private int[] sstarts;
     int refs;
     private boolean closed;
     private final BitSet taken = new BitSet();
 
-    SortSource(Order order, List<Block> captured, int left, int right) {
+    SortSource(Order order, List<Block> captured, int left, int right, boolean whole) {
       this.order = order;
       this.left = Math.max(1, left);
       this.right = Math.max(this.left, right);
+      this.whole = whole;
       this.sblocks = captured.toArray(new Block[0]);
       this.sstarts = new int[sblocks.length];
       int n = 0;
@@ -1703,11 +1723,13 @@ public final class DiskEditSession implements AutoCloseable {
     /** Testo della riga di output {@code o} (prefisso + medio + suffisso). */
     String textAt(int o) {
       if (sblocks == null) return "";
+      int pos = orderAt(o);
+      if (whole) return baseText(pos); // il record intero e' la riga tenuta
       String base = baseText(o);
       int bl = base.length();
       String pref = base.substring(0, Math.min(left - 1, bl));
       String suff = bl > right ? base.substring(right) : "";
-      return pref + middle(orderAt(o)) + suff;
+      return pref + middle(pos) + suff;
     }
 
     /**

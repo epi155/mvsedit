@@ -66,14 +66,14 @@ public class SortCommandTest {
 
   @Test public void twoFieldsAreComparedInOrder() {
     Buffer b = buf("K1                  M2", "K1                  M1");
-    assertTrue(sort(b, "SORT 1 2 A 20 20 D").ok);
+    assertTrue(sort(b, "SORT A 1 2 D 20 20").ok);
     assertEquals("K1                  M2", text(b, 0)); // second field, descending
     assertEquals("K1                  M1", text(b, 1));
   }
 
   @Test public void theFirstFieldDecidesWhenItDiffers() {
     Buffer b = buf("K2                  M1", "K1                  M2");
-    assertTrue(sort(b, "SORT 1 2 A 20 20 D").ok);
+    assertTrue(sort(b, "SORT A 1 2 D 20 20").ok);
     assertEquals("K1                  M2", text(b, 0));
     assertEquals("K2                  M1", text(b, 1));
   }
@@ -151,11 +151,68 @@ public class SortCommandTest {
     assertTrue(o.message.contains("boundaries"), o.message);
   }
 
-  @Test public void aMixedOrderIsAnError() {
+  @Test public void aTrailingOrderIsAnError() {
     Buffer b = buf("a", "b");
-    PrimaryEngine.Outcome o = sort(b, "SORT 1 2 A 3 4");
+    PrimaryEngine.Outcome o = sort(b, "SORT 1 2 A");
     assertFalse(o.ok);
-    assertTrue(o.message.contains("A or D"), o.message);
+    assertTrue(o.message.contains("Invalid SORT operand"), o.message);
+  }
+
+  @Test public void aMissingOrderIsAscendingPerField() {
+    Buffer b = buf("K1B1", "K1B2", "K2A1");
+    assertTrue(sort(b, "SORT 1 2 A 3 4").ok);
+    assertEquals("K1B1", text(b, 0));
+    assertEquals("K1B2", text(b, 1));
+    assertEquals("K2A1", text(b, 2));
+  }
+
+  @Test public void aFieldOutsideTheBoundariesIsAnErrorInACompositeSort() {
+    Buffer b = buf("a", "b");
+    PrimaryEngine.Outcome o = sort(b, "SORT A 1 2 D 3 81");
+    assertFalse(o.ok);
+    assertTrue(o.message.contains("boundaries"), o.message);
+  }
+
+  @Test public void overlappingFieldsAreAnErrorInACompositeSort() {
+    Buffer b = buf("a", "b");
+    PrimaryEngine.Outcome o = sort(b, "SORT A 1 2 D 2 3");
+    assertFalse(o.ok);
+    assertTrue(o.message.contains("overlap"), o.message);
+  }
+
+  @Test public void compositeFieldsKeepTheirOwnDirection() {
+    Buffer b = buf("K1B2", "K1B1", "K2A9", "K1B3");
+    assertTrue(sort(b, "SORT A 1 2 D 3 4").ok);
+    assertEquals("K1B3", text(b, 0));
+    assertEquals("K1B2", text(b, 1));
+    assertEquals("K1B1", text(b, 2));
+    assertEquals("K2A9", text(b, 3));
+  }
+
+  /** The exact report: labels and the high/low keys, ascending then descending. */
+  @Test public void compositeSortWithLabelsAndMixedDirections() {
+    Buffer b = buf(row("B", "1"), row("A", "1"), row("A", "2"), row("B", "2"));
+    b.line(0).setLabel("A");
+    b.line(3).setLabel("B");
+    assertTrue(sort(b, "SORT .A .B A 65 70 D 30 50").ok);
+    assertEquals("A2", cell(b, 0));
+    assertEquals("A1", cell(b, 1));
+    assertEquals("B2", cell(b, 2));
+    assertEquals("B1", cell(b, 3));
+  }
+
+  /** A 70-column row with the key in 65-70 and the low key in 30-50. */
+  private static String row(String high, String low) {
+    char[] c = new char[70];
+    java.util.Arrays.fill(c, ' ');
+    low.getChars(0, low.length(), c, 29);
+    high.getChars(0, high.length(), c, 64);
+    return new String(c);
+  }
+
+  private static String cell(Buffer b, int i) {
+    String t = b.line(i).getText();
+    return t.substring(64, 70).trim() + t.substring(29, 50).trim();
   }
 
   @Test public void theFlagsTravelWithTheData() {
@@ -249,5 +306,255 @@ public class SortCommandTest {
     assertTrue(o.ok);
     assertEquals("Sorted", o.message);
     assertEquals(0, b.size());
+  }
+
+  // ---- UNIQUE / duplicate options -------------------------------------------
+
+  @Test public void uniqueKeepsOneRecordPerDistinctKey() {
+    Buffer b = buf("b", "a", "b", "a", "c");
+    PrimaryEngine.Outcome o = sort(b, "SORT UNIQUE");
+    assertTrue(o.ok, o.message);
+    assertEquals(3, b.size());
+    assertEquals("a", text(b, 0));
+    assertEquals("b", text(b, 1));
+    assertEquals("c", text(b, 2));
+    assertEquals("Sorted - 2 duplicates removed", o.message);
+  }
+
+  @Test public void uniqueLastKeepsTheLastRecordOfEachKey() {
+    Buffer b = buf("a2", "a1", "b2", "b1");
+    PrimaryEngine.Outcome o = sort(b, "SORT UNIQUE LAST 1 1");
+    assertTrue(o.ok, o.message);
+    assertEquals(2, b.size());
+    assertEquals("a1", text(b, 0)); // stable sort: the last "a" is a1
+    assertEquals("b1", text(b, 1));
+    assertEquals("Sorted - 2 duplicates removed", o.message);
+  }
+
+  @Test public void uniqueFirstKeepsTheFirstRecordOfEachKey() {
+    Buffer b = buf("a2", "a1", "b2", "b1");
+    PrimaryEngine.Outcome o = sort(b, "SORT UNIQUE FIRST 1 1");
+    assertTrue(o.ok, o.message);
+    assertEquals("a2", text(b, 0));
+    assertEquals("b2", text(b, 1));
+  }
+
+  @Test public void firstDupKeepsTheFirstOfTheDuplicatedKeys() {
+    Buffer b = buf("c", "b", "b", "a", "a");
+    PrimaryEngine.Outcome o = sort(b, "SORT FIRSTDUP");
+    assertTrue(o.ok, o.message);
+    assertEquals(2, b.size());
+    assertEquals("a", text(b, 0));
+    assertEquals("b", text(b, 1));
+    assertEquals("Sorted - 3 rows removed (FIRSTDUP)", o.message);
+  }
+
+  @Test public void lastDupKeepsTheLastOfTheDuplicatedKeys() {
+    Buffer b = buf("a2", "a1", "b2", "b1", "c1");
+    PrimaryEngine.Outcome o = sort(b, "SORT LASTDUP 1 1");
+    assertTrue(o.ok, o.message);
+    assertEquals(2, b.size());
+    assertEquals("a1", text(b, 0));
+    assertEquals("b1", text(b, 1));
+    assertEquals("Sorted - 3 rows removed (LASTDUP)", o.message);
+  }
+
+  @Test public void allDupsKeepsTheWholeDuplicatedBlocks() {
+    Buffer b = buf("c", "b", "b", "b", "a", "a");
+    PrimaryEngine.Outcome o = sort(b, "SORT ALLDUPS");
+    assertTrue(o.ok, o.message);
+    assertEquals(5, b.size());
+    assertEquals("a", text(b, 0));
+    assertEquals("b", text(b, 4));
+    assertEquals("Sorted - 1 row removed (ALLDUPS)", o.message);
+  }
+
+  @Test public void firstDupWithNoDuplicateLeavesTheBufferAlone() {
+    Buffer b = buf("a", "b", "c");
+    PrimaryEngine.Outcome o = sort(b, "SORT FIRSTDUP");
+    assertFalse(o.ok);
+    assertEquals(SortSpec.noDuplicates("FIRSTDUP"), o.message);
+    assertEquals(3, b.size());
+    assertEquals("a", text(b, 0));
+    assertEquals("b", text(b, 1));
+    assertEquals("c", text(b, 2));
+    assertFalse(b.isDirty());
+  }
+
+  @Test public void allDupsWithNoDuplicateLeavesTheBufferAlone() {
+    Buffer b = buf("a", "b", "c");
+    PrimaryEngine.Outcome o = sort(b, "SORT ALLDUPS");
+    assertFalse(o.ok);
+    assertEquals(SortSpec.noDuplicates("ALLDUPS"), o.message);
+    assertEquals(3, b.size());
+  }
+
+  @Test public void uniqueOnAnEmptyBufferReportsNothingRemoved() {
+    Buffer b = new Buffer();
+    PrimaryEngine.Outcome o = sort(b, "SORT UNIQUE");
+    assertTrue(o.ok, o.message);
+    assertEquals("Sorted - 0 duplicates removed", o.message);
+    assertEquals(0, b.size());
+  }
+
+  @Test public void theFilterNeedsTheWholeRecordInTheBounds() {
+    Buffer b = buf("2aaa9", "1bbb9");
+    assertTrue(new PrimaryEngine().exec(b, "BOUNDS 2 4", 20, 72).ok);
+    PrimaryEngine.Outcome o = sort(b, "SORT UNIQUE");
+    assertFalse(o.ok);
+    assertEquals(SortSpec.boundsRefusal("UNIQUE"), o.message);
+    assertEquals("2aaa9", text(b, 0));
+  }
+
+  @Test public void aRowLongerThanTheRightBoundIsRefused() {
+    Buffer b = buf("a");                 // LRECL 1, i BOUNDS predefiniti arrivano a 80
+    b.getLines().add(new Line("x".repeat(81))); // non viene riscansionato
+    PrimaryEngine.Outcome o = sort(b, "SORT FIRSTDUP");
+    assertFalse(o.ok);
+    assertEquals(SortSpec.boundsRefusal("FIRSTDUP"), o.message);
+  }
+
+  @Test public void aFilterCannotBeCombinedWithExclusion() {
+    Buffer b = buf("a", "b");
+    PrimaryEngine.Outcome o = sort(b, "SORT UNIQUE X");
+    assertFalse(o.ok);
+    assertEquals("SORT UNIQUE cannot be combined with X or NX", o.message);
+    assertEquals("a", text(b, 0));
+  }
+
+  @Test public void aMultiFieldKeyDrivesTheFilter() {
+    Buffer b = buf("A1", "A1", "A2", "B1");
+    PrimaryEngine.Outcome o = sort(b, "SORT UNIQUE 1 1 2 2");
+    assertTrue(o.ok, o.message);
+    assertEquals(3, b.size());
+    assertEquals("A1", text(b, 0));
+    assertEquals("A2", text(b, 1));
+    assertEquals("B1", text(b, 2));
+    assertEquals("Sorted - 1 duplicate removed", o.message);
+  }
+
+  @Test public void aFilteredSortIsOneUndoStep() {
+    Buffer b = buf("b", "a", "b", "a", "c");
+    assertTrue(sort(b, "SORT UNIQUE").ok);
+    assertEquals(3, b.size());
+    assertTrue(b.undo());
+    assertEquals(5, b.size());
+    assertEquals("b", text(b, 0));
+    assertEquals("a", text(b, 3));
+  }
+
+  @Test public void theFilterKeepsTheFlagsOfTheKeptRows() {
+    Buffer b = buf("b", "a", "b");
+    b.line(0).setLabel("BB");
+    b.line(1).setLabel("AA");
+    PrimaryEngine.Outcome o = sort(b, "SORT UNIQUE");
+    assertTrue(o.ok, o.message);
+    assertEquals(2, b.size());
+    assertEquals("a", text(b, 0));
+    assertEquals("AA", b.line(0).getLabel());
+    assertEquals("b", text(b, 1));
+    assertEquals("BB", b.line(1).getLabel());
+  }
+
+  @Test public void aDuplicateCountUsesTheRightSingular() {
+    Buffer b = buf("a", "a", "b");
+    PrimaryEngine.Outcome o = sort(b, "SORT UNIQUE");
+    assertTrue(o.ok, o.message);
+    assertEquals("Sorted - 1 duplicate removed", o.message);
+  }
+
+  // ---- NODUPS ---------------------------------------------------------------
+
+  @Test public void nodupsRemovesEveryDuplicatedGroup() {
+    Buffer b = buf("c", "b", "b", "b", "a", "a");
+    PrimaryEngine.Outcome o = sort(b, "SORT NODUPS");
+    assertTrue(o.ok, o.message);
+    assertEquals(1, b.size());
+    assertEquals("c", text(b, 0));
+    assertEquals("Sorted - 5 rows removed (NODUPS)", o.message);
+  }
+
+  @Test public void nodupsWithAllKeysDuplicatedLeavesTheBufferAlone() {
+    Buffer b = buf("b", "a", "b", "a");
+    PrimaryEngine.Outcome o = sort(b, "SORT NODUPS");
+    assertFalse(o.ok);
+    assertEquals(SortSpec.allDuplicates("NODUPS"), o.message);
+    assertEquals(4, b.size());
+    assertEquals("b", text(b, 0)); // nessun ordinamento applicato
+    assertEquals("a", text(b, 1));
+    assertEquals("b", text(b, 2));
+    assertEquals("a", text(b, 3));
+    assertFalse(b.isDirty());
+  }
+
+  @Test public void nodupsKeepsTheFlagsOfTheKeptRows() {
+    Buffer b = buf("b", "b", "a");
+    b.line(2).setLabel("AA");
+    PrimaryEngine.Outcome o = sort(b, "SORT NODUPS");
+    assertTrue(o.ok, o.message);
+    assertEquals(1, b.size());
+    assertEquals("a", text(b, 0));
+    assertEquals("AA", b.line(0).getLabel());
+  }
+
+  @Test public void nodupsUsesTheWholeMultiFieldKey() {
+    Buffer b = buf("A1", "A1", "A2", "B1");
+    PrimaryEngine.Outcome o = sort(b, "SORT NODUPS 1 1 2 2");
+    assertTrue(o.ok, o.message);
+    assertEquals(2, b.size());
+    assertEquals("A2", text(b, 0));
+    assertEquals("B1", text(b, 1));
+    assertEquals("Sorted - 2 rows removed (NODUPS)", o.message);
+  }
+
+  @Test public void nodupsKeepsASingleRow() {
+    Buffer b = buf("x");
+    PrimaryEngine.Outcome o = sort(b, "SORT NODUPS");
+    assertTrue(o.ok, o.message);
+    assertEquals(1, b.size());
+    assertEquals("Sorted - 0 rows removed (NODUPS)", o.message);
+  }
+
+  @Test public void aNodupsSortIsOneUndoStep() {
+    Buffer b = buf("a", "a", "b", "c");
+    assertTrue(sort(b, "SORT NODUPS").ok);
+    assertEquals(2, b.size());
+    assertEquals("b", text(b, 0));
+    assertEquals("c", text(b, 1));
+    assertTrue(b.undo());
+    assertEquals(4, b.size());
+    assertEquals("a", text(b, 0));
+    assertEquals("a", text(b, 1));
+  }
+
+  @Test public void nodupsNeedsTheWholeRecordInTheBounds() {
+    Buffer b = buf("2aaa9", "1bbb9");
+    assertTrue(new PrimaryEngine().exec(b, "BOUNDS 2 4", 20, 72).ok);
+    PrimaryEngine.Outcome o = sort(b, "SORT NODUPS");
+    assertFalse(o.ok);
+    assertEquals(SortSpec.boundsRefusal("NODUPS"), o.message);
+  }
+
+  @Test public void nodupsCannotBeCombinedWithExclusion() {
+    Buffer b = buf("a", "a");
+    PrimaryEngine.Outcome o = sort(b, "SORT NODUPS X");
+    assertFalse(o.ok);
+    assertEquals("SORT NODUPS cannot be combined with X or NX", o.message);
+    assertEquals("a", text(b, 0));
+  }
+
+  @Test public void dupsIsNoLongerAValidOperand() {
+    Buffer b = buf("a", "b");
+    PrimaryEngine.Outcome o = sort(b, "SORT DUPS");
+    assertFalse(o.ok);
+    assertTrue(o.message.contains("Invalid SORT operand 'DUPS'"), o.message);
+    assertEquals("a", text(b, 0));
+  }
+
+  @Test public void nodupsTakesNoPolicy() {
+    Buffer b = buf("a", "b");
+    PrimaryEngine.Outcome o = sort(b, "SORT NODUPS FIRST");
+    assertFalse(o.ok);
+    assertTrue(o.message.contains("can only be used with UNIQUE"), o.message);
   }
 }

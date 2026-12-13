@@ -104,6 +104,43 @@ public class ChangeSpecTest {
     assertEquals("Invalid CHANGE operand 'BOGUS'", c.error);
   }
 
+  @Test public void regexString1AcceptsGroupReferencesInString2() {
+    ChangeSpec c = spec("R'(\\d{4})-(\\d{2})-(\\d{2})' '$3/$2/$1'");
+    assertNull(c.error, String.valueOf(c.error));
+    assertTrue(c.find.isRegex());
+    assertTrue(c.toGroups);
+    assertEquals("$3/$2/$1", c.to);
+    assertEquals("'$3/$2/$1'", c.toDisplay);
+  }
+
+  @Test public void aGroupBeyondThePatternIsAParseError() {
+    ChangeSpec c = spec("R'(a)(b)' '$3'");
+    assertEquals("Invalid replacement group $3 (the regular expression has 2 groups)", c.error);
+    assertFalse(c.toGroups);
+  }
+
+  @Test public void groupReferencesNeedARegexString1() {
+    ChangeSpec c = spec("abc '$1'");
+    assertNull(c.error, String.valueOf(c.error));
+    assertFalse(c.toGroups);
+    assertEquals("$1", c.to);
+  }
+
+  @Test public void hexString2IsNeverAGroupTemplate() {
+    // X'2431' decodes to "$1": bytes are literal, not a group reference
+    ChangeSpec c = ChangeSpec.parse(PrimaryParser.parse("CHANGE R'(a)' X'2431'").args,
+        StandardCharsets.ISO_8859_1);
+    assertNull(c.error, String.valueOf(c.error));
+    assertFalse(c.toGroups);
+    assertEquals("$1", c.to);
+  }
+
+  @Test public void aPlainRegexReplacementHasNoGroups() {
+    ChangeSpec c = spec("R'[a-z]+[0-9]' ZZ");
+    assertNull(c.error, String.valueOf(c.error));
+    assertFalse(c.toGroups);
+  }
+
   @Test public void hexStringsUseTheFindCharsetOnBothSides() {
     ChangeSpec iso = ChangeSpec.parse(PrimaryParser.parse("CHANGE X'40' '@'").args, StandardCharsets.ISO_8859_1);
     assertNull(iso.error, String.valueOf(iso.error));

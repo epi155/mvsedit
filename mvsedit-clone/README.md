@@ -248,8 +248,9 @@ shows the marker alone at the top (the view can go past the last row, like on a
 | `Alt+F`, `Alt+E`, `Alt+S`, `Alt+L`, `Alt+H` | open the `File`, `Edit`, `Settings`, `Language`, `Help` menu |
 
 `Alt+F` followed by a letter selects a menu item: `N` = New Window,
-`T` = New Tab, `R` = Replace..., `O` = Open..., `P` = Open Special...,
-`S` = Save, `A` = Save As..., `E` = End, `C` = Cancel, `Q` = Quit. `Alt+E` then `U`/`R`/`T`/`C`/`P`/`A` = Undo/Redo/Cut/
+`T` = New Tab, `R` = Replace..., `O` = Open..., `L` = Open Recent,
+`P` = Open Special..., `S` = Save, `A` = Save As..., `E` = End, `C` = Cancel,
+`Q` = Quit. `Alt+E` then `U`/`R`/`T`/`C`/`P`/`A` = Undo/Redo/Cut/
 Copy/Paste/Select All. `Alt+S` then `K`/`S`/`O`/`A`/`H`/`F` = Keyboard/Screen/Fonts/
 Antialias/Charset Hex/Charset File. The letter pressed with `Alt` never lands
 in the text and does not lock the keyboard.
@@ -338,7 +339,7 @@ In the data area:
 
 | Menu | Items |
 |---|---|
-| `File` | New Window, New Tab, Replace..., Open..., Open Special..., Save, Save As..., End, Cancel, Quit |
+| `File` | New Window, New Tab, Replace..., Open..., Open Recent, Open Special..., Save, Save As..., End, Cancel, Quit |
 | `Edit` | Undo, Redo, Cut, Copy, Paste, Select All |
 | `Settings` | Keyboard (`PC`/`HOST`), Screen (3270 models and forced `CxR` sizes), Fonts (monospaced fonts, live preview, size 12-26), Antialias (`Off`/`HRGB`/`GASP`), Selection (`Block`/`Text`), Charset Hex, Charset File |
 | `Language` | Auto, Off, and the supported languages |
@@ -362,7 +363,17 @@ single-byte **one-to-one**
 charsets from `Charset File` + `Charset Hex`, replacing an EBCDIC base with its
 `-B` variant; reading and writing use the same charset. A chosen charset
 missing from the saved lists becomes a selected temporary entry for that tab,
-never saved. `End`, `Cancel` and the close icon
+never saved. `File > Open Recent` lists the last ten files opened for EDIT (the
+newest on top; VIEWs are not recorded), one item per file labelled
+`name [/directory] charset` — with the record length appended to the directory
+for fixed records, e.g. `data.bin [/tmp:250] IBM1047`. Clicking an item
+reopens it with the stored charset and LRECL through the `Open Special` rules,
+so the format survives. The list is shared by all windows, refreshed when the
+menu opens; a file that no longer exists is dropped at once, while one that is
+temporarily unreadable (an offline mount) is only hidden, and entries not
+opened for more than 90 days expire. The submenu is disabled when empty;
+`Clear List` (last item, after a separator) empties it for every window. `End`,
+`Cancel` and the close icon
 of a tab close that tab; the last one closes the application.
 
 Opening a file that is already open in another tab of the same window in the
@@ -708,6 +719,16 @@ longer than LRECL refuses the whole command. The write is atomic, so a failure
 leaves the target untouched. In VIEW `C`/`CC`, a label range and the whole
 buffer are accepted (`M`/`MM` are refused).
 
+A tab that is not bound to a file yet (`noname`) takes the new name when the
+whole buffer is written (no labels, no line commands): the tab label, the
+window title, `Ctrl+S` and the name proposed by `Save As` all use the target.
+The buffer becomes clean (the disk holds exactly its content) without losing
+the undo history, and the charset used by an explicit `CHARSET` becomes the tab
+`Charset File`, so a later save keeps the same encoding. A tab that already
+edits a file is never renamed by `CREATE`/`REPLACE`, and a partial selection
+does not bind either (a later `SAVE` would overwrite the file with content it
+does not contain).
+
 ## Primary commands
 
 Type on the `Command ===>` line and press `Enter`:
@@ -786,7 +807,8 @@ FIND string [.labela .labelb] [NEXT|ALL|FIRST|LAST|PREV]
 - Regular expressions support `. * ? + | \ [] [^] {m} {m,u} {m,} ()` and can
   match a variable length; the whole match must fit the column window and the
   `BOUNDS`. An invalid expression gives `Invalid regular expression`; a regex
-  is not allowed as `CHANGE` string2.
+  is not allowed as `CHANGE` string2, but a text or `C'..'` string2 can
+  reference its capture groups (`$1`, `$2`, ...) as described under `CHANGE`.
 - Direction: a new command starts from the top (`NEXT`, default, `FIRST`) or
   from the bottom (`PREV`, `LAST`). `ALL` counts every occurrence and positions
   on the first. `RFIND`/`F5`/`=` continue from the cursor in the original
@@ -845,7 +867,8 @@ FIND string [.labela .labelb] [NEXT|ALL|FIRST|LAST|PREV]
 - `F5` first executes a command still on the command line (as in ISPF): with
   `CHANGE X Y` typed but not yet entered, `F5` locates the first `X` without
   changing it (red mark, `change pending`, the command line is consumed), then
-  `F6` replaces it and another `F5` moves on.
+  `F6` replaces it and another `F5` moves on. The consumed command is recorded
+  like an entered one, so `F12`/`RETRIEVE` and `=` propose it again.
 
 ### CHANGE
 
@@ -885,6 +908,17 @@ quoted.
 - `string2` may be a picture `P'..'` of the same length as `string1`: `=` copies
   the found character, `>` uppercases it, `<` lowercases it, other characters
   are literal. A regex is not allowed.
+- When `string1` is a regular expression (`R'..'`/`RC'..'`) a text or `C'..'`
+  `string2` may use its capture groups: `$1`..`$n` is group n (multi-digit
+  numbers work), `$0` is the whole match and `$$` is a literal `$`. So
+  `CHANGE R'(\d{4})-(\d{2})-(\d{2})' '$3/$2/$1'` rewrites `2026-12-13` as
+  `13/12/2026`. A `$` followed by anything else (or ending the string) stays
+  literal, so a path such as `C:\temp` or `$x` is safe, and `\3` is **not** a
+  group reference. A group that did not participate in the match expands to
+  nothing. A reference beyond the pattern's group count is an error before the
+  buffer is touched (`Invalid replacement group $3 (the regular expression has
+  2 groups)`). With a non-regex `string1`, `$1` is literal text as before;
+  `X'..'` bytes and `P'..'` pictures are never expanded.
 - Ranges, columns, `X`/`NX` and the word rule work as in `FIND`. Without
   `string2`: `CHANGE needs string1 and string2`.
 
@@ -918,20 +952,30 @@ DELETE | DEL [ALL] [labela labelb] [X | NX]
 
 ```
 SORT [.ZFIRST | .ZLAST] [labela labelb] [X | NX] [field ...]
+SORT [UNIQUE [FIRST|LAST]] [.ZFIRST | .ZLAST] [labela labelb] [field ...]
+SORT [FIRSTDUP | LASTDUP | ALLDUPS | NODUPS] [.ZFIRST | .ZLAST]
+     [labela labelb] [field ...]
 field := [A|D] start_col [end_col]
 ```
 
 - Without operands: one field = the whole part inside the `BOUNDS`, ascending;
   comparison byte by byte with the `Charset Hex` (single-byte), on the data
   inside the bounds.
-- `A`/`D` = ascending/descending, before or after the columns; if given for one
-  field it must be given for all.
+- `A`/`D` = ascending/descending, written **before** the columns of its field;
+  it is optional and a field without it is ascending, so
+  `SORT 65 70 D 30 50` is two fields (65-70 ascending, 30-50 descending). A
+  direction with no columns after it is an error (`SORT 65 70 A`).
 - `start_col [end_col]` are data columns inside the bounds; without an end
   column the field reaches the right bound; with several fields both start and
   end are required, fields may not overlap, and at most five fields are
-  allowed.
+  allowed, compared in the order they are written (for example
+  `SORT .A .B A 65 70 D 30 50` sorts by columns 65-70 ascending, then 30-50
+  descending).
 - `X` sorts only excluded rows, `NX` only non-excluded ones; without `X`/`NX`
-  everything is sorted.
+  everything is sorted. `X`/`NX` are **not** accepted together with a filter
+  (`UNIQUE`, `FIRSTDUP`, `LASTDUP`, `ALLDUPS`, `NODUPS`): the command is
+  refused with `SORT <option> cannot be combined with X or NX` and the file
+  stays untouched.
 - `.ZFIRST`/`.ZLAST` = the whole file; `labela labelb` = the rows between the
   two labels.
 - The collation always follows the `Charset Hex`, even with `HEX OFF`:
@@ -957,6 +1001,31 @@ field := [A|D] start_col [end_col]
   full)` and the rows stay as they were. An in-memory tab over the
   budget is still refused (`SORT: N rows too large for memory`) and changes
   nothing.
+- **`UNIQUE` and the DFSORT duplicate options (clone extension)** filter the
+  sorted rows by the same key (the sort fields, or the whole bounded area
+  without fields):
+  - `UNIQUE [FIRST|LAST]` keeps one row per distinct key: the first by default,
+    the last with `LAST`. The status bar reports
+    `Sorted - N duplicate(s) removed`.
+  - `FIRSTDUP`, `LASTDUP`, `ALLDUPS` and `NODUPS` keep only the rows whose key
+    is duplicated: `FIRSTDUP` the first row of each group, `LASTDUP` the last,
+    `ALLDUPS` the whole block, `NODUPS` none of them, so only the keys that
+    occur once survive. The status bar reports
+    `Sorted - N row(s) removed (FIRSTDUP|LASTDUP|ALLDUPS|NODUPS)`. A result
+    that would keep no row is refused (`SORT FIRSTDUP: no duplicate keys -
+    nothing removed` for `FIRSTDUP`/`LASTDUP`/`ALLDUPS`, `SORT NODUPS: all
+    records have duplicate keys - nothing removed` for `NODUPS`) and the file
+    is left untouched.
+  - One filter per command and `FIRST`/`LAST` are valid only with `UNIQUE`; the
+    filter tokens may appear anywhere among the operands.
+  - A filter needs the whole record inside the bounds (the default `BOUNDS *`):
+    a removed row cannot keep columns outside the bounds, otherwise
+    `SORT <option> needs the whole record in the bounds (BOUNDS *)`.
+    It takes no `X`/`NX` (see above).
+  - The filter is stable: `FIRST`/`LAST` follow the original order of the equal
+    keys, even with `D`. In memory it is one undo step; the external disk merge
+    applies the filter while merging and reports the same
+    ` - too large for UNDO` suffix as a plain external `SORT`.
 
 ### TRIM
 

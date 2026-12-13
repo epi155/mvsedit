@@ -10,6 +10,38 @@ together under the same tag.
 
 ### Added
 
+- `File > Open Recent` lists the last ten files opened for EDIT (newest first)
+  in a submenu, one entry per file labelled `name [directory] charset` — with
+  the record length appended to the directory for fixed records
+  (`data.bin [/tmp:250] IBM1047`). Clicking an entry reopens it with
+  the stored charset and LRECL through the `Open Special` rules. The list is
+  shared by all windows, a file that no longer exists is pruned and entries
+  not opened for more than 90 days expire, while a temporarily unreadable file
+  is only hidden; `Clear List` (after a separator) empties it for every
+  window. VIEWs are not recorded.
+- `CHANGE` expands regular-expression **capture groups** in `string2` when
+  `string1` is `R'..'`/`RC'..'`: `$1`..`$n` is group n, `$0` the whole match
+  and `$$` a literal `$`, so
+  `CHANGE R'(\d{4})-(\d{2})-(\d{2})' '$3/$2/$1'` rewrites `2026-12-13` as
+  `13/12/2026` (clone extension). A `$` followed by anything else stays
+  literal (`\3` is not a group reference) and a group that did not participate
+  expands to nothing; a reference beyond the pattern's groups is refused
+  before the text is touched (`Invalid replacement group $3 (the regular
+  expression has 2 groups)`). A non-regex `string1`, a `P'..'` picture and an
+  `X'..'` string2 are unchanged, with `$1` still literal text.
+- `SORT` accepts the DFSORT duplicate options `FIRSTDUP`, `LASTDUP`, `ALLDUPS`
+  and `NODUPS`, plus the `UNIQUE [FIRST|LAST]` filter (clone extension):
+  `UNIQUE` keeps one row per distinct key (the first by default, the last with
+  `LAST`) and removes the duplicates; `FIRSTDUP`/`LASTDUP` keep the first or the
+  last row of every group of equal keys, `ALLDUPS` the whole group and `NODUPS`
+  none of them, so only the keys that occur once survive. The status bar reports
+  the removed rows (`Sorted - N duplicate(s) removed`,
+  `Sorted - N row(s) removed (FIRSTDUP|LASTDUP|ALLDUPS|NODUPS)`), the filter is
+  stable and needs the whole record inside the bounds, cannot be combined with
+  `X`/`NX`, and a filter that would keep no row (`SORT FIRSTDUP: no duplicate
+  keys - nothing removed`, `SORT NODUPS: all records have duplicate keys -
+  nothing removed`) is refused leaving the file untouched. In EDIT on disk the
+  external merge applies the filter while merging.
 - Case-conversion line commands follow the IBM reference: `UC[n]`/`LC[n]`
   convert the marked row and, with `n`, the following `n-1` rows, while
   `UCC`/`UCUC` and `LCC`/`LCLC` are the two spellings of the same block mark
@@ -265,6 +297,23 @@ together under the same tag.
 
 ### Changed
 
+- `CREATE`/`REPLACE` on a tab that is not bound to a file (`noname`) now name
+  the tab when they write the whole buffer (no labels, no line commands): the
+  tab label, the window title, `Ctrl+S` and the name proposed by `Save As` use
+  the new file, the buffer becomes clean (the disk holds its content, the undo
+  history is kept) and the `CHARSET` used by the command becomes the tab
+  `Charset File`, so a later save keeps the encoding. A tab that already edits
+  a file is never renamed, and a partial selection does not bind either.
+- `SORT` sort fields follow a strict grammar: the `A`/`D` order is written
+  only **before** the columns of its field, it is optional and a field without
+  it is ascending, so `SORT 65 70 D 30 50` is two fields (65-70 ascending,
+  30-50 descending) and `SORT 1 10 A 20 20` is valid. A direction with no
+  columns after it is refused (`SORT 65 70 A`), so a mixed or partial order is
+  no longer an error and the previous `Specify A or D for every sort field`
+  message is gone. Overlapping fields are still refused. This accepts the
+  composite form `SORT .A .B A 65 70 D 30 50` and the documented
+  `[A|D] start [end]` form only as a prefix, since a trailing order made a
+  partial omission ambiguous.
 - The Help pages (`F1` and `Help > ...`) open in a read-only, monospace,
   selectable panel: each page is as wide as its longest line (up to a fixed
   maximum) and the height is capped, so a short page such as `About` does not
@@ -456,6 +505,15 @@ together under the same tag.
 
 ### Fixed
 
+- A command executed by **F5** (a `FIND`/`CHANGE` typed on the command line and
+  consumed by the PF key, the documented `CHANGE` workflow) is now recorded in
+  the command history: `F12`/`RETRIEVE` and `=` propose it again instead of
+  answering `No command history`. A plain `RFIND` on an empty line still
+  records nothing.
+- Typing in **insert mode** no longer stops one column before the end of the
+  record and no longer leaves an unwritten blank after the cursor: the padding
+  now stops at the caret cell, so the whole record (all LRECL columns) can be
+  typed and `record full` is reported only when the record is really full.
 - `STRUCT` no longer reports `PIC X(39)`/`PIC A(9)` as zoned decimal (`ZD`):
   the type was decided by looking for the digit `9` anywhere in the picture,
   including the repeat count, so an alphanumeric `FILLER` with a count of 39

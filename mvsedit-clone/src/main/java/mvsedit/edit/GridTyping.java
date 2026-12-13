@@ -30,8 +30,11 @@ public final class GridTyping {
     String src = text == null ? "" : text;
     int at = Math.max(0, col);
     StringBuilder sb = new StringBuilder(src);
-    while (sb.length() <= at) sb.append(' ');
     if (insert) {
+      // insert at the caret: only the blanks BEFORE it are real padding; the
+      // cell under the caret shifts right, so padding up to at + 1 would add
+      // a blank that was never typed (and eat the last record cell).
+      while (sb.length() < at) sb.append(' ');
       sb.insert(at, ch);
     } else {
       // overwrite replaces the whole code point: a surrogate pair is one cell

@@ -6,6 +6,7 @@ import mvsedit.sort.SortLock;
 import mvsedit.sort.SortRun;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.Charset;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
@@ -130,7 +131,18 @@ public final class ExternalSort {
   public static Result sort(Path dir, Rows rows, List<SortSpec.Field> fields, Charset charset,
                             long memoryBudget, long freeBytes, Feedback fb) {
     return sort(dir, rows, fields, charset, memoryBudget, freeBytes,
-        orderBudget(memoryBudget), fb);
+        SortSpec.Filter.NONE, SortSpec.Policy.FIRST, orderBudget(memoryBudget), fb);
+  }
+
+  /**
+   * Variante con il filtro dei duplicati del SORT: l'ordine
+   * prodotto contiene solo le righe tenute (piu' corto del range).
+   */
+  public static Result sort(Path dir, Rows rows, List<SortSpec.Field> fields, Charset charset,
+                            long memoryBudget, long freeBytes, SortSpec.Filter filter,
+                            SortSpec.Policy policy, Feedback fb) {
+    return sort(dir, rows, fields, charset, memoryBudget, freeBytes,
+        filter, policy, orderBudget(memoryBudget), fb);
   }
 
   /**
@@ -139,7 +151,16 @@ public final class ExternalSort {
    */
   static Result sort(Path dir, Rows rows, List<SortSpec.Field> fields, Charset charset,
                      long memoryBudget, long freeBytes, long orderBudget, Feedback fb) {
+    return sort(dir, rows, fields, charset, memoryBudget, freeBytes,
+        SortSpec.Filter.NONE, SortSpec.Policy.FIRST, orderBudget, fb);
+  }
+
+  static Result sort(Path dir, Rows rows, List<SortSpec.Field> fields, Charset charset,
+                     long memoryBudget, long freeBytes, SortSpec.Filter filter,
+                     SortSpec.Policy policy, long orderBudget, Feedback fb) {
     Feedback f = fb == null ? Feedback.NONE : fb;
+    if (filter == null) filter = SortSpec.Filter.NONE;
+    if (policy == null) policy = SortSpec.Policy.FIRST;
     int n = rows.size();
     if (n <= 0) {
       try {
@@ -158,6 +179,12 @@ public final class ExternalSort {
     // le direzioni.
     long total = 0;
     for (int i = 0; i < n; i++) if (rows.participates(i)) total++;
+    // Il filtro si applica a tutte le righe del range (il comando rifiuta
+    // X/NX): con le righe non partecipanti l'ordine compatto non avrebbe piu'
+    // una corrispondenza riga per riga.
+    if (filter != SortSpec.Filter.NONE && total != n) {
+      return Result.error(SortSpec.xnxRefusal(SortSpec.token(filter, policy)));
+    }
     long orderRows = Order.storedOnDisk(n, orderBudget) ? n : 0;
     SortSpace.Plan space = SortSpace.plan(freeBytes, total, orderRows, keyWidth);
     if (space.mode == SortSpace.Mode.REFUSE) {
@@ -175,7 +202,7 @@ public final class ExternalSort {
     }
     if (lock == null) return Result.error(SortSpace.BUSY);
     try (SortLock held = lock) {
-      return sortLocked(dir, rows, fields, charset, memoryBudget, orderBudget, f,
+      return sortLocked(dir, rows, fields, charset, memoryBudget, orderBudget, filter, policy, f,
           n, keyWidth, total, space);
     }
   }
@@ -183,10 +210,11 @@ public final class ExternalSort {
   /** Il merge vero e proprio, eseguito con il lock dello swap gia' preso. */
   private static Result sortLocked(Path dir, Rows rows, List<SortSpec.Field> fields,
                                    Charset charset, long memoryBudget, long orderBudget,
+                                   SortSpec.Filter filter, SortSpec.Policy policy,
                                    Feedback f, int n, int keyWidth, long total,
                                    SortSpace.Plan space) {
     boolean withKeys = space.mode == SortSpace.Mode.KEYS;
-    if (total <= 1) {
+    if (total <= 1 && filter == SortSpec.Filter.NONE) {
       Order.Writer w = null;
       try {
         w = Order.writer(dir, n, orderBudget);
@@ -238,7 +266,7 @@ public final class ExternalSort {
         if (f.cancelled()) return abort(runs, null);
       }
 
-      Order order = finalMerge(dir, runs, n, fields, charset, withKeys, rows, f,
+      Order order = finalMerge(dir, runs, n, fields, charset, withKeys, rows, filter, policy, f,
           orderBudget);
       for (SortRun r : runs) r.close();
       return Result.ok(order);
@@ -343,28 +371,51 @@ public final class ExternalSort {
 
   private static Order finalMerge(Path dir, List<SortRun> runs, int n,
                                   List<SortSpec.Field> fields, Charset charset,
-                                  boolean withKeys, Rows rows, Feedback fb,
+                                  boolean withKeys, Rows rows, SortSpec.Filter filter,
+                                  SortSpec.Policy policy, Feedback fb,
                                   long orderBudget) throws IOException {
     Order.Writer writer = Order.writer(dir, n, orderBudget);
     try {
       PriorityQueue<Node> pq = openCursors(runs, fields, charset, withKeys, rows);
-      for (int o = 0; o < n; o++) {
-        if (!rows.participates(o)) {
-          writer.set(o, o);
-          continue;
-        }
-        Node node = pq.poll();
-        if (node == null) throw new IOException("sort merge exhausted");
-        writer.set(o, node.record.pos);
-        advance(pq, node, fields, charset, withKeys, rows);
-        if (o % PUMP_ROWS == 0) {
-          if (fb.cancelled()) {
-            writer.abort();
-            throw new Cancelled();
+      if (filter == SortSpec.Filter.NONE) {
+        for (int o = 0; o < n; o++) {
+          if (!rows.participates(o)) {
+            writer.set(o, o);
+            continue;
+          }
+          Node node = pq.poll();
+          if (node == null) throw new IOException("sort merge exhausted");
+          writer.set(o, node.record.pos);
+          advance(pq, node, fields, charset, withKeys, rows);
+          if (o % PUMP_ROWS == 0) {
+            if (fb.cancelled()) {
+              writer.abort();
+              throw new Cancelled();
+            }
           }
         }
+        return writer.finish();
       }
-      return writer.finish();
+      // Filtro: lo scrittore ha la capienza del range ma riceve solo le righe
+      // tenute (finish(actualSize)); il lookahead del filtro e' di una riga.
+      final int[] out = {0};
+      SortFilter.Sink sink = pos -> {
+        try {
+          writer.set(out[0]++, pos);
+        } catch (IOException e) {
+          throw new UncheckedIOException(e);
+        }
+      };
+      SortFilter.Stream stream = new SortFilter.Stream(filter, policy);
+      long seen = 0;
+      Node node;
+      while ((node = pq.poll()) != null) {
+        stream.accept(node.record.pos, node.keys, sink);
+        advance(pq, node, fields, charset, withKeys, rows);
+        if (++seen % PUMP_ROWS == 0 && fb.cancelled()) throw new Cancelled();
+      }
+      stream.finish(sink);
+      return writer.finish(out[0]);
     } catch (IOException | RuntimeException e) {
       writer.abort();
       throw e;

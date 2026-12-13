@@ -186,14 +186,18 @@ public final class StoreOrder implements Order {
     }
 
     @Override public Order finish() throws IOException {
+      return finish(size);
+    }
+
+    @Override public Order finish(int actualSize) throws IOException {
       if (done) throw new IllegalStateException("order writer already finished");
-      if (next != size) throw new IOException("order incomplete: " + next + " of " + size);
+      if (actualSize != next) throw new IOException(
+          "order incomplete: " + next + " of " + actualSize);
       if (pageFill > 0) flushPage();
       out.close();
       out = null;
       done = true;
-      StoreOrder o = new StoreOrder(file, key, size);
-      return o;
+      return new StoreOrder(file, key, actualSize);
     }
 
     @Override public void abort() {

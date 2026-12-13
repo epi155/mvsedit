@@ -62,6 +62,23 @@ public final class CreateService {
     }
   }
 
+  /**
+   * True quando un CREATE/REPLACE riuscito deve legare il tab al file creato:
+   * il buffer non ha ancora un file e la scrittura ha coperto l'intero buffer.
+   * Con una selezione parziale il file non rispecchia il buffer, quindi un
+   * SAVE successivo lo sovrascriverebbe con un contenuto diverso.
+   */
+  public static boolean bindsTab(Path currentFile, Selection sel) {
+    return currentFile == null && sel != null && sel.wholeFile;
+  }
+
+  /** Nome del dataset del target: nome semplice, path intero alla radice. */
+  public static String datasetName(Path target) {
+    if (target == null) return null;
+    return target.getFileName() == null ? target.toString()
+        : target.getFileName().toString();
+  }
+
   /** Vista lazy di un intervallo inclusivo di indici (nessuna allocazione). */
   private static final class RangeRows extends AbstractList<Integer> implements RandomAccess {
     final int from, to;

@@ -105,6 +105,51 @@ class StoreOrderTest {
     }
   }
 
+  @Test void aShorterOrderCanBePublished(@TempDir Path dir) throws Exception {
+    // capienza 10, ma il filtro ne tiene solo 3
+    Order.Writer w = Order.writer(dir, 10, 0);
+    for (int i = 0; i < 3; i++) w.set(i, i * 2);
+    try (Order order = w.finish(3)) {
+      assertTrue(order.isStored());
+      assertEquals(3, order.size());
+      assertEquals(0, order.get(0));
+      assertEquals(2, order.get(1));
+      assertEquals(4, order.get(2));
+      assertEquals(-1, order.get(3));
+    }
+    try (var files = Files.list(dir)) {
+      assertEquals(0, files.count());
+    }
+  }
+
+  @Test void anEmptyShorterOrderIsAllowed(@TempDir Path dir) throws Exception {
+    // NODUPS con tutte le chiavi duplicate: l'ordine e' vuoto, il chiamante lo rifiuta
+    Order.Writer w = Order.writer(dir, 10, 0);
+    try (Order order = w.finish(0)) {
+      assertEquals(0, order.size());
+    }
+  }
+
+  @Test void aWrongShorterSizeIsRejected(@TempDir Path dir) throws Exception {
+    Order.Writer w = Order.writer(dir, 10, 0);
+    w.set(0, 0);
+    w.set(1, 1);
+    assertThrows(java.io.IOException.class, () -> w.finish(3));
+    w.abort();
+  }
+
+  @Test void anInMemoryOrderCanBePublishedShorter(@TempDir Path dir) throws Exception {
+    Order.Writer w = Order.writer(dir, 10, 1000);
+    for (int i = 0; i < 4; i++) w.set(i, 9 - i);
+    try (Order order = w.finish(4)) {
+      assertFalse(order.isStored());
+      assertEquals(4, order.size());
+      assertEquals(9, order.get(0));
+      assertEquals(6, order.get(3));
+      assertEquals(16, order.memoryBytes()); // 4 int, non 10
+    }
+  }
+
   private static Path onlyFile(Path dir) throws Exception {
     try (var files = Files.list(dir)) {
       return files.findFirst().orElseThrow();

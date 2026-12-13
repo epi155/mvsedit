@@ -33,11 +33,18 @@ public interface Order extends AutoCloseable {
    * Scrittore sequenziale dell'ordine: {@link #set} va chiamato con indici
    * crescenti. {@link #finish()} restituisce l'{@link Order} pronto in lettura;
    * {@link #abort()} cancella il file temporaneo.
+   *
+   * <p>{@link #finish(int)} chiude con una dimensione piu' corta della
+   * capienza: il filtro dei duplicati del SORT non sa in
+   * anticipo quante righe terra', quindi lo scrittore viene creato con il
+   * numero di righe del range e pubblicato con quelle davvero scritte.
    */
   interface Writer extends AutoCloseable {
     void set(int index, int value) throws IOException;
 
     Order finish() throws IOException;
+
+    Order finish(int actualSize) throws IOException;
 
     void abort();
 

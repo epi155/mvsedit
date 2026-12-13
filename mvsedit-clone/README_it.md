@@ -254,8 +254,9 @@ può andare oltre l'ultima riga, come su un 3270).
 | `Alt+F`, `Alt+E`, `Alt+S`, `Alt+L`, `Alt+H` | aprono il menu `File`, `Edit`, `Settings`, `Language`, `Help` |
 
 `Alt+F` seguito da una lettera seleziona una voce di menu: `N` = New Window,
-`T` = New Tab, `R` = Replace..., `O` = Open..., `P` = Open Special...,
-`S` = Save, `A` = Save As..., `E` = End, `C` = Cancel, `Q` = Quit. `Alt+E` poi `U`/`R`/`T`/`C`/`P`/`A` =
+`T` = New Tab, `R` = Replace..., `O` = Open..., `L` = Open Recent,
+`P` = Open Special..., `S` = Save, `A` = Save As..., `E` = End, `C` = Cancel,
+`Q` = Quit. `Alt+E` poi `U`/`R`/`T`/`C`/`P`/`A` =
 Undo/Redo/Cut/Copy/Paste/Select All. `Alt+S` poi `K`/`S`/`O`/`A`/`H`/`F` =
 Keyboard/Screen/Fonts/Antialias/Charset Hex/Charset File. La lettera premuta con
 `Alt` non finisce mai nel testo e non blocca la tastiera.
@@ -351,7 +352,7 @@ Nell'area dati:
 
 | Menu | Voci |
 |---|---|
-| `File` | New Window, New Tab, Replace..., Open..., Open Special..., Save, Save As..., End, Cancel, Quit |
+| `File` | New Window, New Tab, Replace..., Open..., Open Recent, Open Special..., Save, Save As..., End, Cancel, Quit |
 | `Edit` | Undo, Redo, Cut, Copy, Paste, Select All |
 | `Settings` | Keyboard (`PC`/`HOST`), Screen (modelli 3270 e dimensioni `CxR` forzate), Fonts (font monospaziati, anteprima dal vivo, dimensione 12-26), Antialias (`Off`/`HRGB`/`GASP`), Selection (`Block`/`Text`), Charset Hex, Charset File |
 | `Language` | Auto, Off e i linguaggi supportati |
@@ -375,7 +376,18 @@ la combo tiene solo charset
 single-byte **biunivoci** da `Charset File` + `Charset Hex`, sostituendo un
 base EBCDIC con la variante `-B`; lettura e scrittura usano lo stesso charset.
 Un charset scelto che non è nelle liste salvate diventa per quel tab una voce
-temporanea selezionata, mai salvata. `End`,
+temporanea selezionata, mai salvata. `File > Open Recent` elenca gli ultimi
+dieci file aperti per la modifica (il più recente in alto; le `VIEW` non
+vengono registrate), una voce per file con etichetta `nome [/directory]
+charset` — con la lunghezza del record appesa alla directory per i record
+fissi, ad esempio `data.bin [/tmp:250] IBM1047`. Un click riapre il file con il
+charset e l'`LRECL` memorizzati, con le regole di `Open Special`, così il
+formato sopravvive. La lista è condivisa da tutte le finestre e si rilegge
+all'apertura del menu; un file che non esiste più viene tolto subito, mentre
+uno temporaneamente illeggibile (un mount offline) viene solo nascosto, e le
+voci non aperte da più di 90 giorni scadono. Il sottomenu è disabilitato quando
+è vuoto; `Clear List` (ultima voce, dopo un separatore) lo svuota per tutte le
+finestre. `End`,
 `Cancel` e l'icona di chiusura di un tab chiudono quel tab; l'ultimo chiude
 l'applicazione.
 
@@ -748,6 +760,16 @@ scrittura è atomica, quindi un errore lascia il target intatto. In VIEW sono
 accettati `C`/`CC`, un range di label e l'intero buffer (`M`/`MM` sono
 rifiutati).
 
+Un tab non ancora legato a un file (`noname`) prende il nuovo nome quando viene
+scritto l'intero buffer (nessuna label, nessuna marca di riga): etichetta del
+tab, titolo della finestra, `Ctrl+S` e nome proposto da `Save As` usano tutti il
+target. Il buffer diventa pulito (il disco contiene esattamente il suo
+contenuto) senza perdere la cronologia undo, e il charset di un `CHARSET`
+esplicito diventa il `Charset File` del tab, così un salvataggio successivo
+mantiene la stessa codifica. Un tab che modifica già un file non viene mai
+rinominato da `CREATE`/`REPLACE`, e nemmeno una selezione parziale lega il tab
+(un `SAVE` successivo sovrascriverebbe il file con un contenuto diverso).
+
 ## Comandi primari
 
 Digitare sulla riga `Command ===>` e premere `Enter`:
@@ -827,7 +849,9 @@ FIND string [.labela .labelb] [NEXT|ALL|FIRST|LAST|PREV]
 - Le espressioni regolari supportano `. * ? + | \ [] [^] {m} {m,u} {m,} ()` e
   possono avere lunghezza variabile; l'intero match deve stare nella finestra di
   colonne e nei `BOUNDS`. Un'espressione non valida dà `Invalid regular
-  expression`; una regex non è ammessa come string2 di `CHANGE`.
+  expression`; una regex non è ammessa come string2 di `CHANGE`, ma una string2
+  testo o `C'..'` può riferirsi ai suoi gruppi (`$1`, `$2`, ...) come descritto
+  nella voce `CHANGE`.
 - Direzione: un nuovo comando parte dall'alto (`NEXT`, predefinito, `FIRST`)
   o dal basso (`PREV`, `LAST`). `ALL` conta tutte le occorrenze e si posiziona
   sulla prima. `RFIND`/`F5`/`=` continuano dal cursore nella direzione
@@ -888,7 +912,9 @@ FIND string [.labela .labelb] [NEXT|ALL|FIRST|LAST|PREV]
 - `F5` esegue prima un comando ancora sulla riga comando (come in ISPF): con
   `CHANGE X Y` digitato ma non ancora inviato, `F5` individua la prima `X` senza
   cambiarla (marcatura rossa, `change pending`, la riga comando viene
-  consumata), poi `F6` la sostituisce e un altro `F5` va avanti.
+  consumata), poi `F6` la sostituisce e un altro `F5` va avanti. Il comando
+  consumato viene registrato come uno inviato, quindi `F12`/`RETRIEVE` e `=`
+  lo ripropongono.
 
 ### CHANGE
 
@@ -931,6 +957,18 @@ deve essere quotata.
 - `string2` può essere una picture `P'..'` della stessa lunghezza di `string1`:
   `=` copia il carattere trovato, `>` lo rende maiuscolo, `<` minuscolo, gli
   altri caratteri sono letterali. Una regex non è ammessa.
+- Quando `string1` è un'espressione regolare (`R'..'`/`RC'..'`) una `string2`
+  testo o `C'..'` può usare i suoi gruppi di cattura: `$1`..`$n` è il gruppo n
+  (anche numeri a più cifre), `$0` è l'intero match e `$$` è un `$` letterale.
+  Quindi `CHANGE R'(\d{4})-(\d{2})-(\d{2})' '$3/$2/$1'` riscrive `2026-12-13`
+  come `13/12/2026`. Un `$` seguito da altro (o a fine stringa) resta letterale,
+  così un path come `C:\temp` o `$x` è al sicuro, e `\3` **non** è un
+  riferimento di gruppo. Un gruppo che non ha partecipato al match si espande
+  nella stringa vuota. Un riferimento oltre il numero di gruppi del pattern è un
+  errore prima di toccare il buffer (`Invalid replacement group $3 (the regular
+  expression has 2 groups)`). Con una `string1` non-regex `$1` resta testo
+  letterale come prima; i byte `X'..'` e le picture `P'..'` non vengono mai
+  espansi.
 - Intervalli, colonne, `X`/`NX` e la regola sulle parole funzionano come in
   `FIND`. Senza `string2`: `CHANGE needs string1 and string2`.
 
@@ -966,19 +1004,30 @@ DELETE | DEL [ALL] [labela labelb] [X | NX]
 
 ```
 SORT [.ZFIRST | .ZLAST] [labela labelb] [X | NX] [field ...]
+SORT [UNIQUE [FIRST|LAST]] [.ZFIRST | .ZLAST] [labela labelb] [field ...]
+SORT [FIRSTDUP | LASTDUP | ALLDUPS | NODUPS] [.ZFIRST | .ZLAST]
+     [labela labelb] [field ...]
 field := [A|D] start_col [end_col]
 ```
 
 - Senza operandi: un campo = l'intera parte dentro i `BOUNDS`, ascendente;
   confronto byte per byte con il `Charset Hex` (single-byte) sui dati dentro i
   bound.
-- `A`/`D` = ascendente/discendente, prima o dopo le colonne; se dato per un
-  campo deve essere dato per tutti.
+- `A`/`D` = ascendente/discendente, scritto **prima** delle colonne del campo;
+  è opzionale e un campo senza di esso è ascendente, quindi
+  `SORT 65 70 D 30 50` sono due campi (65-70 ascendente, 30-50 discendente).
+  Una direzione senza colonne dopo è un errore (`SORT 65 70 A`).
 - `start_col [end_col]` sono colonne dati dentro i bound; senza colonna finale
   il campo arriva al bound destro; con più campi servono sia inizio sia fine,
-  i campi non possono sovrapporsi e sono ammessi al massimo cinque campi.
+  i campi non possono sovrapporsi e sono ammessi al massimo cinque campi,
+  confrontati nell'ordine in cui sono scritti (per esempio
+  `SORT .A .B A 65 70 D 30 50` ordina per colonne 65-70 ascendente, poi 30-50
+  discendente).
 - `X` ordina solo le righe escluse, `NX` solo quelle non escluse; senza
-  `X`/`NX` si ordina tutto.
+  `X`/`NX` si ordina tutto. `X`/`NX` **non** sono accettati insieme a un filtro
+  (`UNIQUE`, `FIRSTDUP`, `LASTDUP`, `ALLDUPS`, `NODUPS`): il comando viene
+  rifiutato con `SORT <opzione> cannot be combined with X or NX` e il file
+  resta intatto.
 - `.ZFIRST`/`.ZLAST` = l'intero file; `labela labelb` = le righe tra le due
   label.
 - L'ordinamento segue sempre il `Charset Hex`, anche con `HEX OFF`:
@@ -1003,6 +1052,32 @@ field := [A|D] start_col [end_col]
   enough swap space (disk full)` e le righe restano com'erano. Un tab in
   memoria oltre il budget viene ancora rifiutato (`SORT: N rows too large for
   memory`) senza cambiare nulla.
+- **`UNIQUE` e le opzioni DFSORT sui duplicati (estensione del clone)** filtrano
+  le righe ordinate sulla stessa chiave (i campi di sort, o l'intera area dentro
+  i bound senza campi):
+  - `UNIQUE [FIRST|LAST]` tiene una riga per ogni chiave distinta: la prima per
+    impostazione predefinita, l'ultima con `LAST`. La status bar riporta
+    `Sorted - N duplicate(s) removed`.
+  - `FIRSTDUP`, `LASTDUP`, `ALLDUPS` e `NODUPS` tengono solo le righe la cui
+    chiave è duplicata: `FIRSTDUP` la prima riga di ogni gruppo, `LASTDUP`
+    l'ultima, `ALLDUPS` l'intero blocco, `NODUPS` nessuna di esse, quindi
+    sopravvivono solo le chiavi che compaiono una volta. La status bar riporta
+    `Sorted - N row(s) removed (FIRSTDUP|LASTDUP|ALLDUPS|NODUPS)`. Un risultato
+    che non terrebbe nessuna riga viene rifiutato
+    (`SORT FIRSTDUP: no duplicate keys - nothing removed` per
+    `FIRSTDUP`/`LASTDUP`/`ALLDUPS`, `SORT NODUPS: all records have duplicate
+    keys - nothing removed` per `NODUPS`) e il file resta intatto.
+  - Un solo filtro per comando e `FIRST`/`LAST` valgono solo con `UNIQUE`; i
+    token del filtro possono comparire ovunque tra gli operandi.
+  - Il filtro richiede l'intero record dentro i bound (i `BOUNDS *`
+    predefiniti): una riga rimossa non può conservare colonne fuori dai bound,
+    altrimenti
+    `SORT <opzione> needs the whole record in the bounds (BOUNDS *)`.
+    Non prende `X`/`NX` (vedi sopra).
+  - Il filtro è stabile: `FIRST`/`LAST` seguono l'ordine originale delle chiavi
+    uguali, anche con `D`. In memoria è un solo passo di undo; il merge esterno
+    su disco applica il filtro durante la fusione e riporta lo stesso suffisso
+    ` - too large for UNDO` di un `SORT` esterno normale.
 
 ### TRIM
 

@@ -22,13 +22,20 @@ public class FileMenuTest {
     assertEquals("New Tab (Ctrl+T)", n[1]);
     assertEquals("Replace...", n[2]);
     assertEquals("Open... (Ctrl+O)", n[3]);
-    assertEquals("Open Special...", n[4]);
+    assertEquals("Open Recent", n[4]);
+    assertEquals("Open Special...", n[5]);
   }
 
   @Test public void theSeparatorIsAfterTheOpeningEntries() {
     String[] n = EditFrame.fileItemNames();
-    assertNull(n[5], "the separator comes after the opening entries");
-    assertEquals("Save (Ctrl+S)", n[6]);
+    assertNull(n[6], "the separator comes after the opening entries");
+    assertEquals("Save (Ctrl+S)", n[7]);
+  }
+
+  @Test public void openRecentComesRightAfterOpen() {
+    List<String> n = names();
+    assertEquals(n.indexOf("Open... (Ctrl+O)") + 1, n.indexOf("Open Recent"));
+    assertTrue(n.indexOf("Open Recent") < n.indexOf("Open Special..."));
   }
 
   @Test public void replaceComesBeforeOpen() {
@@ -84,13 +91,14 @@ public class FileMenuTest {
     assertEquals('T', m[1]); // New Tab
     assertEquals('R', m[2]); // Replace...
     assertEquals('O', m[3]); // Open...
-    assertEquals('P', m[4]); // Open Special...
-    assertEquals(0, m[5]);   // the separator has none
-    assertEquals('S', m[6]); // Save
-    assertEquals('A', m[7]); // Save As...
-    assertEquals('E', m[8]); // End
-    assertEquals('C', m[9]); // Cancel
-    assertEquals('Q', m[10]); // Quit
+    assertEquals('L', m[4]); // Open Recent
+    assertEquals('P', m[5]); // Open Special...
+    assertEquals(0, m[6]);   // the separator has none
+    assertEquals('S', m[7]); // Save
+    assertEquals('A', m[8]); // Save As...
+    assertEquals('E', m[9]); // End
+    assertEquals('C', m[10]); // Cancel
+    assertEquals('Q', m[11]); // Quit
   }
 
   @Test public void theMnemonicLettersAreUnique() {

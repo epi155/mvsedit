@@ -3,6 +3,7 @@ package mvsedit.edit;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 /** Typing on a data cell stops at the record width instead of truncating. */
@@ -31,6 +32,42 @@ public class GridTypingTest {
 
   @Test public void insertWithRoomStillWorks() {
     assertEquals("abXcde", GridTyping.type("abcde", 2, 'X', true, 6));
+  }
+
+  @Test public void insertOnTheLastCellOfTheRecordFitsExactly() {
+    // "abc" + X is four characters: the last cell must be writable
+    assertEquals("abcX", GridTyping.type("abc", 3, 'X', true, 4));
+  }
+
+  @Test public void insertNeverPadsAfterTheCaret() {
+    // the cell under the caret shifts right: no blank that was never typed
+    assertEquals("abcX", GridTyping.type("abc", 3, 'X', true, 10));
+    String once = GridTyping.type("abc", 3, 'X', true, 10);
+    assertEquals("abcXY", GridTyping.type(once, 4, 'Y', true, 10));
+  }
+
+  @Test public void insertPadsOnlyUpToTheCaret() {
+    // blanks before the caret are real padding, the caret cell is the character
+    assertEquals("ab  X", GridTyping.type("ab", 4, 'X', true, 10));
+    assertNull(GridTyping.type("ab", 4, 'X', true, 4));
+  }
+
+  @Test public void insertOnTheLastColumnOfAFullWidthRecordIsAccepted() {
+    String out = GridTyping.type("ab", 79, 'X', true, 80);
+    assertEquals(80, out.length());
+    assertEquals('X', out.charAt(79));
+  }
+
+  @Test public void aWholeRecordCanBeTypedInInsertMode() {
+    int lrecl = 80;
+    String text = "";
+    for (int i = 0; i < lrecl; i++) {
+      String next = GridTyping.type(text, i, (char) ('A' + i % 26), true, lrecl);
+      assertNotNull(next, "keystroke " + (i + 1) + " refused");
+      text = next;
+    }
+    assertEquals(lrecl, text.length());
+    assertNull(GridTyping.type(text, lrecl, 'X', true, lrecl)); // record really full
   }
 
   @Test public void anAlreadyOverlongRowStaysEditableInPlace() {

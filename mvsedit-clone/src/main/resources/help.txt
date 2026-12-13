@@ -73,7 +73,8 @@ PF KEYS
   F1  Help                 F3  End (asks to save when modified)
   F5  RFIND / next         F6  RCHANGE (replace located target)
   F7/F8  Up / Down         F10/F11  Left / Right
-  F12 Retrieve the previous command (not executed)
+  F12 Retrieve the previous command (not executed); a command executed by
+      F5 is remembered too, so it can be retrieved.
 
 SCROLL FIELD
   Scroll ===> accepts CSR (CURSOR/CRS), PAGE, HALF, DATA, MAX or a number of
@@ -120,8 +121,8 @@ SHORTCUTS
   Keyboard/Screen/Fonts/Antialias/Selection/Charset Hex/Charset File).
 
 MENUS
-  File: New Window, New Tab, Replace..., Open..., Open Special..., Save,
-        Save As..., End, Cancel, Quit
+  File: New Window, New Tab, Replace..., Open..., Open Recent, Open Special...,
+        Save, Save As..., End, Cancel, Quit
   Edit: Undo, Redo, Cut, Copy, Paste, Select All
   Settings: Keyboard (PC/HOST), Screen (3270 models and forced CxR sizes),
             Fonts (font chooser), Antialias (Off/HRGB/GASP),
@@ -130,6 +131,11 @@ MENUS
   Help: Keys (F1), Line commands, Primary commands, Primary extensions, About
   File > New Window starts an independent process; New Tab (Ctrl+T) or the +
   cell opens an empty tab. Open... and a dropped file go to a new tab.
+  Open Recent lists the last 10 files opened for EDIT (newest first), labelled
+  name [directory] charset (fixed: name [directory:LRECL] charset); a click
+  reopens with the stored charset and LRECL. Missing files and entries older
+  than 90 days are dropped; Clear List (after a separator) empties it for all
+  windows.
   Replace... loads a file in this tab (refused when the buffer has unsaved
   changes). Open Special... is the same chooser with View, Fixed, charset and
   LRECL options. Without Fixed the charset comes from Charset File, is used to
@@ -277,6 +283,10 @@ CHANGE
   Enter replaces the first occurrence at once and arms the chain. F5 locates
   the next occurrence (change pending), F6 replaces it. CHANGE a b ALL
   replaces every occurrence in one pass and flags each row with ==CHG>.
+  With a regex string1 (R'..' / RC'..') string2 may use its capture groups
+  as $1..$n ($0 = whole match, $$ = a literal $); a reference beyond the
+  pattern's groups is refused before the text is touched. With a non-regex
+  string1 $n stays literal text.
   A CHANGE ALL over the undo budget keeps every replacement but drops the
   history (status: ... - too large for UNDO).
   LOCATE CHG / LOCATE ERR jumps to the first flagged row; RESET CHANGE /
@@ -302,8 +312,12 @@ DELETE / SORT / FLIP
   DELETE [ALL] [labela labelb] [X|NX] deletes the range (both labels
   included); without a range ALL is required. Numbers are accepted instead of
   labels. One undo step.
-  SORT [.ZFIRST|.ZLAST] [labela labelb] [X|NX] [[A|D] start [end]] sorts the
-  bounded part of the rows (up to five fields, stable, undoable). The collation
+  SORT [.ZFIRST|.ZLAST] [labela labelb] [X|NX] [field ...] sorts the
+  bounded part of the rows (up to five fields, stable, undoable). A field is
+  [A|D] start [end]: the order comes before its columns, is optional and
+  defaults to A, so SORT 65 70 D 30 50 sorts by 65-70 ascending then 30-50
+  descending; a trailing A/D is an error, the fields may not overlap. The
+  collation
   uses the Charset Hex (single-byte), even with HEX OFF: ISO-8859-1 gives 0 < A,
   IBM037 gives A < 0; unmappable characters sort after every byte. A range over
   the memory budget in EDIT on disk is sorted with an encrypted external merge
@@ -314,6 +328,17 @@ DELETE / SORT / FLIP
   "rows too large for memory" and change nothing, while a sort that fits memory
   but whose undo pre-images exceed the budget keeps the order and reports
   Sorted - too large for UNDO.
+  SORT UNIQUE [FIRST|LAST] and the DFSORT options FIRSTDUP, LASTDUP, ALLDUPS
+  and NODUPS filter the sorted rows by the same key (clone extension).
+  UNIQUE keeps one row per distinct key (the first, or the last with LAST) and
+  reports "Sorted - N duplicate(s) removed"; FIRSTDUP, LASTDUP and ALLDUPS keep
+  only the rows whose key is duplicated (the first row of each group, the last
+  one, or the whole block) and NODUPS keeps only the keys that occur once.
+  They report "Sorted - N row(s) removed (FIRSTDUP|LASTDUP|ALLDUPS|NODUPS)".
+  FIRST and LAST are valid only with UNIQUE; the filter needs the whole record
+  in the bounds and takes no X/NX; a filter that keeps no row (no duplicate
+  keys, or NODUPS with every key duplicated) is refused and leaves the file
+  untouched.
   TRIM [labela labelb] [X|NX] removes the trailing blanks (0x20 only) from the
   lines of the range (the whole file without operands). X/NX keep only the
   excluded/not-excluded rows. One undo step; above 100,000 changed rows or
@@ -398,7 +423,11 @@ CREATE / REPLACE
   records, and a row longer than LRECL fails the whole command. The write is
   atomic (a temporary file then a rename), so a failure leaves the target
   untouched. In VIEW C/CC, a label range or the whole buffer are allowed
-  (M/MM are refused).
+  (M/MM are refused). A tab without a file (noname) takes the new name when
+  the whole buffer is written: tab label, title, Ctrl+S and Save As use it,
+  the buffer becomes clean (undo kept) and CHARSET becomes the tab Charset
+  File. A tab that already has a file is never renamed, and a partial
+  selection does not bind.
 
 OTHER COMMANDS
   LOCATE .label / L .label goes to a label; LOCATE CHG / LOCATE ERR to flags.

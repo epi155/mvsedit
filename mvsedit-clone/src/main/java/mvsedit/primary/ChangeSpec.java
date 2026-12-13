@@ -22,6 +22,12 @@ import java.util.List;
  * string2 (=, &gt;, &lt;) must be as long as string1 and builds the replacement
  * from the matched text. {@code ''} deletes the match.
  *
+ * <p>When string1 is a {@code R'..'}/{@code RC'..'} regular expression, a
+ * text/char string2 may reference capture groups as {@code $1}..{@code $n}
+ * ({@code $0} = whole match, {@code $$} = literal {@code $}); the references
+ * are validated here against the pattern, so a typo is an error before any
+ * row is touched. See {@link RegexTemplate}.
+ *
  * Pure data + validation, no Swing (headless-testable).
  */
 public class ChangeSpec {
@@ -37,19 +43,27 @@ public class ChangeSpec {
   public final boolean toPicture;
   /** Picture replacement pattern when {@link #toPicture} is true. */
   public final String toPattern;
+  /**
+   * string2 e' un template con riferimenti {@code $n}: va espanso con i gruppi
+   * del match. Vale solo con una string1 regex e una string2 testo/C'..';
+   * altrimenti resta testo letterale come sempre.
+   */
+  public final boolean toGroups;
   /** Validation error, or null when the operands are well formed. */
   public final String error;
   /** Full operand list with '*' expanded, kept for RFIND/RCHANGE repeats. */
   public final List<String> resolvedArgs;
 
   private ChangeSpec(List<String> findArgs, FindSpec find, String to, String toDisplay,
-                     boolean toPicture, String toPattern, String error, List<String> resolvedArgs) {
+                     boolean toPicture, String toPattern, boolean toGroups, String error,
+                     List<String> resolvedArgs) {
     this.findArgs = findArgs;
     this.find = find;
     this.to = to;
     this.toDisplay = toDisplay;
     this.toPicture = toPicture;
     this.toPattern = toPattern;
+    this.toGroups = toGroups;
     this.error = error;
     this.resolvedArgs = resolvedArgs;
   }
@@ -84,7 +98,7 @@ public class ChangeSpec {
     }
 
     String to = "", toDisplay = "", toPattern = "";
-    boolean toPicture = false;
+    boolean toPicture = false, toGroups = false;
     if (t.strings.size() >= 2) {
       FindSpec r = new FindSpec();
       FindSpec.readNeedle(r, t.strings.get(1), cs);
@@ -99,12 +113,19 @@ public class ChangeSpec {
           if (!f.isFixed()) err = "Picture string2 needs a fixed-length string1";
           else if (toPattern.length() != f.needle.length())
             err = "Picture string2 length must equal string1 length";
+        } else if (f.isRegex() && (r.kind == FindSpec.Kind.TEXT || r.kind == FindSpec.Kind.CHAR)) {
+          java.util.regex.Pattern p = f.regexPattern();
+          if (p != null) {
+            String ge = RegexTemplate.error(to, p.matcher("").groupCount());
+            if (ge != null) err = ge;
+            else toGroups = RegexTemplate.hasRefs(to);
+          }
         }
       }
     }
 
-    return new ChangeSpec(List.copyOf(fa), f, to, toDisplay, toPicture, toPattern, err,
-        List.copyOf(FindSpec.resolve(t)));
+    return new ChangeSpec(List.copyOf(fa), f, to, toDisplay, toPicture, toPattern, toGroups,
+        err, List.copyOf(FindSpec.resolve(t)));
   }
 
   /** ALL replaces every occurrence in the range in one pass. */

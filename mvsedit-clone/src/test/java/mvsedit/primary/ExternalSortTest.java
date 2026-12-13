@@ -137,6 +137,152 @@ class ExternalSortTest {
     }
   }
 
+  // ---- UNIQUE / DUPS filters ------------------------------------------------
+
+  private static ExternalSort.Result filtered(Path dir, TextRows rows,
+                                              SortSpec.Filter f, SortSpec.Policy p) {
+    return ExternalSort.sort(dir, rows, field(1, 1, true), StandardCharsets.ISO_8859_1,
+        8 * MB, 1024 * MB, f, p, ExternalSort.Feedback.NONE);
+  }
+
+  @Test void uniqueFirstCompactsTheOrder(@TempDir Path dir) throws Exception {
+    TextRows rows = new TextRows(new String[] {"a1", "a2", "b1", "a3"});
+    ExternalSort.Result r = filtered(dir, rows, SortSpec.Filter.UNIQUE, SortSpec.Policy.FIRST);
+    assertNull(r.error);
+    try (Order order = r.order) {
+      assertEquals(2, order.size());
+      assertEquals(0, order.get(0)); // a1
+      assertEquals(2, order.get(1)); // b1
+    }
+    assertDirectoryEmpty(dir);
+  }
+
+  @Test void uniqueLastCompactsTheOrder(@TempDir Path dir) throws Exception {
+    TextRows rows = new TextRows(new String[] {"a1", "a2", "b1", "a3"});
+    ExternalSort.Result r = filtered(dir, rows, SortSpec.Filter.UNIQUE, SortSpec.Policy.LAST);
+    assertNull(r.error);
+    try (Order order = r.order) {
+      assertEquals(2, order.size());
+      assertEquals(3, order.get(0)); // a3
+      assertEquals(2, order.get(1)); // b1
+    }
+  }
+
+  @Test void firstDupKeepsOneRowPerDuplicatedKey(@TempDir Path dir) throws Exception {
+    TextRows rows = new TextRows(new String[] {"a1", "a2", "b1", "a3"});
+    ExternalSort.Result r = filtered(dir, rows, SortSpec.Filter.DUPS, SortSpec.Policy.FIRST);
+    try (Order order = r.order) {
+      assertEquals(1, order.size());
+      assertEquals(0, order.get(0)); // a1; b1 is unique and removed
+    }
+  }
+
+  @Test void lastDupKeepsTheLastRowPerDuplicatedKey(@TempDir Path dir) throws Exception {
+    TextRows rows = new TextRows(new String[] {"a1", "a2", "b1", "a3"});
+    ExternalSort.Result r = filtered(dir, rows, SortSpec.Filter.DUPS, SortSpec.Policy.LAST);
+    try (Order order = r.order) {
+      assertEquals(1, order.size());
+      assertEquals(3, order.get(0)); // a3
+    }
+  }
+
+  @Test void allDupsKeepsTheWholeBlock(@TempDir Path dir) throws Exception {
+    TextRows rows = new TextRows(new String[] {"a1", "a2", "b1", "a3"});
+    ExternalSort.Result r = filtered(dir, rows, SortSpec.Filter.DUPS, SortSpec.Policy.ALL);
+    try (Order order = r.order) {
+      assertEquals(3, order.size());
+      assertEquals(0, order.get(0)); // a1
+      assertEquals(1, order.get(1)); // a2
+      assertEquals(3, order.get(2)); // a3
+    }
+  }
+
+  @Test void aFilteredOrderCanLiveOnDisk(@TempDir Path dir) throws Exception {
+    TextRows rows = new TextRows(new String[] {"a1", "a2", "b1", "a3"});
+    ExternalSort.Result r = ExternalSort.sort(dir, rows, field(1, 1, true),
+        StandardCharsets.ISO_8859_1, 8 * MB, 1024 * MB, SortSpec.Filter.UNIQUE,
+        SortSpec.Policy.FIRST, 0, ExternalSort.Feedback.NONE);
+    try (Order order = r.order) {
+      assertTrue(order.isStored());
+      assertEquals(2, order.size());
+      assertEquals(0, order.get(0));
+      assertEquals(2, order.get(1));
+    }
+    assertDirectoryEmpty(dir);
+  }
+
+  @Test void aSingleRowIsKeptByUniqueAndDroppedByDups(@TempDir Path dir) throws Exception {
+    TextRows one = new TextRows(new String[] {"x"});
+    try (Order order = filtered(dir, one, SortSpec.Filter.UNIQUE, SortSpec.Policy.FIRST).order) {
+      assertEquals(1, order.size());
+      assertEquals(0, order.get(0));
+    }
+    try (Order order = filtered(dir, one, SortSpec.Filter.DUPS, SortSpec.Policy.FIRST).order) {
+      assertEquals(0, order.size());
+    }
+  }
+
+  @Test void aFilterWithExclusionIsRefused(@TempDir Path dir) throws Exception {
+    TextRows rows = new TextRows(new String[] {"a", "b", "c"},
+        new boolean[] {true, false, true});
+    ExternalSort.Result r = filtered(dir, rows, SortSpec.Filter.UNIQUE, SortSpec.Policy.FIRST);
+    assertEquals(SortSpec.xnxRefusal("UNIQUE"), r.error);
+    assertNull(r.order);
+  }
+
+  // ---- NODUPS ---------------------------------------------------------------
+
+  @Test void nodupsKeepsOnlyTheUniqueKeys(@TempDir Path dir) throws Exception {
+    TextRows rows = new TextRows(new String[] {"a1", "a2", "b1", "a3", "c1"});
+    ExternalSort.Result r = filtered(dir, rows, SortSpec.Filter.DUPS, SortSpec.Policy.DROP);
+    assertNull(r.error);
+    try (Order order = r.order) {
+      assertEquals(2, order.size());
+      assertEquals(2, order.get(0)); // b1
+      assertEquals(4, order.get(1)); // c1
+    }
+    assertDirectoryEmpty(dir);
+  }
+
+  @Test void nodupsWithAllKeysDuplicatedGivesAnEmptyOrder(@TempDir Path dir) throws Exception {
+    TextRows rows = new TextRows(new String[] {"a1", "a2", "a3"});
+    ExternalSort.Result r = filtered(dir, rows, SortSpec.Filter.DUPS, SortSpec.Policy.DROP);
+    assertNull(r.error);
+    try (Order order = r.order) {
+      assertEquals(0, order.size());
+    }
+  }
+
+  @Test void aNodupsOrderCanLiveOnDisk(@TempDir Path dir) throws Exception {
+    TextRows rows = new TextRows(new String[] {"a1", "a2", "b1", "a3", "c1"});
+    ExternalSort.Result r = ExternalSort.sort(dir, rows, field(1, 1, true),
+        StandardCharsets.ISO_8859_1, 8 * MB, 1024 * MB, SortSpec.Filter.DUPS,
+        SortSpec.Policy.DROP, 0, ExternalSort.Feedback.NONE);
+    try (Order order = r.order) {
+      assertTrue(order.isStored());
+      assertEquals(2, order.size());
+      assertEquals(2, order.get(0));
+      assertEquals(4, order.get(1));
+    }
+    assertDirectoryEmpty(dir);
+  }
+
+  @Test void aSingleRowSurvivesNodups(@TempDir Path dir) throws Exception {
+    TextRows one = new TextRows(new String[] {"x"});
+    try (Order order = filtered(dir, one, SortSpec.Filter.DUPS, SortSpec.Policy.DROP).order) {
+      assertEquals(1, order.size());
+      assertEquals(0, order.get(0));
+    }
+  }
+
+  @Test void nodupsWithExclusionIsRefused(@TempDir Path dir) throws Exception {
+    TextRows rows = new TextRows(new String[] {"a", "b"},
+        new boolean[] {true, false});
+    ExternalSort.Result r = filtered(dir, rows, SortSpec.Filter.DUPS, SortSpec.Policy.DROP);
+    assertEquals(SortSpec.xnxRefusal("NODUPS"), r.error);
+    assertNull(r.order);
+  }
+
   @Test void cancellationDeletesTheTemporaryFiles(@TempDir Path dir) throws Exception {
     TextRows rows = new TextRows(words(5000));
     ExternalSort.Result r = ExternalSort.sort(dir, rows, field(1, 3, true),

@@ -1,6 +1,7 @@
 package mvsedit.sort;
 
 import java.io.IOException;
+import java.util.Arrays;
 
 /** Permutazione in memoria: un {@code int} per riga (4 byte). */
 public final class ArrayOrder implements Order {
@@ -43,13 +44,17 @@ public final class ArrayOrder implements Order {
     }
 
     @Override public Order finish() throws IOException {
+      return finish(data == null ? 0 : data.length);
+    }
+
+    @Override public Order finish(int actualSize) throws IOException {
       if (done) throw new IllegalStateException("order writer already finished");
-      if (next != data.length) throw new IOException(
-          "order incomplete: " + next + " of " + data.length);
+      if (actualSize != next) throw new IOException(
+          "order incomplete: " + next + " of " + actualSize);
       done = true;
-      ArrayOrder o = new ArrayOrder(data);
+      int[] out = actualSize == data.length ? data : Arrays.copyOf(data, actualSize);
       data = null;
-      return o;
+      return new ArrayOrder(out);
     }
 
     @Override public void abort() { done = true; data = null; }

@@ -737,7 +737,7 @@ public class PrimaryEngine {
       pendingChange = null; o.ok = false;
       return "Change target no longer matches '" + cs.find.display + "'";
     }
-    String repl = replacement(cs, txt.substring(col, col + len));
+    String repl = replacement(cs, txt, col, len);
     String changed = txt.substring(0, col) + repl + txt.substring(col + len);
     if (!b.fitsRecord(changed)) {
       o.ok = false;
@@ -794,6 +794,23 @@ public class PrimaryEngine {
     return sb.toString();
   }
 
+  /**
+   * Sostituzione del match che inizia in {@code at} (lunghezza {@code len}) in
+   * {@code text}: una picture si costruisce dal testo trovato, un template
+   * regex con {@code $n} si espande con i gruppi del match, tutto il resto e'
+   * il string2 letterale. Il matcher e' ricostruito sulla riga intera (come
+   * {@link RegexMatcher#lengthAt}), quindi lookbehind e ancore vedono lo stesso
+   * contesto del locate.
+   */
+  private String replacement(ChangeSpec cs, String text, int at, int len) {
+    if (!cs.toGroups) return replacement(cs, text.substring(at, at + len));
+    java.util.regex.Pattern p = RegexMatcher.compile(cs.find);
+    if (p == null) return cs.to;
+    java.util.regex.Matcher m = p.matcher(text);
+    if (!m.find(at) || m.start() != at) return cs.to; // irraggiungibile: gia' locato
+    return RegexTemplate.apply(cs.to, m);
+  }
+
   private String pendingMsg(String found) {
     return found + " - change pending (F6 change, F5 next)";
   }
@@ -807,7 +824,7 @@ public class PrimaryEngine {
     // percentuale riparte, il conteggio e' quello della passata che cambia
     ScanProgress sp = scan("CHANGE ALL", range[0], range[1], ScanProgress.Counters.FOUND_CHANGED);
     int firstRow = -1, firstCol = -1;
-    String firstMatched = "";
+    String firstRepl = "";
     boolean cancelled = false;
     for (int i = range[0]; i <= range[1] && firstRow < 0; i++) {
       tick(sp, i - range[0] + 1L, 0, 0);
@@ -818,7 +835,7 @@ public class PrimaryEngine {
       firstRow = i; firstCol = at;
       String t = b.line(i).getText();
       int len = FindMatcher.lengthAt(t, cs.find, at);
-      if (len > 0) firstMatched = t.substring(at, at + len);
+      if (len > 0) firstRepl = replacement(cs, t, at, len);
     }
     if (cancelled) return "CHANGE ALL interrupted (no change made)";
     if (firstRow < 0) return notFoundMsg(cs.find);
@@ -832,9 +849,8 @@ public class PrimaryEngine {
       tick(sp, i - range[0] + 1L, n, n);
     }
     b.touch();
-    String repl = replacement(cs, firstMatched);
-    placeHit(b, firstRow, firstCol, repl.length());
-    b.setCursorCol(firstCol + repl.length());
+    placeHit(b, firstRow, firstCol, firstRepl.length());
+    b.setCursorCol(firstCol + firstRepl.length());
     cursorAtEnd = true;
     // Un ALL su un file enorme puo' aver superato il budget undo: lo step e'
     // stato scartato, la sostituzione resta e il messaggio lo dichiara.
@@ -856,8 +872,7 @@ public class PrimaryEngine {
     while ((at = FindMatcher.firstIn(txt, cs.find, idx, p.leftBound, p.rightBound)) >= 0) {
       int len = FindMatcher.lengthAt(txt, cs.find, at);
       if (len <= 0) { l.setChangeFlag("==ERR>"); break; } // cannot determine the match
-      String matched = txt.substring(at, at + len);
-      out.append(txt, idx, at).append(replacement(cs, matched));
+      out.append(txt, idx, at).append(replacement(cs, txt, at, len));
       idx = at + len;
       hits++;
     }
@@ -1287,6 +1302,13 @@ public class PrimaryEngine {
     if (s.error != null) { o.ok = false; return s.error; }
     Profile p = b.getProfile();
     final int left = p.leftBound, right = p.rightBound;
+    final boolean filter = s.filter != SortSpec.Filter.NONE;
+    // Il filtro elimina righe intere: le colonne fuori dai BOUNDS non avrebbero
+    // piu' una posizione a cui restare, quindi si richiede il record intero.
+    if (filter && (left != 1 || right < b.getLrecl())) {
+      o.ok = false;
+      return SortSpec.boundsRefusal(s.token());
+    }
     // the fields: without operands the whole bounded area is the (ascending) key
     List<SortSpec.Field> fields = new ArrayList<>();
     for (SortSpec.Field f : s.fields) {
@@ -1328,7 +1350,8 @@ public class PrimaryEngine {
       if (s.nxOnly && ex) continue;
       count++;
     }
-    if (count < 2) return "Sorted";
+    if (count < 2 && !filter) return "Sorted";
+    if (count == 0) return sortMessage(s, 0); // filtro su un range vuoto: nulla da fare
     // La guardia stima chiavi, indici e pre-immagini undo: oltre il budget il
     // percorso in memoria rischia l'OOM. In EDIT su disco si passa al merge
     // esterno (run cifrati + ordine applicato pigramente); in memoria il
@@ -1362,9 +1385,15 @@ public class PrimaryEngine {
       // sarebbero gia' stati cancellati. La copia anticipata li porta con se'.
       if (b.isDiskEdit()) l = l.clone();
       int[][] keys = new int[fields.size()][];
+      String t = l.getText();
+      // una riga piu' lunga del right bound avrebbe colonne fuori dai BOUNDS
+      if (filter && t.length() > right) {
+        o.ok = false;
+        return SortSpec.boundsRefusal(s.token());
+      }
       for (int k = 0; k < fields.size(); k++) {
         SortSpec.Field f = fields.get(k);
-        keys[k] = SortKey.of(l.getText(), f.start, f.end, charset);
+        keys[k] = SortKey.of(t, f.start, f.end, charset);
       }
       sorted.add(new SortRow(l, keys));
     }
@@ -1375,6 +1404,7 @@ public class PrimaryEngine {
       }
       return 0;
     });
+    if (filter) return applySortFilter(b, s, sorted, first, o);
     // the text outside the boundaries does not move
     List<String> head = new ArrayList<>(count), tail = new ArrayList<>(count);
     for (int i : idx) {
@@ -1400,6 +1430,50 @@ public class PrimaryEngine {
   }
 
   /**
+   * Applica il filtro {@code UNIQUE}/{@code FIRSTDUP}/{@code LASTDUP}/
+   * {@code ALLDUPS}/{@code NODUPS} alla sequenza
+   * gia' ordinata, in un solo passo di undo: le righe tenute vanno nei primi
+   * posti del range, la coda viene rimossa con {@link Buffer#removeRows} (una
+   * sola operazione, anche per milioni di righe). I BOUNDS coprono il record
+   * intero (verificato da {@link #doSort}), quindi non c'e' testo da
+   * ricomporre: le {@link Line} portano gia' il testo e i flag giusti.
+   */
+  private String applySortFilter(Buffer b, SortSpec s, List<SortRow> sorted,
+                                 int first, Outcome o) {
+    int[] keep = new int[sorted.size()];
+    final int[] n = {0};
+    SortFilter.Stream stream = new SortFilter.Stream(s.filter, s.policy);
+    SortFilter.Sink sink = pos -> keep[n[0]++] = pos;
+    for (int k = 0; k < sorted.size(); k++) stream.accept(k, sorted.get(k).keys, sink);
+    stream.finish(sink);
+    if (s.filter == SortSpec.Filter.DUPS && n[0] == 0) {
+      // il filtro terrebbe zero righe: il buffer resta intatto
+      o.ok = false;
+      return s.policy == SortSpec.Policy.DROP
+          ? SortSpec.allDuplicates(s.token()) : SortSpec.noDuplicates(s.token());
+    }
+    int removed = sorted.size() - n[0];
+    b.snapshot();
+    for (int k = 0; k < n[0]; k++) b.getLines().set(first + k, sorted.get(keep[k]).line);
+    if (removed > 0) b.removeRows(first + n[0], removed);
+    b.touch();
+    return sortMessage(s, removed) + (b.undoDropped() ? " - too large for UNDO" : "");
+  }
+
+  /** Esito del SORT nella status bar, con il conteggio del filtro. */
+  private static String sortMessage(SortSpec s, int removed) {
+    switch (s.filter) {
+      case UNIQUE:
+        return "Sorted - " + removed + " duplicate" + (removed == 1 ? "" : "s") + " removed";
+      case DUPS:
+        return "Sorted - " + removed + " row" + (removed == 1 ? "" : "s")
+            + " removed (" + s.token() + ")";
+      default:
+        return "Sorted";
+    }
+  }
+
+  /**
    * Ramo esterno del SORT per un buffer in EDIT su disco: run cifrati e merge
    * k-way, poi {@link DiskEditSession#installSort} applica la permutazione in
    * modo pigro (nessuna riscrittura del journal). La storia undo viene
@@ -1412,6 +1486,11 @@ public class PrimaryEngine {
     if (disk == null) { o.ok = false; return decision.reason; }
     final int base = first;
     final int n = last - first + 1;
+    final boolean filter = s.filter != SortSpec.Filter.NONE;
+    final int right = b.getProfile().rightBound;
+    // Con il filtro il record intero deve stare nei BOUNDS; getLrecl() e' solo
+    // il limite del file, una riga modificata puo' essere piu' lunga.
+    final boolean[] tooLong = {false};
     ExternalSort.Rows rows = new ExternalSort.Rows() {
       @Override public int size() { return n; }
       @Override public boolean participates(int local) {
@@ -1420,29 +1499,48 @@ public class PrimaryEngine {
         if (s.nxOnly && ex) return false;
         return true;
       }
-      @Override public String text(int local) { return b.text(base + local); }
+      @Override public String text(int local) {
+        String t = b.text(base + local);
+        if (filter && t.length() > right) tooLong[0] = true;
+        return t;
+      }
     };
     ScanProgress sp = scan("SORT", 0, n - 1, ScanProgress.Counters.NONE);
     long free = ExternalSort.freeBytes(disk.swapDir());
     long budget = Math.max(4L * 1024 * 1024, decision.budgetBytes / 2);
     ExternalSort.Result r = ExternalSort.sort(disk.swapDir(), rows, fields, charset,
-        budget, free, new ExternalSort.Feedback() {
+        budget, free, s.filter, s.policy, new ExternalSort.Feedback() {
           @Override public void progress(long done, long total) { tick(sp, done, 0, 0); }
           @Override public boolean cancelled() { return pump != null && pump.pump(); }
         });
     if (r.cancelled) { o.ok = false; return "Sort interrupted"; }
     if (r.error != null) { o.ok = false; return r.error; }
+    if (tooLong[0]) {
+      r.order.close();
+      o.ok = false;
+      return SortSpec.boundsRefusal(s.token());
+    }
+    if (filter && r.order.size() == 0) {
+      // nessuna riga tenuta: il buffer resta intatto
+      r.order.close();
+      o.ok = false;
+      return s.filter == SortSpec.Filter.DUPS && s.policy != SortSpec.Policy.DROP
+          ? SortSpec.noDuplicates(s.token()) : SortSpec.allDuplicates(s.token());
+    }
     try {
+      // whole: con il filtro l'ordine e' compattato e i BOUNDS coprono il
+      // record intero, quindi la riga di output e' direttamente quella tenuta.
       disk.installSort(first, last + 1, r.order,
-          b.getProfile().leftBound, b.getProfile().rightBound);
+          b.getProfile().leftBound, b.getProfile().rightBound, filter);
     } catch (RuntimeException e) {
       r.order.close();
       o.ok = false;
       return SortSpace.TEMP_ERROR;
     }
+    int removed = filter ? n - r.order.size() : 0;
     b.discardUndo();
     b.touch();
-    return "Sorted - too large for UNDO";
+    return sortMessage(s, removed) + " - too large for UNDO";
   }
 
   /** One row of the sort: its {@link Line} and the keys of every field. */

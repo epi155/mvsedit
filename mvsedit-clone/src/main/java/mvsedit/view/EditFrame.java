@@ -62,6 +62,16 @@ public class EditFrame extends JFrame {
   private Runnable onOpen = () -> {};       // menu "Replace...": load in THIS window
   private Runnable onOpenOther = () -> {};  // menu "Open...": new tab (or empty window)
   private Runnable onOpenSpecial = () -> {}; // File > Open Special...
+  /** File > Open Recent: indice della voce scelta nel sottomenu. */
+  private java.util.function.IntConsumer onOpenRecent = i -> {};
+  /** File > Open Recent > Clear List. */
+  private Runnable onClearRecent = () -> {};
+  /** Il menu File sta per aprirsi: il controller rilegge e rimonta la lista. */
+  private Runnable onFileMenuShowing = () -> {};
+  /** Sottomenu File > Open Recent (le voci le rimonta il controller). */
+  private final JMenu recentMenu = new JMenu("Open Recent");
+  /** Etichette correnti delle voci recenti (indice = voce del sottomenu). */
+  private List<String> recentLabels = List.of();
   private Runnable onQuit = () -> {};       // menu "Quit": save, discard or stay
   private Runnable onSaveAs = () -> {};
   private Runnable onEnd = () -> {};
@@ -255,6 +265,20 @@ public class EditFrame extends JFrame {
     // disegnarlo): colori, bordi e famiglia del look and feel, non lo stile
     // bianco-su-nero della griglia
     for (String name : menuBarNames()) bar.add(barEntry(name));
+    // File > Open Recent: la lista si rilegge a ogni apertura del menu, cosi'
+    // mostra anche i file aperti da un'altra finestra e nasconde quelli spariti
+    for (int i = 0; i < bar.getMenuCount(); i++) {
+      JMenu m = bar.getMenu(i);
+      if (m == null || !"File".equals(m.getText())) continue;
+      m.addMenuListener(new javax.swing.event.MenuListener() {
+        @Override public void menuSelected(javax.swing.event.MenuEvent e) {
+          onFileMenuShowing.run();
+        }
+        @Override public void menuDeselected(javax.swing.event.MenuEvent e) { }
+        @Override public void menuCanceled(javax.swing.event.MenuEvent e) { }
+      });
+      break;
+    }
     // nessuna riga fra menu' e terminale: il look and feel ne disegna una sul
     // bordo basso della barra (Metal) e sembrava una cornice del 3270
     bar.setBorder(null);
@@ -399,17 +423,18 @@ public class EditFrame extends JFrame {
   static String[] fileItemNames() {
     return new String[] {
         "New Window (Ctrl+N)", "New Tab (Ctrl+T)", "Replace...", "Open... (Ctrl+O)",
-        "Open Special...", null,
+        "Open Recent", "Open Special...", null,
         "Save (Ctrl+S)", "Save As...", "End (F3)", "Cancel (Ctrl+W)", "Quit (Ctrl+Q)" };
   }
 
   /**
    * The mnemonic of each File entry (the letter that picks it when the menu is
-   * open): N, T, R, O, P, S, A, E, C, Q. The separator has none (0). Headless-
-   * testable: the array has one slot per entry of {@link #fileItemNames()}.
+   * open): N, T, R, O, L, P, S, A, E, C, Q. The separator has none (0).
+   * Headless-testable: the array has one slot per entry of
+   * {@link #fileItemNames()}.
    */
   static char[] fileItemMnemonics() {
-    return new char[] { 'N', 'T', 'R', 'O', 'P', 0, 'S', 'A', 'E', 'C', 'Q' };
+    return new char[] { 'N', 'T', 'R', 'O', 'L', 'P', 0, 'S', 'A', 'E', 'C', 'Q' };
   }
 
   /**
@@ -432,10 +457,58 @@ public class EditFrame extends JFrame {
     // menu item is pressed, not when this array is built.
     Runnable[] actions = {
         () -> onNewWindow.run(), () -> onNewTab.run(), () -> onOpen.run(),
-        () -> onOpenOther.run(), () -> onOpenSpecial.run(), null,
+        () -> onOpenOther.run(), () -> {}, () -> onOpenSpecial.run(), null,
         () -> onSave.run(), () -> onSaveAs.run(), () -> onEnd.run(), () -> onCancel.run(),
         () -> onQuit.run() };
-    return items(fileItemNames(), actions, fileItemMnemonics());
+    JMenuItem[] out = items(fileItemNames(), actions, fileItemMnemonics());
+    String[] names = fileItemNames();
+    for (int i = 0; i < names.length; i++) {
+      if (!"Open Recent".equals(names[i])) continue;
+      recentMenu.setFont(menuFont());
+      recentMenu.setMnemonic('L');
+      out[i] = recentMenu;
+      buildRecentMenu();
+      break;
+    }
+    return out;
+  }
+
+  /**
+   * Rimonta il sottomenu delle aperture recenti: una voce per file (la più
+   * recente in alto), un separatore e {@code Clear List}. Con la lista vuota
+   * il sottomenu è disabilitato. Chiamato dal controller, mai da qui.
+   */
+  private void buildRecentMenu() {
+    recentMenu.removeAll();
+    for (int i = 0; i < recentLabels.size(); i++) {
+      final int index = i;
+      recentMenu.add(item(recentLabels.get(i), () -> onOpenRecent.accept(index)));
+    }
+    if (!recentLabels.isEmpty()) recentMenu.addSeparator();
+    JMenuItem clear = item("Clear List", () -> onClearRecent.run());
+    clear.setMnemonic('L');
+    clear.setEnabled(!recentLabels.isEmpty());
+    recentMenu.add(clear);
+    recentMenu.setEnabled(!recentLabels.isEmpty());
+  }
+
+  /** Le etichette delle voci recenti, nell'ordine in cui vanno mostrate. */
+  public void setRecentEntries(List<String> labels) {
+    recentLabels = labels == null ? List.of() : List.copyOf(labels);
+    buildRecentMenu();
+  }
+
+  /** Voce recente scelta (l'indice è quello di {@link #setRecentEntries}). */
+  public void setOnOpenRecent(java.util.function.IntConsumer c) {
+    this.onOpenRecent = c == null ? i -> {} : c;
+  }
+
+  /** {@code File > Open Recent > Clear List}. */
+  public void setOnClearRecent(Runnable r) { this.onClearRecent = r == null ? () -> {} : r; }
+
+  /** Il menu File sta per aprirsi: il controller aggiorna la lista. */
+  public void setOnFileMenuShowing(Runnable r) {
+    this.onFileMenuShowing = r == null ? () -> {} : r;
   }
 
   /**

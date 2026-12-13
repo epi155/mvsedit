@@ -5,24 +5,98 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Parsed SORT operands, following the IBM ISPF syntax:
+ * Parsed SORT operands, following the IBM ISPF syntax and the clone filter
+ * extension:
  *
  * <pre>
  * SORT [.ZFIRST | .ZLAST] [labela labelb] [X | NX] [sort_field ...]
+ * SORT [UNIQUE [FIRST|LAST]] [.ZFIRST | .ZLAST] [labela labelb] [sort_field ...]
+ * SORT [FIRSTDUP | LASTDUP | ALLDUPS | NODUPS] [.ZFIRST | .ZLAST]
+ *      [labela labelb] [sort_field ...]
  * sort_field := [A|D] start_col [end_col]
  * </pre>
  *
  * <p>The columns are 1-based data columns and must lie inside the current
  * boundaries. Up to five sort fields are allowed: a field without an ending
  * column ends at the right boundary and can only be used alone. The A/D
- * operand may precede or follow the columns, and if it is given for one field
- * it must be given for all of them. A range can also be written with a hyphen
- * ({@code .A-.B}, {@code 5-15}), the manual draws it that way.
+ * operand is written before the columns of its field and is optional (a field
+ * without it is ascending), so a missing order never makes the fields
+ * ambiguous; a direction with no columns after it is an error. A range can
+ * also be written with a hyphen ({@code .A-.B}, {@code 5-15}), the manual
+ * draws it that way.
+ *
+ * <p>{@code UNIQUE} keeps one record per distinct key (the first by default,
+ * the last with {@code LAST}). The duplicate options use the DFSORT names:
+ * {@code FIRSTDUP} keeps the first record of every group of equal keys,
+ * {@code LASTDUP} the last one, {@code ALLDUPS} the whole group and
+ * {@code NODUPS} none of them, so only the keys that occur once survive. The
+ * filter tokens are accepted anywhere among the operands; {@code FIRST}/{@code
+ * LAST} are only valid with {@code UNIQUE}. The filter needs the whole record
+ * inside the bounds and cannot be combined with {@code X}/{@code NX}.
  *
  * <p>Pure data + validation, no Swing (headless-testable). The label range is
  * kept as names and resolved by the engine against the buffer.
  */
 public final class SortSpec {
+
+  /** Post-sort filter. */
+  public enum Filter {
+    /** Plain SORT: every row of the range stays. */
+    NONE,
+    /** Keep one record per distinct key. */
+    UNIQUE,
+    /** Keep only the records whose key is duplicated. */
+    DUPS
+  }
+
+  /**
+   * Which record of a group of equal keys survives the filter.
+   * {@code DROP} drops the whole duplicated group, so only the keys that occur
+   * once survive.
+   */
+  public enum Policy { FIRST, LAST, ALL, DROP }
+
+  /**
+   * The filter token to show in messages, following the DFSORT names:
+   * {@code UNIQUE}, {@code FIRSTDUP}, {@code LASTDUP}, {@code ALLDUPS} or
+   * {@code NODUPS}.
+   */
+  public String token() {
+    return token(filter, policy);
+  }
+
+  /** The message name of a filter/policy pair ({@code SORT} for no filter). */
+  public static String token(Filter filter, Policy policy) {
+    if (filter == null || filter == Filter.NONE) return "SORT";
+    if (filter == Filter.UNIQUE) return "UNIQUE";
+    if (policy == null) return "FIRSTDUP";
+    switch (policy) {
+      case LAST: return "LASTDUP";
+      case ALL: return "ALLDUPS";
+      case DROP: return "NODUPS";
+      default: return "FIRSTDUP";
+    }
+  }
+
+  /** Message for a filter combined with X or NX. */
+  public static String xnxRefusal(String token) {
+    return "SORT " + token + " cannot be combined with X or NX";
+  }
+
+  /** Message for a filter whose BOUNDS do not cover the whole record. */
+  public static String boundsRefusal(String token) {
+    return "SORT " + token + " needs the whole record in the bounds (BOUNDS *)";
+  }
+
+  /** Refusal of a filter that would keep no record at all. */
+  public static String noDuplicates(String token) {
+    return "SORT " + token + ": no duplicate keys - nothing removed";
+  }
+
+  /** Refusal of a {@code NODUPS} that would remove every record. */
+  public static String allDuplicates(String token) {
+    return "SORT " + token + ": all records have duplicate keys - nothing removed";
+  }
 
   /** One comparison field: the columns to compare and their order. */
   public static final class Field {
@@ -35,7 +109,7 @@ public final class SortSpec {
     /** True when the order was written down (A or D). */
     public final boolean orderGiven;
 
-    Field(int start, int end, int dir) {
+    public Field(int start, int end, int dir) {
       this.start = start;
       this.end = end;
       this.asc = dir >= 0;
@@ -49,6 +123,10 @@ public final class SortSpec {
   public boolean xOnly;
   /** NX: only the lines that are not excluded are sorted. */
   public boolean nxOnly;
+  /** Post-sort filter (UNIQUE/FIRSTDUP/LASTDUP/ALLDUPS/NODUPS); NONE = plain SORT. */
+  public Filter filter = Filter.NONE;
+  /** Internal switch of the duplicate filter; {@code FIRST} when not written. */
+  public Policy policy = Policy.FIRST;
   /** The comparison fields (empty = the whole bounded area, ascending). */
   public final List<Field> fields = new ArrayList<>();
   /** Validation error, or null when the operands are well formed. */
@@ -62,6 +140,7 @@ public final class SortSpec {
     int curStart = -1, curEnd = -1, curDir = 0; // the field being built
     int pendingDir = 0;                          // A/D written before the columns
     int labels = 0;
+    String policyTok = null;                     // FIRST/LAST, checked at the end
     for (String tok : toks) {
       if (tok.equals("X")) {
         if (s.nxOnly) { s.error = "Specify either X or NX"; return s; }
@@ -73,15 +152,31 @@ public final class SortSpec {
         s.nxOnly = true;
         continue;
       }
+      if (tok.equals("UNIQUE")) {
+        if (s.filter != Filter.NONE) { s.error = s.repeatedFilter(tok); return s; }
+        s.filter = Filter.UNIQUE;
+        continue;
+      }
+      Policy dup = duplicatePolicy(tok);          // FIRSTDUP/LASTDUP/ALLDUPS/NODUPS
+      if (dup != null) {
+        if (s.filter != Filter.NONE) { s.error = s.repeatedFilter(tok); return s; }
+        s.filter = Filter.DUPS;
+        s.policy = dup;
+        continue;
+      }
+      if (tok.equals("FIRST") || tok.equals("LAST")) {
+        if (policyTok != null) { s.error = "Invalid SORT operand '" + tok + "'"; return s; }
+        policyTok = tok;
+        continue;
+      }
       if (tok.equals("A") || tok.equals("D")) {
         int d = tok.equals("A") ? 1 : -1;
-        if (curStart >= 0) {                    // the order follows the columns
-          if (curDir != 0) { s.error = "Invalid SORT operand '" + tok + "'"; return s; }
-          curDir = d;
-        } else {                                // the order precedes the columns
-          if (pendingDir != 0) { s.error = "Invalid SORT operand '" + tok + "'"; return s; }
-          pendingDir = d;
+        if (curStart >= 0) {                    // the columns are complete: A/D opens the next field
+          s.fields.add(new Field(curStart, curEnd, curDir));
+          curStart = -1; curEnd = -1; curDir = 0;
         }
+        if (pendingDir != 0) { s.error = "Invalid SORT operand '" + tok + "'"; return s; }
+        pendingDir = d;
         continue;
       }
       if (tok.startsWith(".")) {                // a range label
@@ -106,12 +201,46 @@ public final class SortSpec {
       s.error = "Invalid SORT operand '" + tok + "'";
       return s;
     }
-    if (curStart >= 0) s.fields.add(new Field(curStart, curEnd, curDir));
-    else if (pendingDir != 0) {
+    if (curStart >= 0) {
+      s.fields.add(new Field(curStart, curEnd, curDir));
+    } else if (pendingDir != 0) {
+      if (!s.fields.isEmpty()) {
+        // a direction that is not followed by columns is a trailing order
+        s.error = "Invalid SORT operand '" + (pendingDir > 0 ? "A" : "D") + "'";
+        return s;
+      }
       // SORT D: the order alone applies to the whole bounded area
       s.fields.add(new Field(-1, -1, pendingDir));
     }
+    if (policyTok != null) {
+      if (s.filter == Filter.NONE) {
+        s.error = "Specify UNIQUE with " + policyTok;
+        return s;
+      }
+      if (s.filter != Filter.UNIQUE) {
+        s.error = policyTok + " can only be used with UNIQUE";
+        return s;
+      }
+      s.policy = Policy.valueOf(policyTok);
+    }
     return s.validate();
+  }
+
+  /** The internal policy of a DFSORT duplicate token, or null. */
+  private static Policy duplicatePolicy(String tok) {
+    switch (tok) {
+      case "FIRSTDUP": return Policy.FIRST;
+      case "LASTDUP": return Policy.LAST;
+      case "ALLDUPS": return Policy.ALL;
+      case "NODUPS": return Policy.DROP;
+      default: return null;
+    }
+  }
+
+  /** The error of a second filter token: the same one is invalid, two are exclusive. */
+  private String repeatedFilter(String tok) {
+    if (tok.equals(token())) return "Invalid SORT operand '" + tok + "'";
+    return "Specify only one of UNIQUE, FIRSTDUP, LASTDUP, ALLDUPS or NODUPS";
   }
 
   /** Splits the operands, expanding the hyphenated forms (5-15, .A-.B). */
@@ -134,15 +263,15 @@ public final class SortSpec {
 
   /** The checks that do not need the boundaries. */
   private SortSpec validate() {
+    if (filter != Filter.NONE && (xOnly || nxOnly)) {
+      error = xnxRefusal(token());
+      return this;
+    }
     if (fields.size() > 5) { error = "Too many sort fields (max 5)"; return this; }
-    boolean anyOrder = false, allOrder = true;
     for (Field f : fields) {
-      anyOrder |= f.orderGiven;
-      allOrder &= f.orderGiven;
       if (f.start != -1 && f.start < 1) { error = "Invalid sort column " + f.start; return this; }
       if (f.end >= 0 && f.start >= 0 && f.end < f.start) { error = "Invalid sort field " + f.start + "-" + f.end; return this; }
     }
-    if (anyOrder && !allOrder) { error = "Specify A or D for every sort field"; return this; }
     if (fields.size() > 1) {
       for (Field f : fields) {
         if (f.end < 0) { error = "Both start and end columns are required for each sort field"; return this; }

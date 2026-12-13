@@ -182,4 +182,54 @@ public class CreateServiceTest {
     CreateService.write(p, false, List.of(), StandardCharsets.UTF_8, null, 0);
     assertEquals(0, Files.size(p));
   }
+
+  // ---- legame del tab ----
+
+  @Test public void aWholeWriteBindsATabWithoutAFile() {
+    Buffer b = buf("A", "B");
+    CreateService.Selection s = CreateService.select(b, spec(), marks(), "CREATE");
+    assertTrue(s.wholeFile);
+    assertTrue(CreateService.bindsTab(null, s));
+  }
+
+  @Test public void aTabThatAlreadyHasAFileIsNeverRebound() {
+    Buffer b = buf("A", "B");
+    CreateService.Selection s = CreateService.select(b, spec(), marks(), "CREATE");
+    assertFalse(CreateService.bindsTab(dir.resolve("current.txt"), s));
+  }
+
+  @Test public void aPartialSelectionDoesNotBind() {
+    Buffer b = buf("A", "B", "C");
+    assertFalse(CreateService.bindsTab(null,
+        CreateService.select(b, spec("2", "3"), marks(), "CREATE")));
+    assertFalse(CreateService.bindsTab(null,
+        CreateService.select(b, spec(), marks(1, "C"), "CREATE")));
+    assertFalse(CreateService.bindsTab(null,
+        CreateService.select(b, spec(), marks(0, "M"), "CREATE")));
+  }
+
+  @Test public void anEmptyBufferWrittenWholeBinds() {
+    Buffer b = new Buffer();
+    CreateService.Selection s = CreateService.select(b, spec(), marks(), "CREATE");
+    assertTrue(s.wholeFile);
+    assertTrue(CreateService.bindsTab(null, s));
+  }
+
+  @Test public void bindsTabNeedsASelection() {
+    assertFalse(CreateService.bindsTab(null, null));
+  }
+
+  @Test public void theDatasetNameIsTheFileName() {
+    assertEquals("foo.txt", CreateService.datasetName(dir.resolve("foo.txt")));
+    assertEquals("foo.txt", CreateService.datasetName(Path.of("foo.txt")));
+  }
+
+  @Test public void aRootHasItsFullPathAsName() {
+    Path root = dir.getRoot(); // "/" su POSIX: getFileName() e' null
+    assertEquals(root.toString(), CreateService.datasetName(root));
+  }
+
+  @Test public void aNullTargetHasNoName() {
+    assertNull(CreateService.datasetName(null));
+  }
 }

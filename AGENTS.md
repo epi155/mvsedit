@@ -305,7 +305,8 @@ publishes the artifacts.
   machine), `ScreenCursor`, `ViewPolicy`, `TreeLimit`, `StartDir`,
   `OpenPrompt`, `OpenSpecialOptions` (pure validation of View/Fixed/LRECL/
   charset and the merged charset list), `StartupPolicy` (the startup fallback
-  path rule).
+  path rule), `RecentFiles` (the `File > Open Recent` list: labels, prefs
+  format, pruning).
 - `view` — rendering: `EditFrame`, `EditPanel`, `BlockCaret`, `Fonts`,
   `ScreenGeometry`, `ScreenGrid`, `TreeWindow`, `StructureWindow`, `AppIcon`,
   `RowFlags`, `HighlightCache`, `PosReadout`, `RecordWidth`,
@@ -905,6 +906,38 @@ Swing components — the test suite never constructs a `JFrame`.
   `charsetFindExtra`) never written to the preferences and dropped when it is
   no longer active. `FixedPolicy.chooseExact`/`OpenPrompt.openFixedExact` no
   longer exist.
+- **`File > Open Recent` is one pure `RecentFiles`, shared by every window**:
+  `mvsedit.control.RecentFiles` (headless; `Preferences` node and clock
+  injected) owns the list, the labels and the persistence. `Entry.label()`
+  shows `name [directory] charset`, with the LRECL appended to the directory
+  for fixed records (`data.bin [/tmp:250] IBM1047`): the full path is not
+  repeated, and a file in the root shows `[/]`. At most
+  `MAX` = 10 entries, newest first, one per file by `FileStamp.identity` (a
+  reopen moves it to the top with the latest charset/LRECL); an entry older
+  than `MAX_AGE_DAYS` = 90 days is dropped by `trim`, and `removeMissing`
+  deletes the files that really disappeared. `EditController.recordRecent`
+  stores only **EDIT** opens (`buf.isView()` is skipped, a VIEW must not turn
+  into an edit on click) with `buf.isFixedLrecl() ? buf.getReadCharset() :
+  charsetSave` and the LRECL (`0` for text); it runs in the constructor (the
+  command-line file), at the end of `openInThisWindow`/`openInNewTab` and
+  never on a failed open. `refreshRecentMenu` runs on every File menu opening
+  (`EditFrame.setOnFileMenuShowing`): `reload()` (`prefs.sync()`) brings in
+  the entries of the other windows, `removeMissing(Files::notExists)` persists
+  the deletions while `Files.isRegularFile` only hides a temporarily
+  unreadable file (an offline mount reappears), and `recentShown` keeps the
+  submenu indices aligned with `frame.setRecentEntries`. A click goes through
+  `openPathSpecial` with `OpenSpecialOptions.of(false, fixed, lrecl, charset)`,
+  so the duplicate-tab, cross-window and large-file rules stay the same; a
+  format that is no longer valid is the localized `OpenSpecialOptions` error
+  and the entry is kept. A missing file reports `File not found` and is
+  pruned. `Clear List` (after a separator, mnemonic `L`) is `recent.clear()`
+  for all windows, with no confirmation. Persistence uses one key per entry
+  (`recent.0`..`recent.9`, so a long path cannot exceed the 8 KB value limit)
+  with four tab-separated fields and `\\`, tab, LF, CR escaped. `EditFrame`
+  keeps the `Open Recent` entry itself (mnemonic `L`) because it is a `JMenu`,
+  not a plain item; `fileItemNames`/`fileItemMnemonics` still list it, and the
+  submenu is disabled when the list is empty. Never bind a recent entry to a
+  path without re-validating the format at click time.
 - **The in-memory EDIT budget is per window, not per file**: with tabs
   `OpenPolicy` subtracts `Buffer.memoryBytes()` of the other tabs (in-memory
   text + undo/redo, VIEW cache budgets, disk-edit text + its undo/redo) from
@@ -1047,8 +1080,9 @@ Swing components — the test suite never constructs a `JFrame`.
   consumes the marks; a failed one keeps them for correction. Pending
   `I[n]`/`TS`/`TE` blocks are closed first with `closePendingAndRemap`,
   exactly like CUT/PASTE.
-- **`CREATE`/`REPLACE` write a file from a selection, they do not change the
-  target tab**: `EditController.doCommandEnter` intercepts them before
+- **`CREATE`/`REPLACE` write a file from a selection; a tab without a file is
+  bound to the new file, a tab that already has one is never changed**:
+  `EditController.doCommandEnter` intercepts them before
   `PrimaryEngine`. `CreateSpec` (pure) parses `CREATE|REPLACE [path] [labela
   labelb] [CHARSET name]`; `CreateService.select` (pure) resolves the inclusive
   label range, the `C`/`CC`/`M`/`MM` marks through `PrefixEngine.cutSource`, or
@@ -1071,7 +1105,17 @@ Swing components — the test suite never constructs a `JFrame`.
   CREATE/REPLACE in VIEW for a `C`/range selection; the controller refuses
   `M`/`MM` there. A failed command keeps the marks for correction, a successful
   one consumes them; pending `I[n]`/`TS`/`TE` blocks are closed first with
-  `closePendingAndRemap`.
+  `closePendingAndRemap`. After a successful write of the **whole** buffer
+  (`CreateService.bindsTab`, pure: `file == null` and `Selection.wholeFile`) a
+  tab without a file is bound to the target: `file`/`active.file`/dataset
+  name, `retrackTab` (identity, stamp, `FileMonitor`, `OpenFiles`), every line
+  `markSaved()` + `setDirty(false)` (the disk holds exactly the buffer, as
+  after SAVE, and the undo history is kept), the charset used by the command
+  becomes the tab's (`setReadCharset` + `applyOpeningCharset`, so a later SAVE
+  keeps the encoding) and `syncTabBar` updates label and tooltip. A partial
+  selection (labels, `C`/`M` marks) never binds, because SAVE would then
+  overwrite the file with content it does not contain; a tab that already has
+  a file keeps its name and the name `Save As` proposes.
 - In a VIEW a row is materialized up to 4 MB; beyond that the head is shown and
   the open message says so.
 - Fixed records (`--lrecl`) are independent of VIEW: `Buffer.fixedLrecl > 0`
@@ -1138,9 +1182,14 @@ Swing components — the test suite never constructs a `JFrame`.
   and backspace, delete, overwrite and paste remove/advance whole code points.
 - **Typing never truncates**: `GridTyping.type` (pure) returns `null` when the
   keystroke would grow the row past LRECL; `EditController` then calls
-  `keyboardLock("record full")` and leaves the text untouched. Overwrite inside
-  a row already longer than LRECL (reduced record width) is allowed while the
-  row does not grow further. The hex nibble editor applies the same rule.
+  `keyboardLock("record full")` and leaves the text untouched. In insert mode
+  the blanks are padded only **up to the caret** (`sb.length() < at`): the
+  character takes the caret cell and shifts the rest right, so no blank that
+  was never typed trails the caret and the last record column is writable
+  (padding to `at + 1` used to lock at LRECL-1 with a phantom blank).
+  Overwrite inside a row already longer than LRECL (reduced record width) is
+  allowed while the row does not grow further. The hex nibble editor applies
+  the same rule.
 - **Charset Hex and fixed records**: the hex rows show the raw file bytes only
   while `Charset Hex` equals the read charset (`HexView.rawBytes` /
   `HexView.sameCharset`). With another charset the nibbles are mapped from the
@@ -1326,6 +1375,24 @@ Swing components — the test suite never constructs a `JFrame`.
   and distinct unmappable characters keep a deterministic order. Keys are
   computed once per row per field before the O(n log n) sort; the comparator
   never encodes. `SortKey` is pure and headless-testable.
+- **A SORT field's order is a prefix and is optional per field**:
+  `SortSpec.parse` binds an `A`/`D` token to the field that follows it, so the
+  grammar is `[A|D] start [end]` only; the IBM manual's "may precede or follow
+  the columns" is deliberately not followed, because a trailing order makes a
+  partial omission ambiguous (`65 70 D 30 50 D`). A direction closes the field
+  under construction (with its own order, default ascending) and sets the
+  order of the next one; a second `A`/`D` before columns, or a direction left
+  at the end of the command that already closed some fields, is
+  `Invalid SORT operand`. A field without an order is ascending even when
+  another field is descending (`SORT 65 70 D 30 50` is valid), so there is no
+  "order for every field" rule. `Field.orderGiven` is informational only, and
+  `SortSpec.validate` still refuses more than five fields, an incomplete
+  range with several fields, `end < start` and **overlapping** ranges
+  (`SORT A 60 70 D 55 65`). Each field must also lie inside `leftBound`/
+  `rightBound`: `PrimaryEngine.doSort` maps a missing `end` to `rightBound`
+  and reports `Sort field must be within the boundaries (L-R)`. The per-field
+  direction is already honoured by both comparators (in memory and
+  `ExternalSort`), so the parser is the only place to change.
 - **A large `SORT` in EDIT on disk is an external merge, never a rewritten
   buffer**: `SortPolicy.decide` returns `IN_MEMORY`, `EXTERNAL` (only disk
   EDIT) or `REFUSE`; `PrimaryEngine.sortExternal` reads the range through
@@ -1391,6 +1458,46 @@ Swing components — the test suite never constructs a `JFrame`.
   `Sort interrupted` and leaves the buffer untouched. Saving to another path
   does not rebase, so the block (and its temp file) lives until the range is
   removed or the tab closes; that is by design.
+- **`SORT UNIQUE` and the DFSORT duplicate options filter the sorted rows
+  after the key order**:
+  `SortSpec` (pure) parses `UNIQUE [FIRST|LAST]` and the DFSORT options
+  `FIRSTDUP`/`LASTDUP`/`ALLDUPS`/`NODUPS` (one filter per command; `FIRST` and
+  `LAST` only with `UNIQUE`). Internally a duplicate option is
+  `Filter.DUPS` + `Policy.FIRST|LAST|ALL|DROP`, so the token and the internal
+  switch stay separate; `SortSpec.token()` gives the DFSORT name for messages.
+  The tokens may appear anywhere among the operands. `SortFilter` (pure) is
+  the single implementation of the six behaviours: it walks the rows in sorted
+  order with a one-row lookahead and keeps one row per distinct key
+  (`UNIQUE FIRST|LAST`), one row per duplicated key (`FIRSTDUP`/`LASTDUP`), the
+  whole duplicated block (`ALLDUPS`) or only the keys that occur once
+  (`NODUPS`, every duplicated group removed whole). `same`
+  compares every field key with `SortKey.compare`, so the filter key is exactly
+  the sort key (the whole bounded area without fields). The filter is stable
+  because the sort is, so `FIRST`/`LAST` follow the original order of equal
+  keys even with `D`. A filter needs the whole record inside the bounds
+  (`leftBound == 1 && rightBound >= LRECL` and no row longer than
+  `rightBound`), because a removed row cannot keep text outside the bounds; it
+  is refused with `X`/`NX`, and a `FIRSTDUP`/`LASTDUP`/`ALLDUPS` that keeps no
+  row (`SortSpec.noDuplicates(token)`) or a `NODUPS` whose keys are all
+  duplicated (`SortSpec.allDuplicates(token)`) is
+  refused, before the snapshot, leaving the buffer untouched and clean. The in-memory path
+  (`PrimaryEngine.applySortFilter`) writes the kept lines into the first slots
+  of the range and removes the tail with one `Buffer.removeRows` (one undo
+  step). The external path passes the filter to `ExternalSort`, whose
+  `finalMerge` drains the merge queue through `SortFilter.Stream` into
+  `Order.Writer.finish(actualSize)` (the writer is created with the range
+  capacity but published with the kept rows); an empty result closes the order
+  and returns the same refusal without calling `installSort`. Otherwise
+  `installSort(..., whole=true)`
+  then accepts a shorter order, shrinks the range (`SortBlock.count =
+  order.size()`) and `SortSource.whole` maps output `o` directly to the kept
+  base row `order.get(o)`. The fixed-record save fast path requires
+  `orderAt(o) == o && !baseChanged(o)`, so a compacted order re-encodes the
+  text instead of copying a wrong original record. Messages:
+  `Sorted - N duplicate(s) removed` / `Sorted - N row(s) removed
+  (FIRSTDUP|LASTDUP|ALLDUPS|NODUPS)`, with the usual
+  ` - too large for UNDO` suffix on the
+  external path.
 - **`TRIM` is a two-pass command over the logical text**: `TrimSpec` (pure)
   parses `TRIM [labela labelb] [X|NX]` (whole file without operands, hyphenated
   ranges, `.ZFIRST`/`.ZLAST`), and `TrimText` (pure) decides the trailing
@@ -1526,6 +1633,22 @@ Swing components — the test suite never constructs a `JFrame`.
   the EDT on a long row. The scan pump cannot interrupt the regex engine
   itself. Do not try to add a watchdog thread around `Matcher`; document the
   limit rather than pretending to cap it.
+- **A regex `CHANGE` expands `$n` group references in one place**:
+  `RegexTemplate` (pure) scans and expands them; `ChangeSpec.parse` validates
+  the references against `regexPattern().matcher("").groupCount()` and sets
+  `toGroups` only for a regex `string1` with a text/`C'..'` `string2`, so
+  `X'..'` bytes, `P'..'` pictures and every non-regex `string1` keep `$1` as
+  literal text. `PrimaryEngine.replacement(cs, text, at, len)` rebuilds the
+  `Matcher` on the whole row (same context as `RegexMatcher.lengthAt`,
+  lookbehind included) and is the only expansion point: `applyLocatedChange`,
+  `changeAllInLine` and the first hit of `doChangeAll` all go through it, so
+  the cursor and the mark length use the expanded text, not the template.
+  `$$` is a literal `$`, `$0` the whole match, `$x`/a trailing `$`/`\n` stay
+  literal, a group that did not participate is empty, and an out-of-range `$n`
+  is a parse error (`Invalid replacement group $N ...`) before the buffer is
+  touched. `error`, `hasRefs` and `apply` share the same `refEnd` decision;
+  change all three together. The status message keeps the typed template,
+  like a picture.
 - **The scan progress is flushed, not just repainted**: the scan owns the EDT,
   so an asynchronous `repaint()` would only be painted after it ends. The
   `PrimaryEngine` progress callback calls `EditFrame.setStatus` +
@@ -1554,8 +1677,9 @@ screen geometry, font (`font.family`/`font.size`), scroll mode (`scroll`,
 default `PAGE`), highlight language, keymap (`PC`/`HOST`, default PC),
 selection mode (`selection.mode`: `Block`/`Text`, default Block),
 antialias (default `HRGB`), window place, `charset.find` (Charset Hex, default
-`ISO-8859-1`), `charset.save` (Charset File, default `UTF-8`) and the two menu
-lists (`charset.hex.list`, `charset.file.list`).
+`ISO-8859-1`), `charset.save` (Charset File, default `UTF-8`), the two menu
+lists (`charset.hex.list`, `charset.file.list`) and the recent open files
+(`recent.0`..`recent.9`, see `RecentFiles`).
 
 - Not preferences, but user state written outside the preferences: the
   internal CUT/PASTE buffers in `~/.mvsedit/clip/`, the open-files registry in
@@ -1617,7 +1741,11 @@ lists (`charset.hex.list`, `charset.file.list`).
   `EDIT`, `VIEW`, `COMPARE`); `CUT`/`PASTE`/`COPY`/`CREATE`/`REPLACE` continue
   only on success. Each segment keeps the normal status message, so the last
   one shown is the last command that ran. Do not split before quoting: a
-  semicolon inside an operand must reach the command unchanged.
+  semicolon inside an operand must reach the command unchanged. A command
+  **consumed by a PF key** (F5 running a typed `FIND`/`CHANGE` instead of
+  `RFIND`) is recorded through `EditController.rememberConsumedCommand` exactly
+  like Enter, so `F12`/`RETRIEVE` and `=` propose it again; a plain `RFIND` on
+  an empty line records nothing.
 
 - **The command selection is logical; the document selection is only its
   visible projection**: `CmdText` holds `selAnchor`/`selCaret` (`-1` = none),

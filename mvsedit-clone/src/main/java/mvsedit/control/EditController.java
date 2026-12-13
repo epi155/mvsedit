@@ -104,6 +104,10 @@ public class EditController {
   private String rulerFoldMessage = ""; // =COLS> line command consumed by the last Enter
   private String bndsFoldMessage = ""; // =BNDS> line command consumed by the last Enter
   private final CommandHistory history = new CommandHistory(); // RETRIEVE / F12 stack
+  /** File aperti di recente (File > Open Recent), condivisi dalle finestre. */
+  private final RecentFiles recent;
+  /** Voci mostrate nel sottomenu, nello stesso ordine degli indici del click. */
+  private List<RecentFiles.Entry> recentShown = List.of();
   private boolean escArmed = false;
   /** RESET FIND turned the highlight off; a fresh FIND/CHANGE turns it on again. */
   private boolean findHighlightOff = false;
@@ -147,6 +151,7 @@ public class EditController {
     this.frame = new EditFrame(buf, geom);
     this.fileMonitor = new FileMonitor(this::onDiskChanged);
     this.openFiles = OpenFiles.get();
+    this.recent = new RecentFiles();
     Tab first = newTab(buf, file, frame.getEditPanel());
     tabs.add(first);
     switchTab(first);
@@ -187,6 +192,7 @@ public class EditController {
     }
     if (buf.isView()) attachView();
     else if (buf.isDiskEdit()) attachDisk();
+    recordRecent(file); // riga di comando: il file di avvio entra nella lista
   }
 
   /** Nuovo tab con il suo lock e il suo motore FIND/CHANGE gia' configurati. */
@@ -2148,8 +2154,7 @@ public class EditController {
         return res;
       }
     }
-    String name = target.getFileName() == null ? target.toString()
-        : target.getFileName().toString();
+    String name = CreateService.datasetName(target);
     if (Files.isDirectory(target)) {
       res.message = "Not a file: " + target;
       return res;
@@ -2238,12 +2243,37 @@ public class EditController {
       removeSelectedRows(rows);
       cursor = Math.max(0, Math.min(first, buf.size() - 1));
     }
+    // un tab senza file che ha scritto l'intero buffer diventa il file creato
+    // (nome, titolo, sensore, charset e stato pulito): SAVE non chiede piu'
+    // Save As. Un tab gia' legato a un file resta com'era.
+    if (CreateService.bindsTab(file, sel)) bindCreatedTab(target, name, textCs, fixedCs);
     res.ok = true;
     int n = rows.size();
     res.cursorRow = cursor;
     res.message = n + (n == 1 ? " line" : " lines")
         + (sel.move ? " moved to " : " written to ") + name;
     return res;
+  }
+
+  /**
+   * Un CREATE/REPLACE che ha scritto l'intero buffer di un tab senza file lega
+   * il tab al target: nome e titolo, sensore delle modifiche esterne, registro
+   * delle finestre, charset usato e stato pulito (il disco contiene esattamente
+   * il buffer, come dopo un SAVE; l'undo resta). Un tab gia' legato a un file
+   * non passa di qui, quindi il suo nome e il Save As non cambiano.
+   */
+  private void bindCreatedTab(Path target, String name, Charset textCs, Charset fixedCs) {
+    Path oldIdentity = active == null ? null : active.identity;
+    file = target;
+    buf.setDatasetName(name);
+    if (active != null) active.file = file;
+    Charset cs = fixedCs != null ? fixedCs : textCs;
+    if (cs != null) buf.setReadCharset(cs.name());
+    for (Line l : buf.getLines()) l.markSaved();
+    buf.setDirty(false);
+    retrackTab(active, oldIdentity); // identita', impronta, FileMonitor, OpenFiles
+    applyOpeningCharset(textCs, fixedCs); // Ctrl+S riscrive con la stessa codifica
+    syncTabBar(); // etichetta e tooltip del tab (il titolo lo aggiorna refreshHeader)
   }
 
   /** Toglie le righe selezionate (contigue o no) come un solo passo di undo. */
@@ -2313,6 +2343,9 @@ public class EditController {
     frame.setOnNewTab(this::doNewTab);
     frame.setOnOpenOther(() -> { if (!checkLocked()) doOpenOther(); });
     frame.setOnOpenSpecial(() -> { if (!checkLocked()) doOpenSpecial(); });
+    frame.setOnOpenRecent(i -> { if (!checkLocked()) openRecent(i); });
+    frame.setOnClearRecent(() -> { if (!checkLocked()) clearRecent(); });
+    frame.setOnFileMenuShowing(this::refreshRecentMenu);
     // a file dropped from the file manager opens like "Open...": here when the
     // buffer is empty, in a new tab when a file is already open
     frame.setOnFileDrop(p -> { if (!checkLocked()) openPath(p); });
@@ -3241,15 +3274,28 @@ public class EditController {
     String verb = PrimaryParser.parse(cmd).verb;
     PrimaryEngine.Outcome o;
     if (isChangeVerb(verb)) {
+      rememberConsumedCommand(cmd);                             // F12 / = give it back
       o = primaryEngine.locateChange(buf, cmd, pageLines());   // locate string1, replace nothing
       frame.setCmdRow("", frame.getScrollText()); // the command line has been consumed
     } else if (isFindVerb(verb)) {
+      rememberConsumedCommand(cmd);
       o = primaryEngine.exec(buf, cmd, pageLines(), Math.max(10, panel.visibleCols()));
       frame.setCmdRow("", frame.getScrollText());
     } else {
       o = primaryEngine.exec(buf, "RFIND", pageLines(), Math.max(10, panel.visibleCols()));
     }
     handleOutcome("RFIND", o);
+  }
+
+  /**
+   * A command executed by a PF key (F5 with a command on the line) is recorded
+   * exactly like Enter: the row is consumed, so without this F12/RETRIEVE and
+   * '=' could not propose it again. A plain RFIND passes an empty string.
+   */
+  private void rememberConsumedCommand(String cmd) {
+    if (cmd == null || cmd.isEmpty()) return;
+    lastCommand = cmd;
+    history.add(cmd);
   }
 
   private static boolean isChangeVerb(String v) {
@@ -3599,6 +3645,7 @@ public class EditController {
       panel.requestFocusInWindow();
       syncTabBar(); // Replace cambia nome e path del tab (etichetta e tooltip)
       say(openNote("Opened " + p.getFileName(), special), false);
+      recordRecent(p);
       return null;
     } catch (IOException ex) {
       return "Open failed: " + ex.getMessage();
@@ -3763,6 +3810,71 @@ public class EditController {
         ? openInThisWindow(p, opts) : openInNewTab(p, opts);
     if (OPEN_CANCELLED.equals(err)) return;
     if (err != null) say(err, true);
+  }
+
+  /**
+   * Registra il file appena aperto in <i>File &gt; Open Recent</i> (solo per le
+   * aperture EDIT: una VIEW non deve trasformarsi in modifica al click) e
+   * rimonta il sottomenu. Con {@code p == null} (tab vuoto) si limita a
+   * rileggere la lista.
+   */
+  private void recordRecent(Path p) {
+    if (p != null && !buf.isView()) {
+      String charset = buf.isFixedLrecl() ? buf.getReadCharset() : charsetSave;
+      int lrecl = buf.isFixedLrecl() ? buf.getLrecl() : 0;
+      recent.reload(); // un'altra finestra puo' aver aggiunto voci nel frattempo
+      recent.add(p, charset, lrecl);
+    }
+    refreshRecentMenu();
+  }
+
+  /**
+   * Rilegge la lista condivisa (le altre finestre scrivono lo stesso nodo),
+   * toglie i file davvero spariti, nasconde quelli non leggibili al momento e
+   * rimonta il sottomenu. Chiamata a ogni apertura del menu File.
+   */
+  private void refreshRecentMenu() {
+    recent.reload();
+    recent.removeMissing(Files::notExists);
+    List<RecentFiles.Entry> shown = new ArrayList<>();
+    List<String> labels = new ArrayList<>();
+    for (RecentFiles.Entry e : recent.entries()) {
+      if (e.path == null || !Files.isRegularFile(e.path)) continue; // mount offline: nascosto, non perso
+      shown.add(e);
+      labels.add(e.label());
+    }
+    recentShown = List.copyOf(shown);
+    frame.setRecentEntries(labels);
+  }
+
+  /**
+   * Click su una voce di <i>Open Recent</i>: riapre il file con il charset e,
+   * per i record fissi, l'LRECL memorizzati (le stesse regole di <i>Open
+   * Special</i>: tab corrente se vuoto, guardie doppia apertura). Un file
+   * sparito produce un messaggio e esce dalla lista.
+   */
+  private void openRecent(int index) {
+    if (index < 0 || index >= recentShown.size()) return;
+    RecentFiles.Entry e = recentShown.get(index);
+    Path p = e.path;
+    if (!Files.isRegularFile(p)) {
+      say("File not found: " + p, true);
+      refreshRecentMenu();
+      return;
+    }
+    OpenSpecialOptions opts =
+        OpenSpecialOptions.of(false, e.fixed(), Integer.toString(e.lrecl), e.charset);
+    if (!opts.ok()) {
+      say(Messages.format(opts.errorKey, opts.errorArg), true);
+      return;
+    }
+    openPathSpecial(p, opts);
+  }
+
+  /** {@code File > Open Recent > Clear List}: svuota la lista per tutte le finestre. */
+  private void clearRecent() {
+    recent.clear();
+    refreshRecentMenu();
   }
 
   /**
@@ -4120,6 +4232,7 @@ public class EditController {
       panel.repaint();
       panel.requestFocusInWindow();
       say(openNote("Opened " + p.getFileName(), special), false);
+      recordRecent(p);
       return null;
     } catch (IOException ex) {
       return "Open failed: " + ex.getMessage();

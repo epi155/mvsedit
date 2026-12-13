@@ -913,6 +913,69 @@ public class PrimaryEngineTest {
     assertTrue(bad.message.contains("string2"), bad.message);
   }
 
+  @Test public void regularExpressionChangeExpandsGroupReferences() {
+    Buffer b = buf("date 2026-12-13 end");
+    PrimaryEngine e = new PrimaryEngine();
+    PrimaryEngine.Outcome o =
+        e.exec(b, "CHANGE R'(\\d{4})-(\\d{2})-(\\d{2})' '$3/$2/$1'", 20, 72);
+    assertTrue(o.ok, o.message);
+    assertEquals("date 13/12/2026 end", b.line(0).getText().trim());
+    assertEquals(15, b.getCursorCol()); // end of the expanded text, not of the template
+    assertTrue(b.isDirty());
+  }
+
+  @Test public void changeAllExpandsGroupsAtEveryOccurrence() {
+    Buffer b = buf("2026-12-13", "2025-01-02 2024-03-04", "none");
+    PrimaryEngine e = new PrimaryEngine();
+    PrimaryEngine.Outcome o =
+        e.exec(b, "CHANGE R'(\\d{4})-(\\d{2})-(\\d{2})' '$3/$2/$1' ALL", 20, 72);
+    assertTrue(o.ok, o.message);
+    assertEquals("3 occurrences changed", o.message);
+    assertEquals("13/12/2026", b.line(0).getText().trim());
+    assertEquals("02/01/2025 04/03/2024", b.line(1).getText().trim());
+    assertEquals(0, b.getCursorRow());
+    assertEquals(10, b.getCursorCol()); // end of the first expanded replacement
+    assertEquals("==CHG>", b.line(0).getChangeFlag());
+    assertEquals("==CHG>", b.line(1).getChangeFlag());
+    assertNull(b.line(2).getChangeFlag());
+  }
+
+  @Test public void theChangeChainExpandsGroupsToo() {
+    Buffer b = buf("x1 y2");
+    PrimaryEngine e = new PrimaryEngine();
+    e.exec(b, "CHANGE R'([a-z])([0-9])' '$2$1'", 20, 72); // x1 -> 1x
+    assertEquals("1x y2", b.line(0).getText().trim());
+    assertTrue(e.exec(b, "RFIND", 20, 72).message.contains("change pending")); // locate y2
+    PrimaryEngine.Outcome r = e.exec(b, "RCHANGE", 20, 72);
+    assertTrue(r.ok, r.message);
+    assertEquals("1x 2y", b.line(0).getText().trim());
+  }
+
+  @Test public void dollarZeroAndDoubleDollarInARegexChange() {
+    Buffer b = buf("abc12");
+    PrimaryEngine e = new PrimaryEngine();
+    e.exec(b, "CHANGE R'[0-9]+' '<$0> $$'", 20, 72);
+    assertEquals("abc<12> $", b.line(0).getText().trim());
+  }
+
+  @Test public void anInvalidGroupReferenceChangesNothing() {
+    Buffer b = buf("ab");
+    PrimaryEngine e = new PrimaryEngine();
+    PrimaryEngine.Outcome o = e.exec(b, "CHANGE R'(a)(b)' '$3'", 20, 72);
+    assertFalse(o.ok, o.message);
+    assertTrue(o.message.contains("Invalid replacement group $3"), o.message);
+    assertEquals("ab", b.line(0).getText().trim());
+    assertFalse(b.isDirty());
+  }
+
+  @Test public void groupReferencesNeedARegexSearchString() {
+    Buffer b = buf("ab");
+    PrimaryEngine e = new PrimaryEngine();
+    e.exec(b, "CHANGE ab '$1'", 20, 72);
+    assertEquals("$1", b.line(0).getText().trim()); // literal, as before
+  }
+
+
   @Test public void changeAllMarksLinesAndSitsAtTheEndOfTheFirstHit() {
     Buffer b = buf("aaa bbb", "aaa", "none");
     PrimaryEngine e = new PrimaryEngine();
