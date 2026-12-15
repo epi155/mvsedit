@@ -12,8 +12,8 @@ for tests.
 | Path | Module | Output |
 |---|---|---|
 | `pom.xml` | parent (`packaging: pom`) | — |
-| `mvsedit-clone/` | the editor application | `target/mvsedit-clone-1.0.0-B2-SNAPSHOT.jar` |
-| `mvsedit-installer/` | Linux/Windows installer | `target/install-mvsedit-1.0.0-B2-SNAPSHOT.jar` |
+| `mvsedit-clone/` | the editor application | `target/mvsedit-clone-1.0.0-B2.jar` |
+| `mvsedit-installer/` | Linux/Windows installer | `target/install-mvsedit-1.0.0-B2.jar` |
 
 Package root `mvsedit`; entry points `mvsedit.App` (editor) and
 `mvsedit.install.Installer` (installer).
@@ -32,7 +32,7 @@ referenced by the module READMEs with a relative path.
 Run from the repository root unless stated otherwise.
 
 - `mvn test` — headless suite of both modules (about 20 s): `mvsedit-clone`
-  ~2400 tests, `mvsedit-installer` 71 unit tests.
+  ~2650 tests, `mvsedit-installer` 71 unit tests.
 - `mvn verify` — adds the installer integration test (`InstallIntegrationIT`,
   failsafe): a full install/uninstall in a temporary directory.
 - `mvn package` — both modules. The editor jar is **obfuscated** (R8): classes
@@ -46,10 +46,10 @@ Run from the repository root unless stated otherwise.
   really comes up (process alive + EDT started + manifest/resources in place).
   The JUnit suite is headless and does **not** cover the Swing wiring, so this
   is the only guard against a broken package. It needs a display.
-- `java -jar mvsedit-clone/target/mvsedit-clone-1.0.0-B2-SNAPSHOT.jar [file] [--view]
+- `java -jar mvsedit-clone/target/mvsedit-clone-1.0.0-B2.jar [file] [--view]
   [--edit-large] [--at x y] [--charset NAME] [--lrecl N] [--model N|CxR]` — runs
   the GUI (`--edit-large`: EDIT on disk without the three-way prompt).
-- `java -jar mvsedit-installer/target/install-mvsedit-1.0.0-B2-SNAPSHOT.jar [options]` —
+- `java -jar mvsedit-installer/target/install-mvsedit-1.0.0-B2.jar [options]` —
   installer (`--gui`, `--console`, `--uninstall`, `--yes`, `--dir PATH`,
   `--system`, `--assoc-txt`, `--no-associations`, `--no-path`).
 
@@ -499,10 +499,13 @@ Swing components — the test suite never constructs a `JFrame`.
   `TabLabel` truncation at 20 code points), the full path in the tooltip, the
   `em-close` icon on the right to close it, and a `+` cell (`em-new`) opens an
   empty tab; the `EDIT`/`VIEW` tag is gone (the prefix line-number colour still
-  tells the mode). The **window title** follows the active tab:
-  `name — ISPF/PDF Editor` with the Unicode em dash U+2014 (`WindowTitle`,
-  `TabLabel.fullName`), `noname` for an empty tab; a long name is not truncated
-  there, unlike the tab label (20 code points).
+  tells the mode). The **window title** follows the active tab and the window
+  geometry: `name — ISPF/PDF Editor 80x24` (Unicode em dash U+2014, then a
+  single space before the `CxR` label of `ScreenGeometry`), `noname` for an
+  empty tab; a long name is not truncated there, unlike the tab label (20 code
+  points). `WindowTitle.of(name, geometry)` is the only builder; the Screen
+  menu, `MODEL` and `--model` reach it through `applyGeometry` →
+  `refreshTabBar`.
 - **Tab identity is `EditPanel` + a monotonic `CardLayout` key**: `EditFrame`
   names a panel with `CardKeySequence` (`p1`, `p2`, ...), never with
   `"p" + panels.size()`. Reusing the size after a closure overwrote the card of
@@ -872,9 +875,11 @@ Swing components — the test suite never constructs a `JFrame`.
   `OpenPrompt.open/openFixed` throws, `StartupPolicy.fallbackPath(file,
   existedBefore, existsAfter)` returns the path only when the file was absent
   and is still absent. In that case the empty buffer stays bound, so `SAVE`
-  creates the new file. Otherwise the path is unbound (`file = null`, dataset
-  `noname.txt`) and the open note says
+  creates the new file. Otherwise the path is unbound (`file = null`, empty
+  dataset name, so tab and title read `noname`) and the open note says
   `... opened an empty buffer not bound to the file`; `SAVE` becomes Save As.
+  The no-argument startup buffer also has an empty dataset name: the same
+  label as `File > New Tab`, and `Save As` proposes no file name.
   Never restore the old behavior of keeping `file` for an unreadable existing
   file: `SAVE` would truncate it. The `Error` path (OOM) is not caught into an
   empty buffer.
@@ -945,7 +950,7 @@ Swing components — the test suite never constructs a `JFrame`.
   applying the `1.2 * size + 1800 * lines + 64 MiB` formula. `memoryBytes()` is
   a conservative estimate, not an exact count; `OpenPrompt.open/openFixed` and
   `Adapters.loadAsync` take `usedBytes` and `openTabs`, and the controller
-  computes them (`Replace` excludes the buffer it is about to discard). The
+  computes them (the buffer about to be discarded is excluded). The
   undo estimate (`undoBytes`) counts the redo deck too, because after an undo
   the step still holds its pre-images — that is where an EDIT-on-disk deletion
   keeps the removed rows. VIEW
@@ -971,7 +976,7 @@ Swing components — the test suite never constructs a `JFrame`.
   `stamp`, `ignoredStamp` (last state accepted with Keep), `promptedStamp`
   (already shown), `diskChanged` and the `restoreTop/Left/Row/Col` of a reload;
   `trackTab` runs after the first `switchTab` and in `addTab`, `retrackTab` on
-  Open/Replace/Save As and `markSaved` after every successful save path.
+  Open/EDIT/Save As and `markSaved` after every successful save path.
   `FileConflict` (pure) builds the action list: `RELOAD` first for a clean
   buffer, `KEEP` first for a dirty one, no `Reload` for a deleted/unreadable
   file, then `SAVE_AS` and `CANCEL`; labels and messages come from the
@@ -1019,7 +1024,7 @@ Swing components — the test suite never constructs a `JFrame`.
   fresh one may be another window's atomic write in progress). Files whose
   header names another host are never touched: local liveness says nothing
   about them. `EditController.trackTab`/`retrackTab`/
-  `closeTab`/`shutdown` keep the entry in sync (Open, Replace, Save As, reload),
+  `closeTab`/`shutdown` keep the entry in sync (Open, EDIT, Save As, reload),
   and `crossWindowOk` asks `OpenElsewhere` before an EDIT open when another live
   window has the file; since the other window is another JVM it cannot be
   brought forward, so the dialog offers `Open Anyway`/`Cancel` and defaults to
@@ -1309,7 +1314,11 @@ Swing components — the test suite never constructs a `JFrame`.
   tappo would refuse typing (`protected position`) and arrow-left would wrap to
   the far right. An empty data set parks on the first prefix cell of
   `Top of Data` (`syncGridCursor` falls back to `parkOnTopMarker` when
-  `buf.size() == 0`).
+  `buf.size() == 0`). A freshly created empty tab (`START`, `New Tab`, the `+`
+  cell, the replacement tab of a failed disk EDIT) and an empty file opened in
+  this tab start like the application: `focusCommandStart` parks the marker
+  there and puts the caret at the start of the command row (like `HOME`), so
+  the caret is never on the non-addressable column 0 of the marker.
 - **Caret reveal scrolls by screen rows**: `VisibleLines.revealTop` decides the
   new `topLine` from the real painted window, so hidden runs and the
   `=COLS>`/`=BNDS>`/`=TABS>`/`=MASK>`/hex rows count. A row already visible

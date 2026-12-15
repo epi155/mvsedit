@@ -5,7 +5,7 @@ This is a condensed summary of the user manual. The complete manual is in the
 README of the editor module.
 
 START
-  java -jar mvsedit-clone-1.0.0-B2-SNAPSHOT.jar [file] [options]
+  java -jar mvsedit-clone-1.0.0-B2.jar [file] [options]
   Options: --view (read-only), --edit-large (edit a file too large for
   memory from disk, no prompt), --charset NAME (text: any Charset File
   charset, used for reading and writing; with --lrecl: a single-byte record
@@ -15,11 +15,11 @@ START
   of the EDIT on disk: must exist and be writable; default $MVSEDIT_SWAP_DIR,
   else the system temporary directory, or ~/.mvsedit/swap when that is a
   ramdisk).
-  With no file an empty buffer (noname.txt) opens with only the Top of Data and
+  With no file an empty buffer (noname) opens with only the Top of Data and
   Bottom of Data markers. Type I in the Top marker prefix and press Enter to
   create the first line. SAVE asks for a path (Save As) and remembers it.
   A file named on the command line that exists but cannot be read leaves an
-  empty buffer NOT bound to that path (the tab is noname.txt, SAVE asks for a
+  empty buffer NOT bound to that path (the tab is noname, SAVE asks for a
   destination), so an unreadable file is never truncated by SAVE. A path that
   did not exist yet stays bound, so SAVE creates it.
   A window always opens with the cursor on the command line: type a command or
@@ -29,7 +29,7 @@ SCREEN
   Fixed 3270 geometry: 80x24 (default), 80x32, 80x43, 132x27 (models 2-5), or a
   forced CxR (40..255 columns, 12..64 rows). The menu bar, tab bar, status bar
   and message row are outside the counted screen; 80x24 gives 21 data rows.
-  Window title <file> — ISPF/PDF Editor (follows the active tab)
+  Window title <file> — ISPF/PDF Editor CxR (follows the active tab)
   Tab bar      one tab per file (red name when modified), Columns
   Command      prefix area + Command ===> ... + Scroll ===> ...
   Marker       ****** Top of Data ******
@@ -121,7 +121,7 @@ SHORTCUTS
   Keyboard/Screen/Fonts/Antialias/Selection/Charset Hex/Charset File).
 
 MENUS
-  File: New Window, New Tab, Replace..., Open..., Open Recent, Open Special...,
+  File: New Window, New Tab, Open..., Open Recent, Open Special...,
         Save, Save As..., End, Cancel, Quit
   Edit: Undo, Redo, Cut, Copy, Paste, Select All
   Settings: Keyboard (PC/HOST), Screen (3270 models and forced CxR sizes),
@@ -130,20 +130,20 @@ MENUS
   Language: Auto, Off and the supported languages
   Help: Keys (F1), Line commands, Primary commands, Primary extensions, About
   File > New Window starts an independent process; New Tab (Ctrl+T) or the +
-  cell opens an empty tab. Open... and a dropped file go to a new tab.
+  cell opens an empty tab. Open... and a dropped file go to a new tab, or
+  into the current one when it is empty.
   Open Recent lists the last 10 files opened for EDIT (newest first), labelled
   name [directory] charset (fixed: name [directory:LRECL] charset); a click
   reopens with the stored charset and LRECL. Missing files and entries older
   than 90 days are dropped; Clear List (after a separator) empties it for all
   windows.
-  Replace... loads a file in this tab (refused when the buffer has unsaved
-  changes). Open Special... is the same chooser with View, Fixed, charset and
-  LRECL options. Without Fixed the charset comes from Charset File, is used to
+  Open Special... is the same chooser with View, Fixed, charset and LRECL
+  options. Without Fixed the charset comes from Charset File, is used to
   read and write that tab and a single-byte non-one-to-one choice is reported
   in the status bar. With Fixed the file is read as records of LRECL bytes
   (1..32760, default 80), the charset list keeps only single-byte one-to-one
-  charsets (EBCDIC bases
-  become their -B variant) and reading and writing use the same charset.
+  charsets (EBCDIC bases become their -B variant) and reading and writing use
+  the same charset.
   End/Cancel and the close icon on the right of a tab close it; the
   last tab closes the app. The + cell on the right of the tabs opens an empty
   tab. A modified tab has its name in red (no status icon); EDIT/VIEW mode is
@@ -605,8 +605,8 @@ FIXED-LENGTH RECORDS (--lrecl)
   as one record of LRECL bytes, all 0x00. NULLS ON is refused.
   VIEW is unchanged: rows = ceil(size / LRECL), the last short record is
   displayed padded with the charset space byte, and LRECL is never recomputed
-  (status shows FIXED n). Replace, drag & drop, Open and New Window always
-  open standard text: fixed mode comes from --lrecl or from File > Open
+  (status shows FIXED n). Drag & drop, Open and New Window always open
+  standard text: fixed mode comes from --lrecl or from File > Open
   Special with Fixed ticked.
   Open Special with Fixed offers only single-byte one-to-one charsets, while
   --lrecl also accepts a single-byte non-one-to-one charset and opens it in
@@ -682,7 +682,7 @@ TITLE AND STATUS
   when the file has unsaved changes, with the Columns indicator on the right.
   Undoing back to the loaded or saved content turns the name black again.
   The close icon on the right of a tab closes it, the + cell opens an empty
-  tab, and the window title shows the active tab: name — ISPF/PDF Editor.
+  tab, and the window title shows the active tab: name — ISPF/PDF Editor CxR.
   The status bar shows the
   charset the file was read with, the message, I/R and the true file position
   of the cursor (row/column, 1-based). Outside the file text it shows -/-;

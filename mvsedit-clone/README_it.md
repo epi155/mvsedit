@@ -17,7 +17,7 @@ blocco `HX`. La riga di stato mostra i charset, la modalità insert/overwrite e
 la posizione corrente.*
 
 - Java 11 o successivo, qualunque sistema desktop con display grafico.
-- Avvio con `java -jar mvsedit-clone-1.0.0-B2-SNAPSHOT.jar [file]`, oppure installazione
+- Avvio con `java -jar mvsedit-clone-1.0.0-B2.jar [file]`, oppure installazione
   con l'installer fornito (launcher `mvsedit`, associazioni
   `.cbl`/`.cob`/`.rexx`/`.jcl`/`.bms`/`.txt`
   opzionali).
@@ -26,11 +26,11 @@ la posizione corrente.*
 ## Avvio
 
 ```bash
-java -jar mvsedit-clone-1.0.0-B2-SNAPSHOT.jar                        # buffer nuovo vuoto
-java -jar mvsedit-clone-1.0.0-B2-SNAPSHOT.jar miofile.cbl            # modifica un file
-java -jar mvsedit-clone-1.0.0-B2-SNAPSHOT.jar --view miofile.txt     # forza sola lettura
-java -jar mvsedit-clone-1.0.0-B2-SNAPSHOT.jar dati.dat --charset IBM037 --lrecl 250
-java -jar mvsedit-clone-1.0.0-B2-SNAPSHOT.jar miofile.cbl --model 5  # schermo 132x27
+java -jar mvsedit-clone-1.0.0-B2.jar                        # buffer nuovo vuoto
+java -jar mvsedit-clone-1.0.0-B2.jar miofile.cbl            # modifica un file
+java -jar mvsedit-clone-1.0.0-B2.jar --view miofile.txt     # forza sola lettura
+java -jar mvsedit-clone-1.0.0-B2.jar dati.dat --charset IBM037 --lrecl 250
+java -jar mvsedit-clone-1.0.0-B2.jar miofile.cbl --model 5  # schermo 132x27
 ```
 
 | Opzione | Significato |
@@ -54,9 +54,10 @@ multibyte con `--lrecl` o un modello fuori intervallo sono errori d'uso:
 messaggio su standard error, riga di usage, stato di uscita 2, nessuna
 finestra.
 
-Senza argomento file l'editor apre un buffer nuovo vuoto (`noname.txt`): nessuna
-riga dati, solo i marcatori `Top of Data` e `Bottom of Data`. `SAVE` si comporta
-come `Save As...` e ricorda il file scelto. Per creare la prima riga digitare
+Senza argomento file l'editor apre un buffer nuovo vuoto con etichetta `noname`
+(come `File > New Tab`): nessuna riga dati, solo i marcatori `Top of Data` e
+`Bottom of Data`. `SAVE` si comporta come `Save As...` e ricorda il file scelto.
+Per creare la prima riga digitare
 `I` (o `In`) nel campo comando di sei celle del marcatore `Top of Data` e
 premere `Enter`; `TE`/`TE[n]` apre nello stesso punto un'area di inserimento
 testo. Con zero righe `DOWN`/`TAB` vanno direttamente al marcatore
@@ -64,7 +65,7 @@ testo. Con zero righe `DOWN`/`TAB` vanno direttamente al marcatore
 
 Un file indicato sulla riga di comando che esiste ma non può essere letto
 (permessi, errore di I/O, memoria esaurita) lascia la finestra su un buffer
-vuoto **non** legato a quel percorso: il tab è `noname.txt`, `SAVE` si comporta
+vuoto **non** legato a quel percorso: il tab è `noname`, `SAVE` si comporta
 come `Save As...` e la riga di stato dice che il buffer vuoto non è legato al
 file. Un file illeggibile non viene quindi mai troncato da un `SAVE`
 successivo. Un percorso che non esisteva ancora resta invece legato al buffer
@@ -110,8 +111,10 @@ Disposizione:
   sono modifiche non salvate; nessuna icona di stato viene disegnata. La cella
   `+` apre un tab vuoto. `F3`/`END`, `Ctrl+W` e l'icona di chiusura di un tab lo
   chiudono; l'ultimo tab chiude l'applicazione. Il **titolo della finestra**
-  segue il tab attivo: `AWIXMP.cbl — ISPF/PDF Editor` (un nome lungo è mostrato
-  per intero), `noname — ISPF/PDF Editor` per un tab vuoto.
+  segue il tab attivo: `AWIXMP.cbl — ISPF/PDF Editor 80x24` (un nome lungo è
+  mostrato per intero), `noname — ISPF/PDF Editor 80x24` per un tab vuoto.
+  Il `80x24` è la geometria della finestra, la stessa `CxR` di
+  `Settings > Screen`; segue il menu Screen, il comando `MODEL` e `--model`.
 
 - Le sei celle del prefisso contengono il numero di riga o un comando di riga;
   il separatore protegge il testo dal prefisso.
@@ -254,7 +257,7 @@ può andare oltre l'ultima riga, come su un 3270).
 | `Alt+F`, `Alt+E`, `Alt+S`, `Alt+L`, `Alt+H` | aprono il menu `File`, `Edit`, `Settings`, `Language`, `Help` |
 
 `Alt+F` seguito da una lettera seleziona una voce di menu: `N` = New Window,
-`T` = New Tab, `R` = Replace..., `O` = Open..., `L` = Open Recent,
+`T` = New Tab, `O` = Open..., `L` = Open Recent,
 `P` = Open Special..., `S` = Save, `A` = Save As..., `E` = End, `C` = Cancel,
 `Q` = Quit. `Alt+E` poi `U`/`R`/`T`/`C`/`P`/`A` =
 Undo/Redo/Cut/Copy/Paste/Select All. `Alt+S` poi `K`/`S`/`O`/`A`/`H`/`F` =
@@ -352,7 +355,7 @@ Nell'area dati:
 
 | Menu | Voci |
 |---|---|
-| `File` | New Window, New Tab, Replace..., Open..., Open Recent, Open Special..., Save, Save As..., End, Cancel, Quit |
+| `File` | New Window, New Tab, Open..., Open Recent, Open Special..., Save, Save As..., End, Cancel, Quit |
 | `Edit` | Undo, Redo, Cut, Copy, Paste, Select All |
 | `Settings` | Keyboard (`PC`/`HOST`), Screen (modelli 3270 e dimensioni `CxR` forzate), Fonts (font monospaziati, anteprima dal vivo, dimensione 12-26), Antialias (`Off`/`HRGB`/`GASP`), Selection (`Block`/`Text`), Charset Hex, Charset File |
 | `Language` | Auto, Off e i linguaggi supportati |
@@ -360,12 +363,11 @@ Nell'area dati:
 
 `File > New Window` avvia un processo indipendente con un buffer vuoto.
 `File > New Tab` (`Ctrl+T`) apre un tab vuoto nella stessa finestra; una cella
-`+` dopo l'ultimo tab fa lo stesso. `Replace...` carica un file **in questo
-tab** (rifiutato con un messaggio rosso se il buffer ha modifiche non salvate).
-`Open...` carica un file in un **nuovo tab**, tranne quando il tab attivo non
-mostra alcun file (avvio senza argomenti, o un tab vuoto appena aperto): allora
-il file viene caricato qui, così non resta un terminale vuoto. Il trascinamento
-di file dal file manager si comporta come `Open...`: il primo file va nel tab
+`+` dopo l'ultimo tab fa lo stesso. `Open...` carica un file in un **nuovo
+tab**, tranne quando il tab attivo non mostra alcun file (avvio senza
+argomenti, o un tab vuoto appena aperto): allora il file viene caricato qui,
+così non resta un terminale vuoto. Il trascinamento di file dal file manager
+si comporta come `Open...`: il primo file va nel tab
 attivo se è vuoto e non modificato, gli altri aprono un tab ciascuno. `Open
 Special...` segue la stessa regola dei tab con un selettore su una riga che
 offre `Fixed`, `LRECL`, `View` e `Charset`. Senza `Fixed` la combo è la lista
@@ -378,7 +380,7 @@ base EBCDIC con la variante `-B`; lettura e scrittura usano lo stesso charset.
 Un charset scelto che non è nelle liste salvate diventa per quel tab una voce
 temporanea selezionata, mai salvata. `File > Open Recent` elenca gli ultimi
 dieci file aperti per la modifica (il più recente in alto; le `VIEW` non
-vengono registrate), una voce per file con etichetta `nome [/directory]
+vengono registrate), una voce per file con etichetta `nome [directory]
 charset` — con la lunghezza del record appesa alla directory per i record
 fissi, ad esempio `data.bin [/tmp:250] IBM1047`. Un click riapre il file con il
 charset e l'`LRECL` memorizzati, con le regole di `Open Special`, così il
@@ -1567,7 +1569,7 @@ file EBCDIC senza interruzioni di riga (o con byte 0x0A/0x0D che non sono fini
 riga) appare comunque come una griglia di record.
 
 ```bash
-java -jar mvsedit-clone-1.0.0-B2-SNAPSHOT.jar --charset IBM037 --lrecl 250 data.dat
+java -jar mvsedit-clone-1.0.0-B2.jar --charset IBM037 --lrecl 250 data.dat
 ```
 
 - Con `--lrecl`, `--charset` accetta **qualunque charset JVM single-byte** (la
@@ -1638,7 +1640,7 @@ java -jar mvsedit-clone-1.0.0-B2-SNAPSHOT.jar --charset IBM037 --lrecl 250 data.
   byte spazio del charset (0x40 in EBCDIC, 0x20 in Latin-1), l'apertura è
   istantanea (la riga `n` è il blocco a `n × LRECL`) e il messaggio è
   `FIXED record 250 byte, IBM037 - VIEW (read-only): N lines`.
-- Replace, drag & drop, `Open` e `New Window` aprono sempre in **modo testo
+- Drag & drop, `Open` e `New Window` aprono sempre in **modo testo
   standard**: il modo fixed si attiva con `--lrecl` da riga di comando oppure
   con `File > Open Special...` e `Fixed` spuntato. Un file fixed salvato e poi
   riaperto con `Open...` torna quindi testo: è voluto, non c'è rilevamento

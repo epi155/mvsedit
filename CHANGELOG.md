@@ -8,6 +8,8 @@ together under the same tag.
 
 ## [Unreleased]
 
+## [1.0.0-B2] - 2026-12-16
+
 ### Added
 
 - `File > Open Recent` lists the last ten files opened for EDIT (newest first)
@@ -468,9 +470,9 @@ together under the same tag.
   padding of `NULLS ON`. The bytes inside the record are unchanged (a short
   fixed record still pads to LRECL with the space byte in VIEW and `0x00` in
   EDIT), and `HEX DATA` leaves two blanks per cell past the record.
-- Project version raised to `1.0.0-B2-SNAPSHOT`: the editor jar is now
-  `mvsedit-clone-1.0.0-B2-SNAPSHOT.jar` and the installer
-  `install-mvsedit-1.0.0-B2-SNAPSHOT.jar`, with the embedded payload and the
+- Project version raised to `1.0.0-B2`: the editor jar is now
+  `mvsedit-clone-1.0.0-B2.jar` and the installer
+  `install-mvsedit-1.0.0-B2.jar`, with the embedded payload and the
   installed launcher paths updated accordingly.
 - The in-memory EDIT threshold is now shared by the open tabs: a new file can
   still use only the free part of the 55% heap budget, after the memory already
@@ -490,10 +492,12 @@ together under the same tag.
   the `+` cell opens an empty tab; `F9`/`Shift+F9` cycle through the tabs,
   `Open...` and a dropped file go to a new tab, and `F3`/`Ctrl+W` close the
   active one (the last tab closes the application).
-- The window title now shows the active tab: `AWIXMP.cbl — ISPF/PDF Editor`
-  (Unicode em dash U+2014), or `noname — ISPF/PDF Editor` for an empty tab. It
-  follows tab switches and Save As; a long file name is not truncated in the
-  title, unlike the 20-character tab label.
+- The window title now shows the active tab and the 3270 geometry:
+  `AWIXMP.cbl — ISPF/PDF Editor 80x24` (Unicode em dash U+2014, then a single
+  space before the `CxR` size), or `noname — ISPF/PDF Editor 80x24` for an
+  empty tab. It follows tab switches, Save As, the Screen menu and the `MODEL`
+  command; a long file name is not truncated in the title, unlike the
+  20-character tab label.
 - The tab status icon on the left is gone: a modified file is shown by its
   **name turning red** (`#C00000`, black when saved). The close button uses the
   `em-close` icon on the right and the `+` cell uses `em-new`. The Help pages
@@ -503,8 +507,25 @@ together under the same tag.
   screenshot of the window; the documentation images live in
   `mvsedit-clone/docs/`.
 
+### Removed
+
+- The `File > Replace...` menu entry has been removed: with tabs it is
+  redundant, since `Open...` opens a new tab or reuses the current one when it
+  is empty (a non-empty tab is closed with `Cancel`/`F3`). The `REPLACE`
+  primary command is unchanged.
+
 ### Fixed
 
+- A window started without a file labels its tab and title `noname`, exactly
+  like `File > New Tab`, instead of `noname.txt`; the same name is used for the
+  empty buffer left by an unreadable startup file and by the quit prompt.
+  `Save As` no longer proposes `noname.txt` for a buffer that is not bound to
+  a file.
+- After `START`, `File > New Tab`, the `+` cell or the replacement tab of a
+  failed disk EDIT the caret now starts at the beginning of the command line,
+  like `HOME`, with the `Top of Data` marker selected; it used to sit on the
+  non-addressable column 0 of the marker and was not visible. An empty file
+  opened in the tab behaves the same way.
 - A command executed by **F5** (a `FIND`/`CHANGE` typed on the command line and
   consumed by the PF key, the documented `CHANGE` workflow) is now recorded in
   the command history: `F12`/`RETRIEVE` and `=` propose it again instead of
@@ -738,7 +759,7 @@ together under the same tag.
   `LRECL`/`COPY` are in the right VIEW lists, and the obsolete note about
   `0x0A` in the internal clip buffers (escaped since format v4) is gone.
 - **An unreadable file at startup is never left bound to an empty buffer**: if
-  the requested file existed and the open failed, the tab is now `noname.txt`
+  the requested file existed and the open failed, the tab is now `noname`
   with no path, so `SAVE` behaves like `Save As...` instead of truncating the
   file the editor could not read. A file that did not exist (a new path) is
   still bound to the empty buffer, so `SAVE` creates it.

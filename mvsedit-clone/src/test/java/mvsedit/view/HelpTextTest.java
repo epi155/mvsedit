@@ -141,7 +141,7 @@ public class HelpTextTest {
     for (Locale locale : new Locale[] { EN, IT })
       for (String body : new String[] {
           HelpText.body(locale), HelpText.prefixBody(locale), HelpText.primaryBody(locale),
-          HelpText.extensionsBody(locale), HelpText.aboutBody(locale, "1.0.0-B2-SNAPSHOT") })
+          HelpText.extensionsBody(locale), HelpText.aboutBody(locale, "1.0.0-B2") })
         for (String line : body.split("\n", -1))
           assertTrue(line.length() <= 76,
               "riga troppo larga (" + line.length() + "): [" + line + "]");

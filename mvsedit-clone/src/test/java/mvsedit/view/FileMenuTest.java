@@ -8,8 +8,8 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * The File menu: the three opening entries come first, {@code Replace...}
- * (this window) before {@code Open...} (a new window).
+ * The File menu: the opening entries come first, with {@code Open...} after
+ * {@code New Tab}.
  */
 public class FileMenuTest {
   private List<String> names() {
@@ -20,16 +20,15 @@ public class FileMenuTest {
     String[] n = EditFrame.fileItemNames();
     assertEquals("New Window (Ctrl+N)", n[0]);
     assertEquals("New Tab (Ctrl+T)", n[1]);
-    assertEquals("Replace...", n[2]);
-    assertEquals("Open... (Ctrl+O)", n[3]);
-    assertEquals("Open Recent", n[4]);
-    assertEquals("Open Special...", n[5]);
+    assertEquals("Open... (Ctrl+O)", n[2]);
+    assertEquals("Open Recent", n[3]);
+    assertEquals("Open Special...", n[4]);
   }
 
   @Test public void theSeparatorIsAfterTheOpeningEntries() {
     String[] n = EditFrame.fileItemNames();
-    assertNull(n[6], "the separator comes after the opening entries");
-    assertEquals("Save (Ctrl+S)", n[7]);
+    assertNull(n[5], "the separator comes after the opening entries");
+    assertEquals("Save (Ctrl+S)", n[6]);
   }
 
   @Test public void openRecentComesRightAfterOpen() {
@@ -38,9 +37,12 @@ public class FileMenuTest {
     assertTrue(n.indexOf("Open Recent") < n.indexOf("Open Special..."));
   }
 
-  @Test public void replaceComesBeforeOpen() {
-    List<String> n = names();
-    assertTrue(n.indexOf("Replace...") < n.indexOf("Open... (Ctrl+O)"));
+  @Test public void thereIsNoOpenInThisTabEntry() {
+    for (String s : names()) {
+      if (s == null) continue;
+      assertFalse(s.contains("Open in This Tab"), s);
+      assertFalse(s.startsWith("Replace"), s);
+    }
   }
 
   @Test public void newTabComesRightAfterNewWindow() {
@@ -89,16 +91,15 @@ public class FileMenuTest {
     assertEquals(n.length, m.length, "one mnemonic slot per entry");
     assertEquals('N', m[0]); // New Window
     assertEquals('T', m[1]); // New Tab
-    assertEquals('R', m[2]); // Replace...
-    assertEquals('O', m[3]); // Open...
-    assertEquals('L', m[4]); // Open Recent
-    assertEquals('P', m[5]); // Open Special...
-    assertEquals(0, m[6]);   // the separator has none
-    assertEquals('S', m[7]); // Save
-    assertEquals('A', m[8]); // Save As...
-    assertEquals('E', m[9]); // End
-    assertEquals('C', m[10]); // Cancel
-    assertEquals('Q', m[11]); // Quit
+    assertEquals('O', m[2]); // Open...
+    assertEquals('L', m[3]); // Open Recent
+    assertEquals('P', m[4]); // Open Special...
+    assertEquals(0, m[5]);   // the separator has none
+    assertEquals('S', m[6]); // Save
+    assertEquals('A', m[7]); // Save As...
+    assertEquals('E', m[8]); // End
+    assertEquals('C', m[9]); // Cancel
+    assertEquals('Q', m[10]); // Quit
   }
 
   @Test public void theMnemonicLettersAreUnique() {

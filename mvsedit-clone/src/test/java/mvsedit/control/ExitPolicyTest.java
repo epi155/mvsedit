@@ -79,8 +79,8 @@ public class ExitPolicyTest {
   }
 
   @Test public void theQuitPopupFallsBackToTheUnnamedFile() {
-    assertTrue(EditController.quitMessage(null, Locale.ENGLISH).contains("noname.txt"));
-    assertTrue(EditController.quitMessage("  ", Locale.ENGLISH).contains("noname.txt"));
+    assertTrue(EditController.quitMessage(null, Locale.ENGLISH).contains("noname"));
+    assertTrue(EditController.quitMessage("  ", Locale.ENGLISH).contains("noname"));
   }
 
   @Test public void salvaSavesAndExits() {

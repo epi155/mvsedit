@@ -251,7 +251,7 @@ public class EditController {
   }
 
   /**
-   * Il tab ha cambiato file (Open/Replace/Save As): lascia il vecchio path nel
+   * Il tab ha cambiato file (Open/EDIT/Save As): lascia il vecchio path nel
    * sensore, adotta la nuova identita' e riparte con un'impronta pulita. Gli
    * stati di conflitto precedenti non hanno piu' senso sul nuovo file.
    */
@@ -846,7 +846,7 @@ public class EditController {
     addTab(nb, null);
     applyLanguage(LanguagePref.load());
     frame.refreshHeader(buf);
-    panel.requestFocusInWindow();
+    focusCommandStart();
   }
 
   /** Indice dell'EDIT su disco pronto: LRECL, lingua, header, messaggio. */
@@ -987,18 +987,16 @@ public class EditController {
   private void focusInitialCursor() {
     if (buf.isView()) {
       // VIEW: niente marker "type I"; il caret va sulla prima riga quando l'indice e' pronto
-      panel.setGridRow(0);
-      panel.setGridCol(0);
-      caretToCommand();
+      if (buf.size() > 0) { panel.setGridRow(0); panel.setGridCol(0); }
+      focusCommandStart(); // VIEW vuota: parcheggia il marker, come un tab nuovo
       SwingUtilities.invokeLater(() -> frame.refreshHeader(buf));
       return;
     }
     if (buf.size() == 0) {
       // resta il marker Top of Data selezionato: Enter porta li' e I crea la prima riga
-      panel.setOnTopMarker(true, ScreenGrid.PREFIX_X0);
       say("New file - type I on Top of Data to insert a line", false);
     }
-    caretToCommand();
+    focusCommandStart();
     // readout: refresh once the command row owns the focus (not the stale grid cell)
     SwingUtilities.invokeLater(() -> frame.refreshHeader(buf));
   }
@@ -1084,7 +1082,7 @@ public class EditController {
 
   /** The Ctrl+Q prompt for an explicit locale (tests). */
   public static String quitMessage(String name, Locale locale) {
-    String n = name == null || name.trim().isEmpty() ? "noname.txt" : name;
+    String n = name == null || name.trim().isEmpty() ? TabLabel.NONAME : name;
     return Messages.format("dialog.quit.message", locale, n);
   }
 
@@ -1893,7 +1891,7 @@ public class EditController {
     applyLanguage(LanguagePref.load());
     frame.refreshHeader(buf);
     say("Started " + TabLabel.NONAME + " (" + r.describe() + ")", false);
-    panel.requestFocusInWindow();
+    focusCommandStart();
   }
 
   /**
@@ -2338,7 +2336,6 @@ public class EditController {
 
     // menubar + window-close wiring (menu input is inhibited while locked; window X stays available)
     frame.setOnSave(() -> { if (!checkLocked()) reportSave(doSave()); });
-    frame.setOnOpen(() -> { if (!checkLocked()) doOpen(); });
     frame.setOnNewWindow(() -> { if (!checkLocked()) doNewWindow(); });
     frame.setOnNewTab(this::doNewTab);
     frame.setOnOpenOther(() -> { if (!checkLocked()) doOpenOther(); });
@@ -3554,21 +3551,6 @@ public class EditController {
     } catch (Exception ignored) { /* OS decides */ }
   }
 
-  /** Replace (menu "Replace..."): load the chosen file in THIS window, the file
-   *  on screen is lost. Dirty aborts, so nothing is thrown away by surprise. */
-  private void doOpen() {
-    if (buf.isDirty()) { say("Unsaved changes - SAVE or CANCEL first (Replace abandons the current file)", true); return; }
-    FileDialog d = new FileDialog(frame, Messages.get("file.dialog.replace"), FileDialog.LOAD);
-    d.setDirectory(startDir());
-    placeOnCallerScreen(d);
-    d.setVisible(true);
-    if (d.getFile() == null) return;
-    Path p = Path.of(d.getDirectory(), d.getFile());
-    String err = openInThisWindow(p);
-    if (OPEN_CANCELLED.equals(err)) return;
-    if (err != null) say(err, true);
-  }
-
   /**
    * Loads a file into THIS window (the buffer on screen is replaced).
    *
@@ -3603,7 +3585,7 @@ public class EditController {
       if (nb == null) return OPEN_CANCELLED; // Cancel nel popup: buffer invariato
       buf.adopt(nb); // righe in EDIT, sessione VIEW adottata (stessa istanza di buffer)
       if (special == null) {
-        // Replace/Open aprono sempre in modo testo: niente stato fixed ereditato,
+        // Open/EDIT aprono sempre in modo testo: niente stato fixed ereditato,
         // e i due charset tornano alle preferenze (l'eventuale --charset era
         // della sola riga di comando della finestra).
         CharsetSelection hex = CharsetSelection.load(CharsetContext.HEX);
@@ -3642,8 +3624,9 @@ public class EditController {
       else if (buf.isDiskEdit()) { busy = false; attachDisk(); } // EDIT su disco: indice in background
       frame.refreshHeader(buf);
       panel.repaint();
-      panel.requestFocusInWindow();
-      syncTabBar(); // Replace cambia nome e path del tab (etichetta e tooltip)
+      if (buf.size() == 0) focusCommandStart(); // file vuoto: come un tab nuovo
+      else panel.requestFocusInWindow();
+      syncTabBar(); // Open cambia nome e path del tab (etichetta e tooltip)
       say(openNote("Opened " + p.getFileName(), special), false);
       recordRecent(p);
       return null;
@@ -4230,7 +4213,8 @@ public class EditController {
       else if (nb.isDiskEdit()) { busy = false; attachDisk(); }
       frame.refreshHeader(buf);
       panel.repaint();
-      panel.requestFocusInWindow();
+      if (buf.size() == 0) focusCommandStart(); // file vuoto: come un tab nuovo
+      else panel.requestFocusInWindow();
       say(openNote("Opened " + p.getFileName(), special), false);
       recordRecent(p);
       return null;
@@ -4251,7 +4235,7 @@ public class EditController {
     addTab(nb, null);
     applyLanguage(LanguagePref.load());
     frame.refreshHeader(buf);
-    panel.requestFocusInWindow();
+    focusCommandStart();
   }
 
   /** Save As: new target path, same format as buffer. Cancelling writes nothing
@@ -4261,7 +4245,7 @@ public class EditController {
     if (denyIfView("SAVE AS")) return new SaveResult(false, ViewPolicy.denied("SAVE AS"));
     FileDialog d = new FileDialog(frame, Messages.get("file.dialog.saveAs"), FileDialog.SAVE);
     d.setDirectory(startDir());
-    // unnamed buffer: offer its dataset name (e.g. the new "noname.txt")
+    // unnamed buffer: offer its dataset name (empty for a fresh/unbound buffer)
     String pre = file != null ? file.getFileName().toString()
         : (buf.getDatasetName() == null ? "" : buf.getDatasetName());
     if (!pre.isEmpty()) d.setFile(pre);
@@ -4924,6 +4908,18 @@ public class EditController {
   private void caretToCommand() {
     frame.clearCommandSelection();
     focusCaret(frame.getCmdRowField(), CmdRow.cmdStart());
+  }
+
+  /**
+   * Tab appena creato (o buffer vuoto appena aperto): caret all'inizio della
+   * command line, come HOME, e, se il buffer e' vuoto, marker {@code Top of
+   * Data} selezionato. La colonna 0 del marker non e' indirizzabile: senza il
+   * parcheggio il caret non si vedrebbe affatto (riga 0 = marker, non una riga
+   * dati).
+   */
+  private void focusCommandStart() {
+    if (buf.size() == 0) parkOnTopMarker();
+    caretToCommand();
   }
 
   /**

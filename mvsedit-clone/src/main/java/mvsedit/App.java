@@ -196,8 +196,8 @@ public class App {
         boolean existsAfter = Files.exists(requested);
         Path fallback = StartupPolicy.fallbackPath(requested, existedBefore, existsAfter);
         String why = e.getMessage() == null ? e.toString() : e.getMessage();
-        buf = emptyBuffer(fallback == null ? "noname.txt"
-            : (requested.getFileName() == null ? "noname.txt"
+        buf = emptyBuffer(fallback == null ? ""
+            : (requested.getFileName() == null ? ""
                 : requested.getFileName().toString()));
         if (fallback == null) {
           file = null; // nessun SAVE puo' sovrascrivere il file che non si e' letto
@@ -217,8 +217,9 @@ public class App {
       }
     } else {
       // No argument: a truly empty new file (no data lines, so the panel shows only
-      // Top and Bottom of Data). file=null, so SAVE behaves as Save As.
-      buf = newBuffer("noname.txt");
+      // Top and Bottom of Data). file=null and no dataset name, like a new tab, so
+      // the tab and the window title say "noname" and SAVE behaves as Save As.
+      buf = newBuffer("");
     }
     final Buffer fbuf = buf;
     final Path ffile = file;

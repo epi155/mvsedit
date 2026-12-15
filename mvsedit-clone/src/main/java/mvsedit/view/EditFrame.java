@@ -59,7 +59,6 @@ public class EditFrame extends JFrame {
   private Runnable onSave = () -> {};
   private Runnable onNewWindow = () -> {};
   private Runnable onNewTab = () -> {};      // empty tab in THIS window
-  private Runnable onOpen = () -> {};       // menu "Replace...": load in THIS window
   private Runnable onOpenOther = () -> {};  // menu "Open...": new tab (or empty window)
   private Runnable onOpenSpecial = () -> {}; // File > Open Special...
   /** File > Open Recent: indice della voce scelta nel sottomenu. */
@@ -415,26 +414,25 @@ public class EditFrame extends JFrame {
 
   /**
    * The File menu entries, in order (null = separator). Headless-testable.
-   * The opening entries come first: {@code Replace...} loads the chosen file
-   * in THIS tab (the file on screen is lost), {@code Open...} opens it in a
-   * new tab (or reuses an empty window), {@code New Tab} opens an empty one,
+   * The opening entries come first: {@code Open...} opens the chosen file in
+   * a new tab (or reuses an empty window), {@code New Tab} opens an empty one,
    * {@code New Window} starts an independent process.
    */
   static String[] fileItemNames() {
     return new String[] {
-        "New Window (Ctrl+N)", "New Tab (Ctrl+T)", "Replace...", "Open... (Ctrl+O)",
+        "New Window (Ctrl+N)", "New Tab (Ctrl+T)", "Open... (Ctrl+O)",
         "Open Recent", "Open Special...", null,
         "Save (Ctrl+S)", "Save As...", "End (F3)", "Cancel (Ctrl+W)", "Quit (Ctrl+Q)" };
   }
 
   /**
    * The mnemonic of each File entry (the letter that picks it when the menu is
-   * open): N, T, R, O, L, P, S, A, E, C, Q. The separator has none (0).
+   * open): N, T, O, L, P, S, A, E, C, Q. The separator has none (0).
    * Headless-testable: the array has one slot per entry of
    * {@link #fileItemNames()}.
    */
   static char[] fileItemMnemonics() {
-    return new char[] { 'N', 'T', 'R', 'O', 'L', 'P', 0, 'S', 'A', 'E', 'C', 'Q' };
+    return new char[] { 'N', 'T', 'O', 'L', 'P', 0, 'S', 'A', 'E', 'C', 'Q' };
   }
 
   /**
@@ -456,7 +454,7 @@ public class EditFrame extends JFrame {
     // controller after the frame is built, so the field must be read when the
     // menu item is pressed, not when this array is built.
     Runnable[] actions = {
-        () -> onNewWindow.run(), () -> onNewTab.run(), () -> onOpen.run(),
+        () -> onNewWindow.run(), () -> onNewTab.run(),
         () -> onOpenOther.run(), () -> {}, () -> onOpenSpecial.run(), null,
         () -> onSave.run(), () -> onSaveAs.run(), () -> onEnd.run(), () -> onCancel.run(),
         () -> onQuit.run() };
@@ -869,7 +867,7 @@ public class EditFrame extends JFrame {
   private void refreshTabBar() {
     Buffer b = lastHeader;
     if (b == null) return;
-    setTitle(WindowTitle.of(b.getDatasetName()));
+    setTitle(WindowTitle.of(b.getDatasetName(), geometry));
     if (tabBar.getTabs().size() != tabs.size()) tabBar.setTabs(tabs.items(), tabs.active());
     int act = tabs.active();
     if (act >= 0) {
@@ -1259,7 +1257,6 @@ public class EditFrame extends JFrame {
   public void setOnNewWindow(Runnable r) { this.onNewWindow = r; }
   /** Empty tab in this window ({@code File > New Tab}, Ctrl+T, the {@code +} cell). */
   public void setOnNewTab(Runnable r) { this.onNewTab = r == null ? () -> {} : r; }
-  public void setOnOpen(Runnable r) { this.onOpen = r; }
   public void setOnOpenOther(Runnable r) { this.onOpenOther = r; }
   /** File &gt; Open Special: file chooser with View/Fixed/charset/LRECL. */
   public void setOnOpenSpecial(Runnable r) { this.onOpenSpecial = r == null ? () -> {} : r; }

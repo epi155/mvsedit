@@ -47,7 +47,7 @@ public class HelpSizeTest {
     for (Locale locale : new Locale[] { EN, IT })
       for (String body : new String[] {
           HelpText.body(locale), HelpText.prefixBody(locale), HelpText.primaryBody(locale),
-          HelpText.extensionsBody(locale), HelpText.aboutBody(locale, "1.0.0-B2-SNAPSHOT") })
+          HelpText.extensionsBody(locale), HelpText.aboutBody(locale, "1.0.0-B2") })
         assertTrue(HelpSize.fits(body), () -> "riga troppo larga: " + HelpSize.widest(body));
   }
 
