@@ -2,13 +2,17 @@ package mvsedit.primary;
 
 import mvsedit.edit.TrimText;
 import mvsedit.io.disk.DiskEditSession;
+import mvsedit.io.disk.SwapLocation;
 import mvsedit.model.*;
 import mvsedit.scroll.ScrollEngine;
 import mvsedit.view.HexView;
 import mvsedit.view.VisibleLines;
 
+import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -99,8 +103,10 @@ public class PrimaryEngine {
 
   /** Orologio delle scansioni (nanoTime): i test lo sostituiscono, nessuna attesa. */
   java.util.function.LongSupplier clock = System::nanoTime;
-  /** Heap usato dalla guardia SORT: i test lo sostituiscono per forzare il rifiuto. */
+  /** Heap usato dalla guardia SORT: i test lo sostituiscono per forzare l'esterno. */
   java.util.function.LongSupplier heap = Runtime.getRuntime()::maxMemory;
+  /** Cartella di swap del SORT esterno in memoria (i test la sostituiscono). */
+  java.util.function.Supplier<Path> sortSwapDir = SwapLocation::resolve;
 
   /**
    * Aggancia la barra di stato: durante FIND/CHANGE su file enormi riceve un
@@ -145,12 +151,17 @@ public class PrimaryEngine {
     List<String> a = c.args;
     if (v.isEmpty()) { o.message = ""; return o; }
     if (v.equals("=")) v = "RFIND"; // simplified: repeat find
-    // VIEW (sola lettura): elenco bianco; il rifiuto blocca la tastiera come
+    // LOCK/UNLOCK sono comandi di sessione: hanno un esito proprio e non
+    // passano dall'elenco bianco (ne' da applyCaps).
+    if (v.equals("LOCK") || v.equals("UNLOCK")) return lockCommand(b, v, a);
+    // VIEW / EDIT bloccato: elenco bianco; il rifiuto blocca la tastiera come
     // una cella protetta. Il controllo sta qui perche' qui si conosce il verbo.
-    if (!b.isEdit() && !mvsedit.control.ViewPolicy.allowsPrimary(v)) {
+    if (!b.isEditable() && !mvsedit.control.ViewPolicy.allowsPrimary(v)) {
       o.ok = false;
       o.locked = true;
-      o.message = mvsedit.control.ViewPolicy.denied(v);
+      o.message = b.isLocked()
+          ? mvsedit.control.ViewPolicy.deniedLocked(v)
+          : mvsedit.control.ViewPolicy.denied(v);
       return o;
     }
     findFresh = false; // stale single-hit highlight never survives a new command
@@ -234,7 +245,45 @@ public class PrimaryEngine {
     } catch (Exception ex) {
       o.ok = false; o.message = ex.getMessage() == null ? "Command failed" : ex.getMessage();
     }
-    if (b.isEdit() && b.getProfile().caps) applyCaps(b);
+    if (b.isEditable() && b.getProfile().caps) applyCaps(b);
+    return o;
+  }
+
+  /**
+   * LOCK / UNLOCK: bloccano o sbloccano un EDIT pulito e non vuoto. In VIEW
+   * non hanno effetto (un file VIEW non puo' diventare EDIT); ripetere lo
+   * stesso comando e' un no-op informativo. Non toccano dirty ne' l'undo.
+   */
+  private Outcome lockCommand(Buffer b, String v, List<String> a) {
+    Outcome o = new Outcome();
+    if (a != null && !a.isEmpty()) {
+      o.ok = false;
+      o.message = "Invalid " + v + " operand";
+      return o;
+    }
+    if (b.isView()) {
+      o.ok = false;
+      o.locked = true;
+      o.message = v.equals("LOCK")
+          ? "LOCK is only available in EDIT (VIEW is already read-only)"
+          : "Cannot UNLOCK a VIEW buffer (read-only)";
+      return o;
+    }
+    if (v.equals("LOCK")) {
+      if (b.isLocked()) { o.message = "Already locked"; return o; }
+      if (b.size() == 0) { o.ok = false; o.message = "Nothing to lock - empty buffer"; return o; }
+      if (b.isDirty()) {
+        o.ok = false;
+        o.message = "File has unsaved changes - SAVE or UNDO before LOCK";
+        return o;
+      }
+      b.setLocked(true);
+      o.message = "Locked (read-only until UNLOCK)";
+      return o;
+    }
+    if (!b.isLocked()) { o.message = "Not locked"; return o; }
+    b.setLocked(false);
+    o.message = "Unlocked";
     return o;
   }
 
@@ -656,12 +705,14 @@ public class PrimaryEngine {
     visibleLines = Math.max(1, pageSize);
     findFresh = false;
     cursorAtEnd = false;
-    // VIEW: anche il solo locate di CHANGE e' rifiutato (armerebbe una catena
-    // che non puo' mai applicare la sostituzione)
-    if (!b.isEdit()) {
+    // VIEW / bloccato: anche il solo locate di CHANGE e' rifiutato (armerebbe
+    // una catena che non puo' mai applicare la sostituzione)
+    if (!b.isEditable()) {
       o.ok = false;
       o.locked = true;
-      o.message = mvsedit.control.ViewPolicy.denied("CHANGE");
+      o.message = b.isLocked()
+          ? mvsedit.control.ViewPolicy.deniedLocked("CHANGE")
+          : mvsedit.control.ViewPolicy.denied("CHANGE");
       return o;
     }
     PrimaryParser.Cmd c = PrimaryParser.parse(rawChange);
@@ -1353,19 +1404,14 @@ public class PrimaryEngine {
     if (count < 2 && !filter) return "Sorted";
     if (count == 0) return sortMessage(s, 0); // filtro su un range vuoto: nulla da fare
     // La guardia stima chiavi, indici e pre-immagini undo: oltre il budget il
-    // percorso in memoria rischia l'OOM. In EDIT su disco si passa al merge
-    // esterno (run cifrati + ordine applicato pigramente); in memoria il
-    // comando riporta la stima senza allocare nulla (mai un OOM).
+    // percorso in memoria rischia l'OOM, quindi si passa sempre al merge
+    // esterno (run cifrati + ordine applicato pigramente su disco o in memoria).
     int keyWidth = 0;
     for (SortSpec.Field f : fields) keyWidth += Math.max(0, f.end - f.start + 1);
     SortPolicy.Decision decision = SortPolicy.decide(
         b.isDiskEdit(), count, keyWidth, b.getLrecl(), heap.getAsLong());
     if (decision.mode == SortPolicy.Mode.EXTERNAL) {
       return sortExternal(b, s, fields, first, last, decision, o);
-    }
-    if (decision.mode != SortPolicy.Mode.IN_MEMORY) {
-      o.ok = false;
-      return decision.reason;
     }
     int[] idx = new int[count];
     int n = 0;
@@ -1474,19 +1520,33 @@ public class PrimaryEngine {
   }
 
   /**
-   * Ramo esterno del SORT per un buffer in EDIT su disco: run cifrati e merge
-   * k-way, poi {@link DiskEditSession#installSort} applica la permutazione in
-   * modo pigro (nessuna riscrittura del journal). La storia undo viene
-   * scartata: una pre-immagine per riga di un range da milioni di righe non
-   * sta in memoria, e il messaggio lo dichiara.
+   * Ramo esterno del SORT: run cifrati e merge k-way nella cartella di swap,
+   * poi la permutazione viene applicata in modo pigro dalla piece table (EDIT
+   * su disco, {@link DiskEditSession#installSort}) oppure sul posto da
+   * {@link SortApply} (buffer in memoria). La storia undo viene scartata: una
+   * pre-immagine per riga di un range da milioni di righe non sta in memoria, e
+   * il messaggio lo dichiara.
    */
   private String sortExternal(Buffer b, SortSpec s, List<SortSpec.Field> fields,
                               int first, int last, SortPolicy.Decision decision, Outcome o) {
     DiskEditSession disk = b.getDisk();
-    if (disk == null) { o.ok = false; return decision.reason; }
+    Path swap;
+    if (disk != null) {
+      swap = disk.swapDir();
+    } else {
+      swap = sortSwapDir.get();
+      try {
+        if (swap == null) throw new IOException("missing swap directory");
+        Files.createDirectories(swap);
+      } catch (IOException | RuntimeException e) {
+        o.ok = false;
+        return SortSpace.NO_SPACE;
+      }
+    }
     final int base = first;
     final int n = last - first + 1;
     final boolean filter = s.filter != SortSpec.Filter.NONE;
+    final int left = b.getProfile().leftBound;
     final int right = b.getProfile().rightBound;
     // Con il filtro il record intero deve stare nei BOUNDS; getLrecl() e' solo
     // il limite del file, una riga modificata puo' essere piu' lunga.
@@ -1506,9 +1566,9 @@ public class PrimaryEngine {
       }
     };
     ScanProgress sp = scan("SORT", 0, n - 1, ScanProgress.Counters.NONE);
-    long free = ExternalSort.freeBytes(disk.swapDir());
+    long free = ExternalSort.freeBytes(swap);
     long budget = Math.max(4L * 1024 * 1024, decision.budgetBytes / 2);
-    ExternalSort.Result r = ExternalSort.sort(disk.swapDir(), rows, fields, charset,
+    ExternalSort.Result r = ExternalSort.sort(swap, rows, fields, charset,
         budget, free, s.filter, s.policy, new ExternalSort.Feedback() {
           @Override public void progress(long done, long total) { tick(sp, done, 0, 0); }
           @Override public boolean cancelled() { return pump != null && pump.pump(); }
@@ -1520,26 +1580,37 @@ public class PrimaryEngine {
       o.ok = false;
       return SortSpec.boundsRefusal(s.token());
     }
-    if (filter && r.order.size() == 0) {
+    int kept = r.order.size();
+    if (filter && kept == 0) {
       // nessuna riga tenuta: il buffer resta intatto
       r.order.close();
       o.ok = false;
       return s.filter == SortSpec.Filter.DUPS && s.policy != SortSpec.Policy.DROP
           ? SortSpec.noDuplicates(s.token()) : SortSpec.allDuplicates(s.token());
     }
-    try {
-      // whole: con il filtro l'ordine e' compattato e i BOUNDS coprono il
-      // record intero, quindi la riga di output e' direttamente quella tenuta.
-      disk.installSort(first, last + 1, r.order,
-          b.getProfile().leftBound, b.getProfile().rightBound, filter);
-    } catch (RuntimeException e) {
-      r.order.close();
-      o.ok = false;
-      return SortSpace.TEMP_ERROR;
+    if (disk != null) {
+      try {
+        // whole: con il filtro l'ordine e' compattato e i BOUNDS coprono il
+        // record intero, quindi la riga di output e' direttamente quella tenuta.
+        disk.installSort(first, last + 1, r.order, left, right, filter);
+      } catch (RuntimeException e) {
+        r.order.close();
+        o.ok = false;
+        return SortSpace.TEMP_ERROR;
+      }
+      b.discardUndo();
+      b.touch();
+    } else {
+      try {
+        SortApply.apply(b, r.order, first, last + 1, left, right, filter);
+      } catch (RuntimeException e) {
+        o.ok = false;
+        return SortSpace.TEMP_ERROR;
+      } finally {
+        r.order.close();
+      }
     }
-    int removed = filter ? n - r.order.size() : 0;
-    b.discardUndo();
-    b.touch();
+    int removed = filter ? n - kept : 0;
     return sortMessage(s, removed) + " - too large for UNDO";
   }
 

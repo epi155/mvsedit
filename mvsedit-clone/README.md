@@ -16,7 +16,7 @@ block. The status line shows the charsets, the insert/overwrite mode and the
 current position.*
 
 - Java 11 or newer, any desktop OS with a graphical display.
-- Run `java -jar mvsedit-clone-1.0.0-B2.jar [file]`, or install it with the
+- Run `java -jar mvsedit-clone-1.0.0-B3-SNAPSHOT.jar [file]`, or install it with the
   supplied installer (`mvsedit` launcher, optional `.cbl`/`.cob`/`.rexx`/`.jcl`/`.bms`/`.txt`
   associations).
 - Build instructions are in the project root `README.md`.
@@ -24,11 +24,11 @@ current position.*
 ## Starting
 
 ```bash
-java -jar mvsedit-clone-1.0.0-B2.jar                        # empty new buffer
-java -jar mvsedit-clone-1.0.0-B2.jar myfile.cbl             # edit a file
-java -jar mvsedit-clone-1.0.0-B2.jar --view myfile.txt      # force read-only
-java -jar mvsedit-clone-1.0.0-B2.jar data.dat --charset IBM037 --lrecl 250
-java -jar mvsedit-clone-1.0.0-B2.jar myfile.cbl --model 5   # 132x27 screen
+java -jar mvsedit-clone-1.0.0-B3-SNAPSHOT.jar                        # empty new buffer
+java -jar mvsedit-clone-1.0.0-B3-SNAPSHOT.jar myfile.cbl             # edit a file
+java -jar mvsedit-clone-1.0.0-B3-SNAPSHOT.jar --view myfile.txt      # force read-only
+java -jar mvsedit-clone-1.0.0-B3-SNAPSHOT.jar data.dat --charset IBM037 --lrecl 250
+java -jar mvsedit-clone-1.0.0-B3-SNAPSHOT.jar myfile.cbl --model 5   # 132x27 screen
 ```
 
 | Option | Meaning |
@@ -157,8 +157,8 @@ Layout:
 - The `Scroll ===>` value and the `Columns` indicator are right-aligned to the
   real window edge on every geometry.
 - Colours follow the 3270 screenshots provided with the project: green row
-  numbers (blue in VIEW), cyan data, red keywords, white quoted strings, yellow
-  sequence area in COBOL.
+  numbers (blue in VIEW, orange `#f28500` in a locked EDIT), cyan data, red
+  keywords, white quoted strings, yellow sequence area in COBOL.
 
 ## Keyboard model
 
@@ -738,18 +738,20 @@ Type on the `Command ===>` line and press `Enter`:
 `FIND`, `CHANGE`, `EXCLUDE`, `FLIP`, `SHOW`, `HIDE`, `LOCATE`, `UP`, `DOWN`,
 `LEFT`, `RIGHT`, `TOP`, `BOTTOM`, `RESET`, `DELETE`/`DEL`, `SORT`, `TRIM`,
 `LABEL`, `CAPS`, `NUM`, `BOUNDS`, `LRECL`, `MODEL`, `START`, `EDIT`, `VIEW`,
-`COMPARE`, `COPY`, `CREATE`, `REPLACE`, `COLS`, `RENUM`, `HEX`, `NULLS`,
-`TABS`, `PROFILE`, `UNDO`, `REDO`, `SAVE`, `END`, `CANCEL`, `CUT`, `PASTE`,
-`RETRIEVE`, `TREE`, `JTREE`, `STRUCT`, `STRUCTURE`, `HELP`, `HILITE`.
+`LOCK`, `UNLOCK`, `COMPARE`, `COPY`, `CREATE`, `REPLACE`, `COLS`, `RENUM`,
+`HEX`, `NULLS`, `TABS`, `PROFILE`, `UNDO`, `REDO`, `SAVE`, `END`, `CANCEL`,
+`CUT`, `PASTE`, `RETRIEVE`, `TREE`, `JTREE`, `STRUCT`, `STRUCTURE`, `HELP`,
+`HILITE`.
 
 The Help menu splits this reference in two pages: `Help > Primary commands`
 holds the ISPF commands and `Help > Primary extensions` the clone extensions
 and the deliberate differences.
 
-`TREE`, `JTREE`, `STRUCT`/`STRUCTURE`, `TRIM`, `LRECL`, `MODEL` and `START` are
-**clone extensions**, not ISPF primary commands; `HEX RW`/`HEX RO` and the
-`NULLS ON|OFF` meaning also differ from ISPF (see [Known limits and deliberate
-differences from ISPF](#known-limits-and-deliberate-differences-from-ispf)).
+`TREE`, `JTREE`, `STRUCT`/`STRUCTURE`, `TRIM`, `LOCK`/`UNLOCK`, `LRECL`,
+`MODEL` and `START` are **clone extensions**, not ISPF primary commands;
+`HEX RW`/`HEX RO` and the `NULLS ON|OFF` meaning also differ from ISPF (see
+[Known limits and deliberate differences from
+ISPF](#known-limits-and-deliberate-differences-from-ispf)).
 
 `MOVE` is recognised but not applicable locally; `COPY`, `CREATE` and
 `REPLACE` are described above.
@@ -988,21 +990,21 @@ field := [A|D] start_col [end_col]
   outside stay where they are. With the default bounds (1..LRECL) the whole
   rows swap, as on the mainframe.
 - Row flags (label, `==CHG>`, excluded) travel with the data.
-- The sort is stable and `UNDO` restores the order. In a file opened in **EDIT
-  on disk** a range over the memory budget is sorted with an encrypted external
-  merge: the rows are read in blocks, written to temporary runs in the swap
-  directory and merged, and the piece table applies the resulting permutation
-  lazily (nothing is copied row by row). That path discards the undo history
-  and reports `Sorted - too large for UNDO`; `Esc` interrupts it (`Sort
-  interrupted`) and leaves the rows as they were. Only one external merge runs
-  at a time in the swap directory: a second `SORT` reports `SORT: swap space
-  busy (another SORT is running) - try again later` and changes nothing. The
-  required space is checked on the rows that really take part in the sort and,
-  when the final order lives on disk, on its file too; if the swap fills up
-  during the merge the sort stops with `SORT: not enough swap space (disk
-  full)` and the rows stay as they were. An in-memory tab over the
-  budget is still refused (`SORT: N rows too large for memory`) and changes
-  nothing.
+- The sort is stable and `UNDO` restores the order. A range over the memory
+  budget is sorted with an encrypted external merge: the rows are read in
+  blocks, written to temporary runs in the swap directory and merged. In a
+  file opened in **EDIT on disk** the piece table applies the resulting
+  permutation lazily (nothing is copied row by row); in an **in-memory** tab
+  the rows are reordered in place with the same merge, without converting the
+  tab to EDIT on disk. Both paths discard the undo history and report
+  `Sorted - too large for UNDO`; `Esc` interrupts the merge (`Sort interrupted`)
+  and leaves the rows as they were. Only one external merge runs at a time in
+  the swap directory: a second `SORT` reports `SORT: swap space busy (another
+  SORT is running) - try again later` and changes nothing. The required space
+  is checked on the rows that really take part in the sort and, when the final
+  order lives on disk, on its file too; if the swap fills up during the merge
+  the sort stops with `SORT: not enough swap space (disk full)` and the rows
+  stay as they were.
 - **`UNIQUE` and the DFSORT duplicate options (clone extension)** filter the
   sorted rows by the same key (the sort fields, or the whole bounded area
   without fields):
@@ -1025,9 +1027,10 @@ field := [A|D] start_col [end_col]
     `SORT <option> needs the whole record in the bounds (BOUNDS *)`.
     It takes no `X`/`NX` (see above).
   - The filter is stable: `FIRST`/`LAST` follow the original order of the equal
-    keys, even with `D`. In memory it is one undo step; the external disk merge
-    applies the filter while merging and reports the same
-    ` - too large for UNDO` suffix as a plain external `SORT`.
+    keys, even with `D`. When the range fits the memory budget it is one undo
+    step; the external merge (on disk or in memory) applies the filter while
+    merging and reports the same ` - too large for UNDO` suffix as a plain
+    external `SORT`.
 
 ### TRIM
 
@@ -1311,10 +1314,12 @@ positions of a copybook record.*
   (**session state**, not saved; a new window starts in `HEX RO`). This is a
   deliberate difference from ISPF, where hex rows are always editable: here they
   start read-only (blue nibbles, the cursor skips them) and are unlocked with
-  `HEX RW` (green, the cursor enters with the arrows or a click). `TAB`/
-  `Shift+Tab` skip the two rows. `HEX DATA` is never editable and is
-  incompatible with `HEX RW` (`Error: HEX DATA is incompatible with HEX RW`,
-  and vice versa).
+  `HEX RW` (green, the cursor enters with the arrows or a click). In a locked
+  EDIT (`LOCK`) the nibble rows stay read-only whatever `RW`/`RO` says: they
+  are blue with `HEX RO` and orange `#f28500` with `HEX RW`, and the cursor
+  does not enter them. `TAB`/`Shift+Tab` skip the two rows. `HEX DATA` is
+  never editable and is incompatible with `HEX RW` (`Error: HEX DATA is
+  incompatible with HEX RW`, and vice versa).
 - Typing a nibble rebuilds the byte and decodes it back with the *Charset Hex*;
   the character stays the source of truth, and changing the character
   recalculates the nibbles. A byte with no single character in the charset is
@@ -1428,6 +1433,42 @@ disk and is read on demand; the buffer is read-only.
   multi-line construct spanning the jump may be coloured approximately;
   scrolling or coming back restores the exact state.
 
+### LOCK / UNLOCK (read-only EDIT)
+
+`LOCK` turns a clean, non-empty EDIT tab read-only for the session; `UNLOCK`
+makes it editable again. A locked EDIT keeps its memory/disk content and stays
+an EDIT tab (it is not reopened, not re-indexed and not converted to VIEW); the
+difference from VIEW is visible: the prefix line numbers turn orange
+`#f28500` instead of blue.
+
+- `LOCK` is refused on a modified buffer (`File has unsaved changes - SAVE or
+  UNDO before LOCK`) and on an empty one (`Nothing to lock - empty buffer`),
+  including an empty file opened from disk. `UNLOCK` works on any locked EDIT.
+  `LOCK`/`UNLOCK` accept no operands (`Invalid LOCK operand`), do not change
+  the modified flag and do not enter the undo history. Repeating the command
+  is an informative no-op (`Already locked` / `Not locked`).
+- A VIEW buffer cannot be locked or unlocked: `LOCK` reports `LOCK is only
+  available in EDIT (VIEW is already read-only)` and `UNLOCK` reports `Cannot
+  UNLOCK a VIEW buffer (read-only)`, locking the keyboard like any other VIEW
+  refusal.
+- The allowed and blocked operations are the same as in [VIEW and large
+  files](#view-and-large-files): navigation, search, `EXCLUDE`/`FLIP`/`SHOW`,
+  `HEX`, `COLS`, `BOUNDS`, `PROFILE`, `TABS`, `LRECL`, `NULLS`, `NUM`,
+  `LABEL`, `HX`/`HXX`, `C`/`CC`, `CUT` (copy only), `CREATE`/`REPLACE` with
+  `C`/`CC` or a label range, `STRUCT`/`STRUCTURE`, `RESET`, `RETRIEVE`,
+  `HILITE`, `HELP`, `EDIT`/`VIEW`, `COMPARE`, `LOCK`/`UNLOCK` still work.
+  Every change (`CHANGE`/`RCHANGE`, `DELETE`, `SORT`, `TRIM`, `UNDO`/`REDO`,
+  `CAPS`, `SAVE`/`SAVE AS`, `PASTE`, `COPY`, `CREATE`/`REPLACE` with `M`/`MM`,
+  typing, editing prefixes) is refused with `Command not available while
+  locked (read-only): <command>` and locks the keyboard until `Esc`; the
+  prefix marks stay for correction. `CUT` with `M`/`MM` marks only copies, as
+  in VIEW.
+- The lock belongs to the tab's session state: it is not saved in the
+  preferences and not shared between windows. Opening another file in the same
+  tab clears it; reloading the same file after an external change keeps it
+  while the tab remains an EDIT. `END`/`CANCEL` and quitting do not need to
+  unlock it first.
+
 ### Editing a very large file on disk
 
 When the file does not fit in memory but the disk does, `[Edit]` (or
@@ -1495,7 +1536,7 @@ text lines: the split is a byte step, so an EBCDIC file without line breaks (or
 with 0x0A/0x0D bytes that are not line ends) still shows as a grid of records.
 
 ```bash
-java -jar mvsedit-clone-1.0.0-B2.jar --charset IBM037 --lrecl 250 data.dat
+java -jar mvsedit-clone-1.0.0-B3-SNAPSHOT.jar --charset IBM037 --lrecl 250 data.dat
 ```
 
 - With `--lrecl`, `--charset` accepts **any single-byte JVM charset** (the same
@@ -1674,8 +1715,9 @@ setting).
 
 - The hexadecimal rows start **read-only** (`HEX RO`) and are unlocked with
   `HEX RW`; ISPF keeps them editable.
-- `TREE`/`JTREE`, `STRUCT`/`STRUCTURE`, `TRIM`, `LRECL`, `MODEL` and `START`
-  are clone extensions, not ISPF primary commands.
+- `TREE`/`JTREE`, `STRUCT`/`STRUCTURE`, `TRIM`, `LOCK`/`UNLOCK`, `LRECL`,
+  `MODEL` and `START` are clone extensions, not ISPF primary commands; the
+  locked EDIT shows orange line numbers (`#f28500`).
 - `NULLS ON|OFF` shows the formal padding up to LRECL as gray bullets (display
   only) and is refused on fixed records; ISPF `NULLS` concerns nulls in the
   data.

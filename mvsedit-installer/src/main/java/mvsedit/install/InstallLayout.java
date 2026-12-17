@@ -5,7 +5,7 @@ import java.nio.file.Paths;
 
 public final class InstallLayout {
   /** Nome del jar dell'editor installato (versione corrente). */
-  public static final String APP_JAR_NAME = "mvsedit-clone-1.0.0-B2.jar";
+  public static final String APP_JAR_NAME = "mvsedit-clone-1.0.0-B3-SNAPSHOT.jar";
 
   /** Nome della voce nel menu Start di Windows (coerente con Linux e macOS). */
   public static final String SHORTCUT_NAME = "ISPF Edit";

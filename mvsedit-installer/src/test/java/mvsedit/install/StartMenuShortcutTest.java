@@ -16,7 +16,7 @@ class StartMenuShortcutTest {
   @Test void scriptTargetsJavawWithTheJarAndTheIcon() {
     Path lnk = Paths.get("C:\\Users\\U\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\ISPF Edit.lnk");
     Path javaw = Paths.get("C:\\Java\\bin\\javaw.exe");
-    Path jar = Paths.get("C:\\Users\\U\\AppData\\Local\\mvsedit\\mvsedit-clone-1.0.0-B2.jar");
+    Path jar = Paths.get("C:\\Users\\U\\AppData\\Local\\mvsedit\\mvsedit-clone-1.0.0-B3-SNAPSHOT.jar");
     Path dir = Paths.get("C:\\Users\\U\\AppData\\Local\\mvsedit");
     Path ico = dir.resolve("ispf-e-128.ico");
 

@@ -8,6 +8,40 @@ together under the same tag.
 
 ## [Unreleased]
 
+### Added
+
+- `LOCK` / `UNLOCK` primary commands: a clean, non-empty EDIT tab can be
+  locked read-only for the session (the same allowed and blocked operations
+  as VIEW; `SAVE`/`SAVE AS` and every edit are refused with `Command not
+  available while locked (read-only): <command>`). `LOCK` rejects a modified
+  buffer (`File has unsaved changes - SAVE or UNDO before LOCK`) and an empty
+  one (`Nothing to lock - empty buffer`); repeating `LOCK` or `UNLOCK` gives
+  `Already locked` / `Not locked`; a VIEW cannot be locked or unlocked. A
+  locked EDIT is distinguished from VIEW by orange line numbers (`#f28500`);
+  with `HEX RW` the nibble rows stay read-only and turn orange (blue with
+  `HEX RO`). The lock is session state of the tab: not persisted, not
+  undoable, it keeps the modified flag, survives a reload of the same file
+  and is cleared when another file is opened in the tab.
+
+### Changed
+
+- `SORT` in an in-memory EDIT tab no longer refuses a range over the memory
+  budget with `SORT: N rows too large for memory`: it automatically falls back
+  to the same encrypted external merge used by EDIT on disk (temporary encrypted
+  runs in the swap directory, plus an on-disk permutation when it does not fit
+  in memory) and then reorders the rows in place, without converting the tab to
+  EDIT on disk. `BOUNDS`, flags, `X`/`NX`, stability and the duplicate filters
+  keep their semantics; the undo history is discarded with
+  `Sorted - too large for UNDO`, `Esc` interrupts with `Sort interrupted`, and
+  the temporary run/order files are deleted at the end.
+- Project version raised to `1.0.0-B3-SNAPSHOT`: the editor jar is now
+  `mvsedit-clone-1.0.0-B3-SNAPSHOT.jar` and the installer
+  `install-mvsedit-1.0.0-B3-SNAPSHOT.jar`, with the embedded payload and the
+  installed launcher paths updated accordingly.
+- `Help > About` now gives the project repository link
+  (`https://github.com/epi155/mvsedit`) with the sources and complete
+  documentation, in both English and Italian.
+
 ## [1.0.0-B2] - 2026-12-16
 
 ### Added

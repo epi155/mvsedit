@@ -22,7 +22,7 @@ class InstallLayoutTest {
     Path o = Paths.get("/tmp/inst");
     InstallLayout L = InstallLayout.user(Os.LINUX, o);
     assertEquals(o, L.installDir);
-    assertTrue(L.appJarPath.toString().endsWith("mvsedit-clone-1.0.0-B2.jar"));
+    assertTrue(L.appJarPath.toString().endsWith("mvsedit-clone-1.0.0-B3-SNAPSHOT.jar"));
   }
 
   @Test

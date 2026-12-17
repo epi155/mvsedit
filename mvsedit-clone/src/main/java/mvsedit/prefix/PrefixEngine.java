@@ -76,16 +76,18 @@ public class PrefixEngine {
       ops.put(e.getKey(), p);
     }
 
-    // VIEW (sola lettura): solo i comandi di prefisso dell'elenco bianco. Un
+    // VIEW / EDIT bloccato: solo i comandi di prefisso dell'elenco bianco. Un
     // comando bloccato non esegue nulla, lascia le marche per la correzione e
     // blocca la tastiera (come una cella protetta).
-    if (!b.isEdit()) {
+    if (!b.isEditable()) {
       for (PrefixParser.Parsed p : ops.values()) {
         if (!mvsedit.control.ViewPolicy.allowsPrefix(p.op)) {
           r.ok = false;
           r.halted = true;
           r.locked = true;
-          r.message = mvsedit.control.ViewPolicy.denied(p.op);
+          r.message = b.isLocked()
+              ? mvsedit.control.ViewPolicy.deniedLocked(p.op)
+              : mvsedit.control.ViewPolicy.denied(p.op);
           r.pending.putAll(commands);
           return r;
         }
@@ -453,10 +455,13 @@ public class PrefixEngine {
     String t = topEdit == null ? "" : topEdit.trim().toUpperCase();
     String bo = botEdit == null ? "" : botEdit.trim().toUpperCase();
     if (t.isEmpty() && bo.isEmpty()) return r;
-    if (!b.isEdit()) { // VIEW: I[n] inserisce righe, quindi e' vietato
+    if (!b.isEditable()) { // VIEW/bloccato: I[n] inserisce righe, quindi e' vietato
       r.ok = false;
       r.locked = true;
-      r.message = mvsedit.control.ViewPolicy.denied(t.isEmpty() ? bo : t);
+      String op = t.isEmpty() ? bo : t;
+      r.message = b.isLocked()
+          ? mvsedit.control.ViewPolicy.deniedLocked(op)
+          : mvsedit.control.ViewPolicy.denied(op);
       return r;
     }
     int topN = 0;
@@ -937,6 +942,9 @@ public class PrefixEngine {
   }
 
   private static void closePendingBlocks(Buffer b) {
+    // VIEW o EDIT bloccato: chiudere un blocco pendente modifica le righe, quindi
+    // non e' un effetto collaterale ammesso (CUT/COPY/CREATE devono solo copiare)
+    if (b == null || !b.isEditable()) return;
     int left = Math.max(1, b.getProfile().leftBound);
     int right = Math.max(left, b.getProfile().rightBound);
     if (TextEntry.area(b) != null) TextEntry.finish(b, left, right);

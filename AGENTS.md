@@ -12,8 +12,8 @@ for tests.
 | Path | Module | Output |
 |---|---|---|
 | `pom.xml` | parent (`packaging: pom`) | — |
-| `mvsedit-clone/` | the editor application | `target/mvsedit-clone-1.0.0-B2.jar` |
-| `mvsedit-installer/` | Linux/Windows installer | `target/install-mvsedit-1.0.0-B2.jar` |
+| `mvsedit-clone/` | the editor application | `target/mvsedit-clone-1.0.0-B3-SNAPSHOT.jar` |
+| `mvsedit-installer/` | Linux/Windows installer | `target/install-mvsedit-1.0.0-B3-SNAPSHOT.jar` |
 
 Package root `mvsedit`; entry points `mvsedit.App` (editor) and
 `mvsedit.install.Installer` (installer).
@@ -46,10 +46,10 @@ Run from the repository root unless stated otherwise.
   really comes up (process alive + EDT started + manifest/resources in place).
   The JUnit suite is headless and does **not** cover the Swing wiring, so this
   is the only guard against a broken package. It needs a display.
-- `java -jar mvsedit-clone/target/mvsedit-clone-1.0.0-B2.jar [file] [--view]
+- `java -jar mvsedit-clone/target/mvsedit-clone-1.0.0-B3-SNAPSHOT.jar [file] [--view]
   [--edit-large] [--at x y] [--charset NAME] [--lrecl N] [--model N|CxR]` — runs
   the GUI (`--edit-large`: EDIT on disk without the three-way prompt).
-- `java -jar mvsedit-installer/target/install-mvsedit-1.0.0-B2.jar [options]` —
+- `java -jar mvsedit-installer/target/install-mvsedit-1.0.0-B3-SNAPSHOT.jar [options]` —
   installer (`--gui`, `--console`, `--uninstall`, `--yes`, `--dir PATH`,
   `--system`, `--assoc-txt`, `--no-associations`, `--no-path`).
 
@@ -123,8 +123,8 @@ publishes the artifacts.
   `CFBundleShortVersionString` (`MacAppBundle.SHORT_VERSION`, at most three
   period-separated integers, never the Maven `-SNAPSHOT`/`-Bn` qualifier) and a
   monotonic `CFBundleVersion` build number (`MacAppBundle.BUILD_NUMBER`: B1
-  starts at 100, B2 at 200, the stable 1.0.0 at 300; increments within the same
-  pilot are 101, 102, ...).
+  starts at 100, B2 at 200, B3 at 300, the stable 1.0.0 at 400; increments
+  within the same pilot are 101, 102, ...).
 - File associations are shared by all platforms through `Associations`
   (`.cbl`, `.cob`, `.rexx`, `.jcl`, `.bms`; `.txt` with `--assoc-txt`). Linux
   maps them to `text/x-cobol`, `text/x-rexx`, `text/x-jcl` and `text/x-bms`.
@@ -565,6 +565,39 @@ Swing components — the test suite never constructs a `JFrame`.
   fixed opens through `OpenPrompt.openFixed`, text through `OpenPrompt.open`.
   No operation is allowed in VIEW, where `ViewPolicy` lists `EDIT`/`VIEW` as
   read-only-safe.
+- **`LOCK`/`UNLOCK` are a per-tab session read-only lock on a clean, non-empty
+  EDIT**: `Buffer.locked` is not persisted, not undoable, and does not touch
+  `dirty`; `isEdit()` still means "not VIEW" (storage, `Line` identity, caches,
+  open-files registry and Recent remember EDIT tabs), while
+  `isLocked()`/`isReadOnly()`/`isEditable()` answer permission. `PrimaryEngine.
+  exec` intercepts `LOCK`/`UNLOCK` before the `ViewPolicy` whitelist and before
+  `applyCaps`: no operands (`Invalid LOCK operand`), VIEW is refused and never
+  becomes locked (`LOCK is only available in EDIT (VIEW is already
+  read-only)` / `Cannot UNLOCK a VIEW buffer (read-only)`), a dirty or empty
+  buffer is refused (`File has unsaved changes - SAVE or UNDO before LOCK` /
+  `Nothing to lock - empty buffer`), and repeating is an informative no-op
+  (`Already locked` / `Not locked`). `LOCK` only sets the flag and `UNLOCK`
+  only clears it. Every mutation gate uses `isEditable()`: primary whitelist,
+  `locateChange`, `applyCaps`, `PrefixEngine.apply`/`applyMarkers` (and
+  `closePendingBlocks` returns early so a pending block is not closed by a
+  refused command), `ClipService` (`CUT` with `M`/`MM` marks only copies,
+  `PASTE` refuses), `CopyService` and `EditController.denyIfReadOnly` /
+  `readOnlyDenied`; the refusal message and keyboard-lock reason differ from
+  VIEW (`Command not available while locked (read-only): ...`, `file locked`
+  instead of `... in VIEW (read-only): ...`, `read-only VIEW`). `reloadTab`
+  keeps the lock when the reloaded tab is still EDIT (a fallback to VIEW drops
+  it); opening another file in the same tab clears it because the new
+  `Buffer` is unlocked. `FileConflict.options` sees a locked buffer as
+  read-only.
+- **The lock colours are part of the visual distinction from VIEW**:
+  `ColorTheme3270.NUM_LOCKED` is exactly `#f28500`; `EditPanel.prefixColor`
+  takes `(full, hasEdit, language, view, locked)` (white edited, blue VIEW,
+  orange locked, green EDIT) and keeps the 3/4-argument overloads.
+  `EditPanel.hexColor(rw, view, locked)` is blue for `HEX RO`/VIEW, orange
+  `#f28500` for `HEX RW` in a locked EDIT, green for editable `HEX RW`;
+  `isHexEditable`/`paintHexRow` treat a locked EDIT as read-only so the
+  nibble rows stay protected even with `HEX RW`. `HighlightCache` keeps
+  `viewMode = !buf.isEdit()` (a locked EDIT still highlights like EDIT).
 - **The paint must stay O(visible rows), not O(file)**: read row flags from the
   line (`RowFlags`, never a whole-buffer `boolean[]`) and let `HighlightCache`
   keep the highlighter state per line. A repaint on a 100k-line file cost 30 ms
@@ -603,7 +636,7 @@ Swing components — the test suite never constructs a `JFrame`.
   changed ones in the piece table/journal.
 - **`REDO` is a clone extension**: ISPF has no redo, so the primary command
   `REDO` (and `Ctrl+Shift+Z` / `Edit > Redo`) re-applies the last undone change
-  through the same `doRedo()` path (`denyIfView`, `Buffer.redo()`,
+  through the same `doRedo()` path (`denyIfReadOnly`, `Buffer.redo()`,
   `afterUndoRedo`). `PrimaryEngine` also recognizes it as a fallback so it can
   be tested headless; it is not in the VIEW whitelist, so in a VIEW it blocks
   the keyboard like the other editing commands.
@@ -1402,12 +1435,24 @@ Swing components — the test suite never constructs a `JFrame`.
   and reports `Sort field must be within the boundaries (L-R)`. The per-field
   direction is already honoured by both comparators (in memory and
   `ExternalSort`), so the parser is the only place to change.
-- **A large `SORT` in EDIT on disk is an external merge, never a rewritten
-  buffer**: `SortPolicy.decide` returns `IN_MEMORY`, `EXTERNAL` (only disk
-  EDIT) or `REFUSE`; `PrimaryEngine.sortExternal` reads the range through
+- **A large `SORT` is an external merge, never a rewritten buffer**:
+  `SortPolicy.decide` returns `IN_MEMORY` or `EXTERNAL` for both disk EDIT and
+  in-memory buffers (over the memory budget always means external, never a
+  refusal); `PrimaryEngine.sortExternal` reads the range through
   `ExternalSort.Rows` (`b.text`, `b.isExcluded` for X/NX) in `chunkRows`
   blocks, writes each block to an encrypted `SortRun` in the swap directory
-  and k-way merges them (`MAX_FANIN` 32). **The memory budget wins**:
+  and k-way merges them (`MAX_FANIN` 32). The swap directory is
+  `disk.swapDir()` for EDIT on disk, otherwise `SwapLocation.resolve()`
+  (injectable as `PrimaryEngine.sortSwapDir` in tests) and created if missing.
+  On disk the result is applied lazily by the piece table (next bullet); in
+  memory `SortApply.apply` validates the whole order before touching the
+  buffer, discards undo and reorders the rows in place without converting the
+  tab to disk EDIT: it builds an inverse `int[]` and a `BitSet`, clones the
+  source `Line` into each destination slot so unvisited source text and flags
+  stay intact, composes the `BOUNDS` prefix/suffix per output slot, and for a
+  compacted filter order moves the kept rows to the head then removes the tail
+  with one `Buffer.removeRows`; the `Order` is always closed in a `finally`.
+  Both paths report `Sorted - too large for UNDO`. **The memory budget wins**:
   `chunkRows` is `memoryBudget / chunkRowBytes(keyWidth)` with no fixed row
   floor (only at least one row and `MAX_CHUNK` 2M), so a whole-record key of a
   fixed file (up to ~128 KB per row) cannot allocate hundreds of megabytes
@@ -1447,7 +1492,7 @@ Swing components — the test suite never constructs a `JFrame`.
   carry no clear text; `SortFiles.cleanStale` removes the files of dead
   processes at open and `close`/release deletes the live ones. Do not
   reintroduce plaintext runs or a `byte[]` per row.
-- **The external SORT result is applied lazily by the piece table**:
+- **On disk, the external SORT result is applied lazily by the piece table**:
   `DiskEditSession.installSort(from, to, order, left, right)` replaces the
   range with one `SortBlock`, which composes each output row
   `prefisso(base[o]) + medio(base[order[o]]) + suffisso(base[o])` exactly like
@@ -1462,9 +1507,10 @@ Swing components — the test suite never constructs a `JFrame`.
   row into a normal cell (`materializeSortRow`) and marks the source position
   `taken`. `adoptReader`/`close` close the orders without touching the flags
   (the save path remaps them); `memoryBytes()` includes the order. The
-  external path calls `Buffer.discardUndo()` (the SORT is not recorded row by
-  row) and reports `Sorted - too large for UNDO`; Esc reports
-  `Sort interrupted` and leaves the buffer untouched. Saving to another path
+  disk external path calls `Buffer.discardUndo()` (the SORT is not recorded
+  row by row); `SortApply` does the same in memory, and both report
+  `Sorted - too large for UNDO`. Esc reports `Sort interrupted` and leaves the
+  buffer untouched. Saving to another path
   does not rebase, so the block (and its temp file) lives until the range is
   removed or the tab closes; that is by design.
 - **`SORT UNIQUE` and the DFSORT duplicate options filter the sorted rows
@@ -1505,8 +1551,7 @@ Swing components — the test suite never constructs a `JFrame`.
   text instead of copying a wrong original record. Messages:
   `Sorted - N duplicate(s) removed` / `Sorted - N row(s) removed
   (FIRSTDUP|LASTDUP|ALLDUPS|NODUPS)`, with the usual
-  ` - too large for UNDO` suffix on the
-  external path.
+  ` - too large for UNDO` suffix on the external path (disk or in memory).
 - **`TRIM` is a two-pass command over the logical text**: `TrimSpec` (pure)
   parses `TRIM [labela labelb] [X|NX]` (whole file without operands, hyphenated
   ranges, `.ZFIRST`/`.ZLAST`), and `TrimText` (pure) decides the trailing
@@ -1688,7 +1733,10 @@ selection mode (`selection.mode`: `Block`/`Text`, default Block),
 antialias (default `HRGB`), window place, `charset.find` (Charset Hex, default
 `ISO-8859-1`), `charset.save` (Charset File, default `UTF-8`), the two menu
 lists (`charset.hex.list`, `charset.file.list`) and the recent open files
-(`recent.0`..`recent.9`, see `RecentFiles`).
+(`recent.0`..`recent.9`, see `RecentFiles`). The `LOCK`/`UNLOCK` state is
+session state of a tab (like `HEX RW`/`RO`, see `Buffer.locked`): never
+written to the preferences and not shared between windows; a reload of the
+same file preserves it, opening another file in the tab clears it.
 
 - Not preferences, but user state written outside the preferences: the
   internal CUT/PASTE buffers in `~/.mvsedit/clip/`, the open-files registry in

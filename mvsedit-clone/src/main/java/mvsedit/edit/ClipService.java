@@ -147,8 +147,8 @@ public final class ClipService {
     }
 
     // Sposta solo le righe effettivamente copiate (dopo il filtro X/NX) e solo
-    // in EDIT: in VIEW le righe non si possono togliere.
-    boolean doMove = move && b.isEdit();
+    // in EDIT modificabile: in VIEW o bloccato le righe non si possono togliere.
+    boolean doMove = move && b.isEditable();
     if (doMove) {
       b.snapshot();
       // righe in ordine decrescente, unite in intervalli contigui: un M di un
@@ -187,6 +187,13 @@ public final class ClipService {
     if (b == null) {
       r.ok = false;
       r.message = "No buffer";
+      return r;
+    }
+    if (!b.isEditable()) {
+      r.ok = false;
+      r.message = b.isLocked()
+          ? mvsedit.control.ViewPolicy.deniedLocked("PASTE")
+          : mvsedit.control.ViewPolicy.denied("PASTE");
       return r;
     }
     String name = ClipStore.normalize(spec.name);

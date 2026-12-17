@@ -393,7 +393,7 @@ public class EditController {
     String name = t.file == null ? "noname"
         : (t.file.getFileName() == null ? t.file.toString() : t.file.getFileName().toString());
     List<FileConflict.Action> options =
-        FileConflict.options(state, t.buffer.isDirty(), t.buffer.isView());
+        FileConflict.options(state, t.buffer.isDirty(), t.buffer.isReadOnly());
     int chosen = AppIcon.choose(frame, FileConflict.title(),
         FileConflict.message(name, state, t.buffer.isDirty()),
         JOptionPane.WARNING_MESSAGE, FileConflict.labels(options, t.buffer.isDirty()));
@@ -522,6 +522,7 @@ public class EditController {
     boolean fixed = buf.isFixedLrecl();
     int lrecl = buf.getLrecl();
     boolean wasView = buf.isView();
+    boolean wasLocked = buf.isLocked();
     java.nio.charset.Charset read =
         charsetForName(buf.getReadCharset(), java.nio.charset.StandardCharsets.ISO_8859_1);
     try {
@@ -533,6 +534,7 @@ public class EditController {
           : OpenPrompt.open(t.file, read, wasView, true, frame, used, openTabs);
       if (nb == null) return Reload.CANCELLED;
       buf.adopt(nb);
+      if (wasLocked && !buf.isView()) buf.setLocked(true); // reload preserves LOCK
       t.restoreTop = top;
       t.restoreLeft = left;
       t.restoreRow = row;
@@ -1321,7 +1323,7 @@ public class EditController {
     say(o.message, !o.ok);
     frame.setStatus(o.message, !o.ok); // Outcome errors stay red in the status bar
     if (o.locked) { // VIEW: comando rifiutato, tastiera bloccata (messaggio specifico)
-      lock.lock("read-only VIEW");
+      lock.lock(readOnlyReason());
       panel.setKeyboardLocked(true);
       say(o.message, true);
     }
@@ -1351,7 +1353,7 @@ public class EditController {
     panel.repaint();
     say(r.message, !r.ok);
     if (r.locked) {
-      lock.lock("read-only VIEW");
+      lock.lock(readOnlyReason());
       panel.setKeyboardLocked(true);
       say(r.message, true);
     }
@@ -1595,7 +1597,7 @@ public class EditController {
     try { ScrollPref.save(frame.getScrollText()); } catch (Exception ignored) { /* prefs best-effort */ }
     // a bare Enter on the command row also ends an open TE text entry area
     // (ISPF: "To end text entry mode: Press Enter")
-    if (line.trim().isEmpty() && TextEntry.area(buf) != null) {
+    if (line.trim().isEmpty() && buf.isEditable() && TextEntry.area(buf) != null) {
       TextEntry.Enter te = TextEntry.enter(buf, -1, buf.getProfile().leftBound,
           buf.getProfile().rightBound);
       if (te != null) {
@@ -1701,6 +1703,10 @@ public class EditController {
         frame.refreshHeader(buf);
         panel.repaint();
         if (r.halted) { // bad cell: nothing ran, every mark stays for fixing
+          if (r.locked) {
+            lock.lock(readOnlyReason());
+            panel.setKeyboardLocked(true);
+          }
           say(r.message, true);
           panel.requestFocusInWindow();
           return false;
@@ -1718,7 +1724,7 @@ public class EditController {
       if (!panel.getTopMarkEdit().isEmpty() || !panel.getBotMarkEdit().isEmpty()) {
         PrefixEngine.Result mr = prefixEngine.applyMarkers(buf, panel.getTopMarkEdit(), panel.getBotMarkEdit(), teAreaRows());
         if (mr.locked) { // VIEW: rifiutato, la marca resta per la correzione
-          lock.lock("read-only VIEW");
+          lock.lock(readOnlyReason());
           panel.setKeyboardLocked(true);
           say(mr.message, true);
           frame.refreshHeader(buf);
@@ -1791,11 +1797,11 @@ public class EditController {
       return false; // a modal window ends the sequence
     }
     // REDO (estensione del clone, ISPF non lo ha): stesso percorso di Ctrl+Y,
-    // con denyIfView e afterUndoRedo. Il motore lo riconosce comunque come
+    // con denyIfReadOnly e afterUndoRedo. Il motore lo riconosce comunque come
     // fallback testabile, ma qui serve il refresh della griglia e del titolo.
     if (verb.equals("REDO")) {
       frame.setCmdRow("", frame.getScrollText());
-      boolean editable = buf.isEdit();
+      boolean editable = buf.isEditable();
       doRedo();
       caretToCommand();
       return editable; // VIEW: REDO is denied and the keyboard is locked
@@ -1899,7 +1905,7 @@ public class EditController {
    * place. @return true when the command succeeded (a sequence may continue)
    */
   private boolean handleClipCommand(String cmd, String verb) {
-    if (verb.equals("PASTE") && denyIfView("PASTE")) {
+    if (verb.equals("PASTE") && denyIfReadOnly("PASTE")) {
       frame.setCmdRow("", frame.getScrollText());
       caretToCommand();
       return false;
@@ -1937,11 +1943,11 @@ public class EditController {
   /** Core CUT/PASTE: reads the pending marks from the panel and mutates the buffer. */
   private ClipResult runClip(String cmd, String verb) {
     ClipResult res = new ClipResult();
-    if (verb.equals("PASTE") && !buf.isEdit()) {
-      // VIEW: incollare riscriverebbe il file
-      denyIfView("PASTE");
+    if (verb.equals("PASTE") && !buf.isEditable()) {
+      // VIEW o bloccato: incollare riscriverebbe il file
+      denyIfReadOnly("PASTE");
       res.ok = false;
-      res.message = ViewPolicy.denied("PASTE");
+      res.message = readOnlyDenied("PASTE");
       return res;
     }
     PrimaryParser.Cmd p = PrimaryParser.parse(cmd);
@@ -1979,7 +1985,7 @@ public class EditController {
    * in place. Come PASTE, un errore lascia le marche per la correzione.
    */
   private boolean handleCopyCommand(String cmd) {
-    if (denyIfView("COPY")) {
+    if (denyIfReadOnly("COPY")) {
       frame.setCmdRow("", frame.getScrollText());
       caretToCommand();
       return false;
@@ -2192,8 +2198,9 @@ public class EditController {
       res.message = sel.error;
       return res;
     }
-    if (sel.move && !buf.isEdit()) {
-      res.message = verb + ": M marks are not available in VIEW (read-only)";
+    if (sel.move && !buf.isEditable()) {
+      res.message = verb + ": M marks are not available "
+          + (buf.isLocked() ? "while locked (read-only)" : "in VIEW (read-only)");
       return res;
     }
 
@@ -3334,7 +3341,7 @@ public class EditController {
     if (o.locked) {
       // VIEW: comando rifiutato -> tastiera bloccata, ma il messaggio specifico
       // resta in vista (keyboardLock lo sovrascriverebbe con "Keyboard locked")
-      lock.lock("read-only VIEW");
+      lock.lock(readOnlyReason());
       panel.setKeyboardLocked(true);
       say(o.message, true);
       return;
@@ -3468,7 +3475,7 @@ public class EditController {
    * sceglie in {@link #checkBeforeSave}).
    */
   private SaveResult doSave() {
-    if (denyIfView("SAVE")) return new SaveResult(false, ViewPolicy.denied("SAVE"));
+    if (denyIfReadOnly("SAVE")) return new SaveResult(false, readOnlyDenied("SAVE"));
     if (file == null) return doSaveAs();
     SaveResult conflict = checkBeforeSave();
     if (conflict != null) return conflict;
@@ -4242,7 +4249,7 @@ public class EditController {
    *  and is reported explicitly (never a false "Saved"): the buffer stays
    *  modified and the caller must not treat the cancel as a success. */
   private SaveResult doSaveAs() {
-    if (denyIfView("SAVE AS")) return new SaveResult(false, ViewPolicy.denied("SAVE AS"));
+    if (denyIfReadOnly("SAVE AS")) return new SaveResult(false, readOnlyDenied("SAVE AS"));
     FileDialog d = new FileDialog(frame, Messages.get("file.dialog.saveAs"), FileDialog.SAVE);
     d.setDirectory(startDir());
     // unnamed buffer: offer its dataset name (empty for a fresh/unbound buffer)
@@ -4485,17 +4492,28 @@ public class EditController {
     panel.repaint();
   }
 
+  /** Motivo del blocco della tastiera su un buffer non modificabile. */
+  private String readOnlyReason() {
+    return buf.isLocked() ? "file locked" : "read-only VIEW";
+  }
+
+  /** Messaggio di rifiuto per un buffer VIEW o bloccato con {@code LOCK}. */
+  private String readOnlyDenied(String what) {
+    return buf.isLocked() ? ViewPolicy.deniedLocked(what) : ViewPolicy.denied(what);
+  }
+
   /**
-   * VIEW: rifiuta un'operazione di modifica che non passa dagli engine (menu,
-   * scorciatoie, salvataggio). Mostra il messaggio e blocca la tastiera.
+   * VIEW o EDIT bloccato con {@code LOCK}: rifiuta un'operazione di modifica
+   * che non passa dagli engine (menu, scorciatoie, salvataggio). Mostra il
+   * messaggio e blocca la tastiera.
    *
    * @return true quando l'operazione e' stata rifiutata
    */
-  private boolean denyIfView(String what) {
-    if (buf.isEdit()) return false;
-    lock.lock("read-only VIEW");
+  private boolean denyIfReadOnly(String what) {
+    if (buf.isEditable()) return false;
+    lock.lock(readOnlyReason());
     panel.setKeyboardLocked(true);
-    say(ViewPolicy.denied(what), true);
+    say(readOnlyDenied(what), true);
     panel.repaint();
     return true;
   }
@@ -4675,7 +4693,7 @@ public class EditController {
    * the mark at (Delete) or left of (Backspace) the caret.
    */
   private void eraseTabsMark(int delta) {
-    if (!buf.isEdit()) { keyboardLock("read-only VIEW"); return; } // VIEW: the row is read-only
+    if (!buf.isEditable()) { keyboardLock(readOnlyReason()); return; } // VIEW: the row is read-only
     int row = panel.getTabsRow();
     if (row < 0 || row >= buf.size()) return;
     int screenCol = panel.getMarkerCol();
@@ -4705,7 +4723,7 @@ public class EditController {
    * D/DELETE (executed on Enter) to remove the =MASK> row, like ISPF.
    */
   private void typeMaskChar(char ch) {
-    if (!buf.isEdit()) { keyboardLock("read-only VIEW"); return; } // VIEW: the row is read-only
+    if (!buf.isEditable()) { keyboardLock(readOnlyReason()); return; } // VIEW: the row is read-only
     int row = panel.getMaskRow();
     if (row < 0 || row >= buf.size() || !buf.isMaskAbove(row)) return;
     int screenCol = panel.getMarkerCol();
@@ -4735,7 +4753,7 @@ public class EditController {
    * the character left of (Backspace) or at (Delete) the caret.
    */
   private void eraseMaskChar(int delta) {
-    if (!buf.isEdit()) { keyboardLock("read-only VIEW"); return; } // VIEW: the row is read-only
+    if (!buf.isEditable()) { keyboardLock(readOnlyReason()); return; } // VIEW: the row is read-only
     int row = panel.getMaskRow();
     if (row < 0 || row >= buf.size()) return;
     int screenCol = panel.getMarkerCol();
@@ -4812,10 +4830,10 @@ public class EditController {
     escArmed = false;
     if (busyGate()) { e.consume(); return; }
     if (lock.isLocked()) { say("Keyboard locked - press Reset (Esc)", true); e.consume(); return; }
-    if (!buf.isEdit() && !panel.isInPrefix()) {
+    if (!buf.isEditable() && !panel.isInPrefix()) {
       // VIEW: solo l'area di prefisso accetta testo (X/XX/C/CC/HX...); i dati,
       // i marker, le righe =BNDS>/=TABS> e la riga dei messaggi sono celle protette.
-      keyboardLock("read-only VIEW");
+      keyboardLock(readOnlyReason());
       e.consume();
       return;
     }
@@ -4999,8 +5017,10 @@ public class EditController {
       return false;
     }
     // ISPF insert sequences: I[n] finalizes the whole batch on the first Enter;
-    // a bare I commits one line and opens the next.
-    if (panel.getPrefixEdits().isEmpty()
+    // a bare I commits one line and opens the next. In VIEW or with the file
+    // locked a pending block cannot be touched (it can only exist after SAVE).
+    if (buf.isEditable()
+        && panel.getPrefixEdits().isEmpty()
         && panel.getTopMarkEdit().isEmpty() && panel.getBotMarkEdit().isEmpty()
         && !panel.isOnTopMarker() && !panel.isOnBottomMarker()
         && !panel.isOnRuler() && !panel.isOnPlace() && !panel.isOnBnds() && !panel.isOnTabs()
@@ -5019,7 +5039,7 @@ public class EditController {
         panel.repaint();
         return true;
       }
-      Line cur = (buf.isEdit() && panel.getGridRow() >= 0 && panel.getGridRow() < buf.size())
+      Line cur = (buf.isEditable() && panel.getGridRow() >= 0 && panel.getGridRow() < buf.size())
           ? buf.line(panel.getGridRow()) : null;
       boolean onSingle = cur != null && cur.isPendingInsert() && !cur.isPendingMulti();
       // A rectangular paste that started on a bare-I line leaves the whole
@@ -5109,7 +5129,7 @@ public class EditController {
       resyncHiddenCursor();
       say(r.message, !r.ok);
       if (r.locked) { // VIEW: prefisso rifiutato, marche lasciate per la correzione
-        lock.lock("read-only VIEW");
+        lock.lock(readOnlyReason());
         panel.setKeyboardLocked(true);
         frame.refreshHeader(buf);
         panel.repaint();
@@ -5126,7 +5146,7 @@ public class EditController {
     if (!panel.getTopMarkEdit().isEmpty() || !panel.getBotMarkEdit().isEmpty()) {
       PrefixEngine.Result r = prefixEngine.applyMarkers(buf, panel.getTopMarkEdit(), panel.getBotMarkEdit(), teAreaRows());
       if (r.locked) { // VIEW: la marca resta, la tastiera si blocca
-        lock.lock("read-only VIEW");
+        lock.lock(readOnlyReason());
         panel.setKeyboardLocked(true);
         say(r.message, true);
         frame.refreshHeader(buf);
@@ -5315,7 +5335,7 @@ public class EditController {
         win.showTop, win.showBottom,
         frame.getGeometry().cols(), belowCap, flags, firstVis, lastVis, gapRows,
         buf.getProfile().hexMode,
-        buf.isEdit() ? buf.getProfile().hexEdit : HexEdit.RO); // VIEW: the nibble rows stay protected
+        buf.isEditable() ? buf.getProfile().hexEdit : HexEdit.RO); // VIEW/locked: the nibble rows stay protected
   }
 
   private ScreenCursor cursorFromUI() {
@@ -5523,14 +5543,14 @@ public class EditController {
 
   /** Ctrl+Z / Edit>Undo: step back one snapshot (typing and cut/paste included). */
   private void doUndo() {
-    if (denyIfView("UNDO")) return;
+    if (denyIfReadOnly("UNDO")) return;
     if (!buf.undo()) { say("Nothing to undo", false); return; }
     afterUndoRedo("Undone");
   }
 
   /** Ctrl+Shift+Z / Edit>Redo: re-apply the last undone change. */
   private void doRedo() {
-    if (denyIfView("REDO")) return;
+    if (denyIfReadOnly("REDO")) return;
     if (!buf.redo()) { say("Nothing to redo", false); return; }
     afterUndoRedo("Redone");
   }
@@ -5579,7 +5599,7 @@ public class EditController {
   }
 
   private void rectCut() {
-    if (denyIfView("CUT")) return;
+    if (denyIfReadOnly("CUT")) return;
     if (!rectReady()) return;
     boolean excludeFormal = panel.isNullsOn();
     rectClip = SelectionBlock.copy(buf, panel.getSelection(), excludeFormal);
@@ -5602,7 +5622,7 @@ public class EditController {
   private boolean deleteSelection() {
     Selection sel = panel.getSelection();
     if (sel == null) return false;
-    if (!buf.isEdit()) { keyboardLock("read-only VIEW"); return true; }
+    if (!buf.isEditable()) { keyboardLock(readOnlyReason()); return true; }
     int[] b = sel.bounds();
     DeleteResult r = SelectionBlock.delete(buf, sel);
     if (!r.ok) {
@@ -5638,7 +5658,7 @@ public class EditController {
    *                     che leggono solo la CLIPBOARD
    */
   private void rectPaste(boolean primaryFirst) {
-    if (denyIfView("PASTE")) return;
+    if (denyIfReadOnly("PASTE")) return;
     // system clipboard wins (cross-application); internal is the fallback
     String sys = primaryFirst
         ? SysClip.pick(SysClip.readPrimary(), SysClip.read())
@@ -5749,7 +5769,7 @@ public class EditController {
     if (sel != null && !sel.isEmpty() && deleteSelection()) return;
     panel.clearSelection();
     // VIEW: le celle dati sono protette (il prefisso, sopra, resta scrivibile)
-    if (!buf.isEdit()) { keyboardLock("read-only VIEW"); return; }
+    if (!buf.isEditable()) { keyboardLock(readOnlyReason()); return; }
     int row = panel.getGridRow(), col = panel.getGridCol();
     if (row < 0 || row >= buf.size() || col <= 0) return;
     Line l = buf.line(row);
@@ -5832,7 +5852,7 @@ public class EditController {
         return;
       }
       case TABS: {
-        if (!buf.isEdit()) { keyboardLock("read-only VIEW"); return; } // VIEW: the row is read-only
+        if (!buf.isEditable()) { keyboardLock(readOnlyReason()); return; } // VIEW: the row is read-only
         int mc = panel.getMarkerCol();
         if (mc < ScreenGrid.DATA_X0) {
           // the line-command field of the virtual row: clear the pending edit
@@ -5853,7 +5873,7 @@ public class EditController {
         return;
       }
       case MASK: {
-        if (!buf.isEdit()) { keyboardLock("read-only VIEW"); return; } // VIEW: the row is read-only
+        if (!buf.isEditable()) { keyboardLock(readOnlyReason()); return; } // VIEW: the row is read-only
         int mc = panel.getMarkerCol();
         if (mc < ScreenGrid.DATA_X0) {
           // the line-command field of the virtual row: clear the pending edit
@@ -5880,7 +5900,7 @@ public class EditController {
           panel.setPrefixTyping(true); // still typing: the cell keeps its place
           panel.repaint(); return;
         }
-        if (!buf.isEdit()) { keyboardLock("read-only VIEW"); return; }
+        if (!buf.isEditable()) { keyboardLock(readOnlyReason()); return; }
         int row = panel.getGridRow(), col = panel.getGridCol();
         if (row < 0 || row >= buf.size()) return;
         Line l = buf.line(row);
@@ -5928,7 +5948,7 @@ public class EditController {
     Selection sel = panel.getSelection();
     if (sel != null && !sel.isEmpty() && deleteSelection()) return;
     panel.clearSelection();
-    if (!buf.isEdit()) { keyboardLock("read-only VIEW"); return; }
+    if (!buf.isEditable()) { keyboardLock(readOnlyReason()); return; }
     int row = panel.getGridRow(), col = panel.getGridCol();
     if (row < 0 || row >= buf.size()) return;
     Line l = buf.line(row);

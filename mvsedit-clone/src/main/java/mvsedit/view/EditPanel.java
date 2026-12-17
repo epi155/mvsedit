@@ -176,8 +176,8 @@ public class EditPanel extends JComponent {
 
   /** True when the nibble rows of the record accept typing (HEX RW + VERT). */
   public boolean isHexEditable(int row) {
-    // VIEW protects the data like every other cell: the rows stay blue there
-    return buf.isEdit() && row >= 0 && row < buf.size()
+    // VIEW and LOCK protect the data like every other cell
+    return buf.isEditable() && row >= 0 && row < buf.size()
         && HexView.isEditable(buf.getProfile().hexMode, buf.getProfile().hexEdit, buf.isHex(row));
   }
 
@@ -855,8 +855,11 @@ public class EditPanel extends JComponent {
    * @param part 1 = the first hexadecimal row, 2 = the second one
    */
   private int paintHexRow(Graphics g, int idx, int part, int y, int ch, int cw, int left) {
-    // green = input field (HEX RW), blue = read-only (like the line numbers)
-    g.setColor(isHexEditable(idx) ? ColorTheme3270.NUM_GREEN : ColorTheme3270.NUM_BLUE);
+    // green = input field (HEX RW), blue = read-only (like the line numbers),
+    // orange = HEX RW on an EDIT locked with LOCK
+    boolean rw = idx >= 0 && idx < buf.size()
+        && HexView.isEditable(buf.getProfile().hexMode, buf.getProfile().hexEdit, buf.isHex(idx));
+    g.setColor(hexColor(rw, buf.isView(), buf.isLocked()));
     HexMode mode = buf.getProfile().hexMode;
     // una VIEW a record fissi (--lrecl) ha i byte veri: i nibble vengono da li'
     // (padding compreso) finche' il Charset Hex e' quello di lettura; con un
@@ -1001,15 +1004,30 @@ public class EditPanel extends JComponent {
   }
 
   /** Prefix (line numbers) color: green in every language, white once edited.
-   *  In VIEW (read-only) the numbers are blue: the file cannot be modified. */
+   *  In VIEW (read-only) the numbers are blue; an EDIT locked with LOCK is
+   *  orange, so the two read-only states stay distinguishable. */
   public static java.awt.Color prefixColor(String full, boolean hasEdit, Language lang) {
     return prefixColor(full, hasEdit, lang, false);
   }
 
   /** Same, with the VIEW tag: blue numbers when the buffer is read-only. */
-  public static java.awt.Color prefixColor(String full, boolean hasEdit, Language lang, boolean readOnly) {
+  public static java.awt.Color prefixColor(String full, boolean hasEdit, Language lang, boolean view) {
+    return prefixColor(full, hasEdit, lang, view, false);
+  }
+
+  /** Same, distinguishing VIEW (blue) from an EDIT locked with LOCK (orange). */
+  public static java.awt.Color prefixColor(String full, boolean hasEdit, Language lang,
+                                           boolean view, boolean locked) {
     if (hasEdit) return ColorTheme3270.HEADER_WHITE;
-    return readOnly ? ColorTheme3270.NUM_BLUE : ColorTheme3270.NUM_GREEN;
+    if (view) return ColorTheme3270.NUM_BLUE;
+    return locked ? ColorTheme3270.NUM_LOCKED : ColorTheme3270.NUM_GREEN;
+  }
+
+  /** Colour of a hexadecimal nibble row: blue when read-only (HEX RO, VIEW),
+   *  green for editable HEX RW, orange for HEX RW in an EDIT locked with LOCK. */
+  public static java.awt.Color hexColor(boolean rw, boolean view, boolean locked) {
+    if (!rw || view) return ColorTheme3270.NUM_BLUE;
+    return locked ? ColorTheme3270.NUM_LOCKED : ColorTheme3270.NUM_GREEN;
   }
 
   /** 6-char prefix cell text: pending edit, else .label bookmark, else line number.
@@ -1164,7 +1182,7 @@ public class EditPanel extends JComponent {
         || buf.isPendingInsert(idx);
     g.setColor(marked && !edited
         ? markerPrefixColor(false)
-        : prefixColor(full, edited, language, !buf.isEdit()));
+        : prefixColor(full, edited, language, buf.isView(), buf.isLocked()));
     g.drawString(prefShow, ScreenGrid.PREFIX_X0 * cw, y);
     if (VisibleLines.underlinesLineNumber(flags, idx, buf.size(), hide))
       drawPrefixUnderline(g, y, ch, cw); // HIDE: a hidden run starts under this line

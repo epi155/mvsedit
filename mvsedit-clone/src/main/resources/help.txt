@@ -5,7 +5,7 @@ This is a condensed summary of the user manual. The complete manual is in the
 README of the editor module.
 
 START
-  java -jar mvsedit-clone-1.0.0-B2.jar [file] [options]
+  java -jar mvsedit-clone-1.0.0-B3-SNAPSHOT.jar [file] [options]
   Options: --view (read-only), --edit-large (edit a file too large for
   memory from disk, no prompt), --charset NAME (text: any Charset File
   charset, used for reading and writing; with --lrecl: a single-byte record
@@ -146,8 +146,8 @@ MENUS
   the same charset.
   End/Cancel and the close icon on the right of a tab close it; the
   last tab closes the app. The + cell on the right of the tabs opens an empty
-  tab. A modified tab has its name in red (no status icon); EDIT/VIEW mode is
-  shown by the prefix line-number colour (green EDIT, blue VIEW).
+  tab. A modified tab has its name in red (no status icon); the mode is
+  shown by the prefix line-number colour (green EDIT, blue VIEW, orange LOCK).
 
 EDITING
   Typing modifies the file. Backspace/Delete erase, Insert toggles
@@ -231,18 +231,20 @@ LINE COMMANDS (six-cell prefix, then Enter)
 PRIMARY COMMANDS (Command ===>, then Enter)
   FIND, CHANGE, EXCLUDE, FLIP, SHOW, HIDE, LOCATE, UP, DOWN, LEFT, RIGHT, TOP,
   BOTTOM, RESET, DELETE/DEL, SORT, TRIM, LABEL, CAPS, NUM, BOUNDS, LRECL,
-  MODEL, START, EDIT, VIEW, COMPARE, COPY, CREATE, REPLACE, COLS, RENUM, HEX,
-  NULLS, TABS, PROFILE,
+  MODEL, START, EDIT, VIEW, LOCK, UNLOCK, COMPARE, COPY, CREATE, REPLACE,
+  COLS, RENUM, HEX, NULLS, TABS, PROFILE,
   UNDO, REDO, SAVE, END, CANCEL, CUT, PASTE, RETRIEVE, TREE, JTREE, STRUCT,
   STRUCTURE, HELP, HILITE.
   Outside standard ISPF: TREE/JTREE (COBOL call tree), STRUCT/STRUCTURE (COBOL
   record layout), TRIM (trailing blanks), LRECL n (record width;
   ISPF keeps it in the profile), MODEL n|CxR (screen size changed and stored),
   START (new empty tab with a chosen format), REDO (ISPF has no redo; it
-  re-applies the last undone change like Ctrl+Shift+Z), HEX RW|RO (ISPF hex rows
-  are always editable; here a new session starts RO) and NULLS ON|OFF, which here
-  shows the formal padding to LRECL as gray bullets (display only, refused on
-  fixed records); ISPF NULLS is about nulls in the data.
+  re-applies the last undone change like Ctrl+Shift+Z), LOCK/UNLOCK (session
+  read-only lock on a clean non-empty EDIT, orange numbers), HEX RW|RO (ISPF
+  hex rows are always editable; here a new session starts RO) and NULLS
+  ON|OFF, which here shows the formal padding to LRECL as gray bullets
+  (display only, refused on fixed records); ISPF NULLS is about nulls in the
+  data.
 
   Several commands can be chained on one line, separated by ';' (for example
   X ALL; F FOO ALL). They run left to right on the same buffer, and the status
@@ -320,14 +322,13 @@ DELETE / SORT / FLIP
   collation
   uses the Charset Hex (single-byte), even with HEX OFF: ISO-8859-1 gives 0 < A,
   IBM037 gives A < 0; unmappable characters sort after every byte. A range over
-  the memory budget in EDIT on disk is sorted with an encrypted external merge
-  (status: Sorted - too large for UNDO, Esc interrupts); only one external
-  merge runs at a time in the swap directory (a second SORT reports "swap
-  space busy" and changes nothing) and a full disk is reported as "not enough
-  swap space (disk full)". In-memory tabs report
-  "rows too large for memory" and change nothing, while a sort that fits memory
-  but whose undo pre-images exceed the budget keeps the order and reports
-  Sorted - too large for UNDO.
+  the memory budget (in EDIT on disk or in memory) is sorted with an encrypted
+  external merge (status: Sorted - too large for UNDO, Esc interrupts); only
+  one external merge runs at a time in the swap directory (a second SORT
+  reports "swap space busy" and changes nothing) and a full disk is reported
+  as "not enough swap space (disk full)". A sort that fits memory but whose
+  undo pre-images exceed the budget keeps the order and reports Sorted - too
+  large for UNDO.
   SORT UNIQUE [FIRST|LAST] and the DFSORT options FIRSTDUP, LASTDUP, ALLDUPS
   and NODUPS filter the sorted rows by the same key (clone extension).
   UNIQUE keeps one row per distinct key (the first, or the last with LAST) and
@@ -388,6 +389,22 @@ EDIT / VIEW
   the same mode: a second EDIT or VIEW is an error and switches to that tab. A
   VIEW of a file already open for EDIT is allowed: it opens a new read-only tab
   with a warning.
+
+LOCK / UNLOCK
+  LOCK makes a clean, non-empty EDIT read-only without leaving it: the same
+  edit rules as VIEW apply (navigation, search, HEX, COLS, BOUNDS, PROFILE,
+  TABS, LRECL, NULLS, LABEL, HX/HXX, C/CC, CUT copy only, CREATE/REPLACE
+  C/CC or label range, STRUCT, RESET, RETRIEVE, HILITE, HELP, EDIT/VIEW,
+  COMPARE, LOCK/UNLOCK); every change, SAVE/SAVE AS, typing, CAPS and the
+  editing prefixes are refused with "Command not available while locked
+  (read-only): ..." and lock the keyboard until Esc. A dirty file is refused
+  (SAVE or UNDO first), an empty buffer too; repeating LOCK or UNLOCK is a
+  no-op message (Already locked / Not locked). VIEW cannot be locked or
+  unlocked. LOCK is session state per tab (not saved, not in undo, does not
+  change the modified flag); opening another file in the tab clears it, a
+  reload of the same file keeps it. The prefix numbers turn orange #f28500
+  (still distinguishable from blue VIEW); HEX RO stays blue, HEX RW nibbles
+  turn orange and stay read-only. UNLOCK returns to normal EDIT.
 
 COMPARE
   COMPARE [path] shows a read-only diff between this tab and a file (the
@@ -526,7 +543,8 @@ HEXADECIMAL
   shows a single - per row. HEX RW / HEX RO make the nibbles
   editable/read-only: a new session
   starts read-only (deliberate difference from ISPF). HEX DATA is never
-  editable and is incompatible with HEX RW.
+  editable and is incompatible with HEX RW. In a LOCKed EDIT the nibbles are
+  read-only and orange when HEX RW, blue when HEX RO.
   Control characters are drawn as a white square; the file keeps the original
   byte. In fixed-record mode the hex rows show the raw file bytes while
   Charset Hex equals the read charset; with another charset the nibbles are
@@ -544,8 +562,8 @@ HIGHLIGHTING
 
 VIEW AND LARGE FILES
   VIEW keeps the content on disk and reads it on demand; the buffer is
-  read-only. The prefix numbers are blue (green in EDIT). The index is
-  built in the background: the status bar shows "VIEW: indexing NN%" and the
+  read-only. The prefix numbers are blue (green in EDIT, orange in LOCK). The
+  index is built in the background: the status bar shows "VIEW: indexing NN%" and the
   keyboard stays locked until it is ready.
   A file too large for memory but not for the disk offers View (selected by
   default), Edit and Cancel: EDIT on disk keeps the original file untouched,
@@ -692,10 +710,13 @@ ABOUT
   This application aims to provide the same facilities as the mainframe
   ISPF/PDF editor, adapted to a PC environment. The code was developed with
   the AI model DeepSeek V4.1 Flash and the opencode harness.
-  Help > About shows the running version and the same credits.
+  Sources and complete documentation: https://github.com/epi155/mvsedit
+  Help > About shows the running version, the same credits and the link.
 
 KNOWN DIFFERENCES FROM ISPF
   Hex rows start read-only (HEX RO) and are unlocked with HEX RW.
+  LOCK/UNLOCK make a clean EDIT read-only for the session (orange numbers);
+  ISPF has no such session lock.
   In VIEW, CUT only copies.
   The editor works on free text; the six sequence columns and the column-7
   indicator are ordinary file content.

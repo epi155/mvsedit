@@ -3,6 +3,9 @@ package mvsedit.primary;
 import mvsedit.model.Buffer;
 import mvsedit.model.Line;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -288,16 +291,21 @@ public class SortCommandTest {
     assertEquals("b", text(b, 2));
   }
 
-  @Test public void anOversizedSortIsRefusedInsteadOfOOM() {
+  @Test public void anOversizedSortFallsBackToTheExternalMerge(@TempDir Path dir) {
     String[] rows = new String[20_000];
-    java.util.Arrays.fill(rows, "X".repeat(80));
+    for (int i = 0; i < rows.length; i++) {
+      rows[i] = String.format("%05d", (i * 7919) % rows.length) + " ".repeat(75);
+    }
     Buffer b = buf(rows);
     PrimaryEngine e = new PrimaryEngine();
     e.heap = () -> 1_000_000L; // budget minimo: 16 MiB, la stima e' piu' alta
+    e.sortSwapDir = () -> dir.resolve("swap");
     PrimaryEngine.Outcome o = e.exec(b, "SORT", 20, 72);
-    assertFalse(o.ok);
-    assertTrue(o.message.contains("too large"), o.message);
-    assertEquals("X".repeat(80), text(b, 0)); // nulla e' stato toccato
+    assertTrue(o.ok, o.message);
+    assertEquals("Sorted - too large for UNDO", o.message);
+    assertEquals("00000" + " ".repeat(75), text(b, 0));
+    assertEquals("19999" + " ".repeat(75), text(b, rows.length - 1));
+    assertTrue(b.isDirty());
   }
 
   @Test public void anEmptyBufferIsSafe() {

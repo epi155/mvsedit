@@ -24,9 +24,9 @@ public final class MacAppBundle {
   /**
    * Monotonic build number for {@code CFBundleVersion}, independent of the
    * marketing version. B1 starts at 100 (rebuilds 101, 102, ...), B2 at 200,
-   * the stable 1.0.0 at 300.
+   * B3 at 300, the stable 1.0.0 at 400.
    */
-  public static final String BUILD_NUMBER = "200";
+  public static final String BUILD_NUMBER = "300";
 
   private MacAppBundle() {}
 

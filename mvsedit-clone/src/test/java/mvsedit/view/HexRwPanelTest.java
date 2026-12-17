@@ -105,6 +105,15 @@ public class HexRwPanelTest {
     assertFalse(p.isHexEditable(0), "VIEW protects the data");
   }
 
+  @Test public void lockedEditKeepsTheNibbleRowsProtected() {
+    Buffer b = hexBuffer(HexEdit.RW, HexMode.VERT);
+    b.setLocked(true);
+    EditPanel p = panel(b);
+    assertFalse(p.isHexEditable(0), "LOCK protegge i dati come VIEW");
+    click(p, ScreenGrid.screenCol(3), 2); // the high-nibble row of line 0
+    assertFalse(p.isOnHex());
+  }
+
   @Test public void leavingTheNibbleRowClearsTheState() {
     EditPanel p = panel(hexBuffer(HexEdit.RW, HexMode.VERT));
     p.setOnHex(true, 2);

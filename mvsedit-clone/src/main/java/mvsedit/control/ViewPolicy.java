@@ -65,9 +65,15 @@ public final class ViewPolicy {
     return op != null && PREFIX.contains(op.trim().toUpperCase());
   }
 
-  /** Messaggio (inglese, come i messaggi di stato) del rifiuto. */
+  /** Messaggio (inglese, come i messaggi di stato) del rifiuto in VIEW. */
   public static String denied(String what) {
     String w = what == null ? "" : what.trim();
     return "Command not available in VIEW (read-only): " + (w.isEmpty() ? "operation" : w);
+  }
+
+  /** Messaggio (inglese) del rifiuto su un EDIT bloccato con {@code LOCK}. */
+  public static String deniedLocked(String what) {
+    String w = what == null ? "" : what.trim();
+    return "Command not available while locked (read-only): " + (w.isEmpty() ? "operation" : w);
   }
 }

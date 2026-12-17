@@ -326,4 +326,29 @@ public class ClipServiceTest {
     assertEquals(rows.size(), dst.size());
     for (int i = 0; i < rows.size(); i++) assertEquals(rows.get(i), dst.text(i));
   }
+
+  // ---- LOCK ----
+
+  @Test public void lockedCutWithMoveMarksOnlyCopies() {
+    Buffer b = buf("A", "B", "C");
+    b.setLocked(true);
+    ClipService.Result r = ClipService.cut(b, cut("LOCK"), marks(1, "M1"), store());
+    assertTrue(r.ok, r.message);
+    assertEquals(List.of("B"), assertDoesNotThrow(() -> store().load("LOCK")));
+    assertEquals(3, b.size(), "bloccato: M copia soltanto, le righe restano");
+    assertEquals(List.of("A", "B", "C"), List.of(b.text(0), b.text(1), b.text(2)));
+    assertTrue(b.isLocked());
+  }
+
+  @Test public void lockedPasteIsRefusedWithoutTouchingTheBuffer() {
+    assertTrue(ClipService.cut(buf("X"), cut("LOCKP"), marks(), store()).ok);
+    Buffer b = buf("A");
+    b.setLocked(true);
+    ClipService.Result r = ClipService.paste(b, paste("LOCKP", "AFTER", "1"), marks(), store());
+    assertFalse(r.ok);
+    assertEquals("Command not available while locked (read-only): PASTE", r.message);
+    assertEquals(1, b.size());
+    assertEquals("A", b.text(0));
+    assertTrue(b.isLocked());
+  }
 }

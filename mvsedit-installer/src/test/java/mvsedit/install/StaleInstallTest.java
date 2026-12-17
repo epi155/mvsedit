@@ -44,7 +44,7 @@ class StaleInstallTest {
   void nameFilter() {
     assertTrue(StaleInstall.isEditorJar("mvsedit-clone-1.0.0-B1.jar"));
     assertFalse(StaleInstall.isEditorJar("mvsedit-clone-.jar"));
-    assertFalse(StaleInstall.isEditorJar("install-mvsedit-1.0.0-B2.jar"));
+    assertFalse(StaleInstall.isEditorJar("install-mvsedit-1.0.0-B3-SNAPSHOT.jar"));
     assertFalse(StaleInstall.isEditorJar("mvsedit-clone-1.0.0-B1.zip"));
     assertFalse(StaleInstall.isEditorJar(null));
   }

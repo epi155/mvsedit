@@ -5,7 +5,7 @@ Editor clone on **Linux**, **macOS** and **Windows**, either for the current
 user or for all users.
 
 The application jar and its icon are embedded in the installer, so a single
-`install-mvsedit-1.0.0-B2.jar` is enough.
+`install-mvsedit-1.0.0-B3-SNAPSHOT.jar` is enough.
 
 ## Build
 
@@ -15,15 +15,15 @@ From the repository root:
 mvn -pl mvsedit-installer -am package
 ```
 
-Output: `mvsedit-installer/target/install-mvsedit-1.0.0-B2.jar`.
+Output: `mvsedit-installer/target/install-mvsedit-1.0.0-B3-SNAPSHOT.jar`.
 
 ## Run
 
 ```bash
-java -jar install-mvsedit-1.0.0-B2.jar          # GUI when a display is available
-java -jar install-mvsedit-1.0.0-B2.jar --yes    # unattended, default answers
-java -jar install-mvsedit-1.0.0-B2.jar --console  # force the console wizard
-java -jar install-mvsedit-1.0.0-B2.jar --gui      # force the graphical wizard
+java -jar install-mvsedit-1.0.0-B3-SNAPSHOT.jar          # GUI when a display is available
+java -jar install-mvsedit-1.0.0-B3-SNAPSHOT.jar --yes    # unattended, default answers
+java -jar install-mvsedit-1.0.0-B3-SNAPSHOT.jar --console  # force the console wizard
+java -jar install-mvsedit-1.0.0-B3-SNAPSHOT.jar --gui      # force the graphical wizard
 ```
 
 Options:
@@ -101,7 +101,7 @@ application, its startup errors appear in a Windows dialog).
     with `Info.plist`, the launcher, the `.icns` icon and the document types;
     Launch Services is refreshed on a best-effort basis. The plist uses the
     numeric marketing version `1.0.0` and a separate build number (`100` for
-    B1, `200` for B2, `300` for the stable release).
+    B1, `200` for B2, `300` for B3, `400` for the stable release).
   - Windows: the current-user (or machine) registry keys for the default
     extensions, with the `mvsedit` ProgID as the open command and the
     application icon. The editor is also registered as an application
@@ -124,7 +124,7 @@ application, its startup errors appear in a Windows dialog).
 ## Uninstall
 
 ```bash
-java -jar install-mvsedit-1.0.0-B2.jar --uninstall
+java -jar install-mvsedit-1.0.0-B3-SNAPSHOT.jar --uninstall
 ```
 
 The uninstaller reads `install.properties` from the install directory, removes

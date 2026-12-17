@@ -7,6 +7,8 @@ public class ColorTheme3270 {
   public static final Color BG = Color.BLACK;
   public static final Color NUM_GREEN = new Color(0, 255, 0);
   public static final Color NUM_BLUE = new Color(80, 140, 255);
+  /** Line numbers (and HEX RW nibbles) of an EDIT locked with {@code LOCK}. */
+  public static final Color NUM_LOCKED = new Color(0xF2, 0x85, 0x00);
   public static final Color DATA = new Color(0, 230, 230);
   public static final Color KEYWORD_RED = new Color(255, 70, 70);
   public static final Color TOP_BLUE = new Color(90, 150, 255);

@@ -79,6 +79,10 @@ public class Buffer {
    *  il buffer e' di sola lettura. In EDIT resta null e le righe sono in
    *  {@link #lines}. */
   private ViewSession view;
+  /** Blocco di sessione di un EDIT ({@code LOCK}): il file resta in memoria e
+   *  si comporta come una VIEW per le modifiche, ma non lo e' ({@link #isEdit()}
+   *  resta true). Non e' persistito e non entra nell'undo. */
+  private boolean locked;
   /**
    * EDIT su disco (file molto grande): quando non e' null le righe vivono in
    * una piece table su file + journal, non in {@link #lines}. Il buffer resta
@@ -154,6 +158,18 @@ public class Buffer {
 
   /** True in VIEW (sola lettura, contenuto sul file). */
   public boolean isView() { return view != null; }
+
+  /** True quando un EDIT e' stato bloccato con {@code LOCK}. */
+  public boolean isLocked() { return locked; }
+
+  /** True quando le modifiche sono vietate: VIEW o EDIT bloccato. */
+  public boolean isReadOnly() { return isView() || locked; }
+
+  /** True quando il buffer e' un EDIT modificabile (ne' VIEW ne' bloccato). */
+  public boolean isEditable() { return !isReadOnly(); }
+
+  /** Applica o toglie il blocco di sessione ({@code LOCK}/{@code UNLOCK}). */
+  public void setLocked(boolean v) { locked = v; }
 
   /** True mentre lo store VIEW sta costruendo l'indice (buffer ancora vuoto). */
   public boolean isViewIndexing() { return view != null && view.isIndexing(); }
@@ -304,6 +320,7 @@ public class Buffer {
     readCharset = other.readCharset;
     languageOverride = other.languageOverride;
     dirty = other.dirty;
+    locked = other.locked;
     openNote = other.openNote;
     topLine = 0;
     leftCol = 0;
@@ -578,7 +595,7 @@ public class Buffer {
   // file. Cosi' cambia solo il modello di memoria, non i chiamanti.
   // ---------------------------------------------------------------------
 
-  /** True quando il buffer e' interamente in memoria e modificabile (EDIT). */
+  /** True quando il buffer e' un EDIT in memoria (anche se bloccato con LOCK). */
   public boolean isEdit() { return view == null; }
 
   /** Testo di una riga (percorso di lettura). */

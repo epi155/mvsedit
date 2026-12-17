@@ -2,8 +2,7 @@ package mvsedit.primary;
 
 /**
  * Politica del comando SORT: stima la memoria del percorso in memoria e decide
- * se il range puo' essere ordinato cosi', se richiede il merge esterno (EDIT su
- * disco) oppure se va rifiutato.
+ * se il range puo' essere ordinato cosi' oppure se richiede il merge esterno.
  *
  * <p>Il SORT in memoria costruisce una chiave {@code int[]} per ogni riga e per
  * ogni campo, una riga ordinabile ({@code SortRow}), la lista degli indici e le
@@ -14,7 +13,9 @@ package mvsedit.primary;
  * <p>Il budget e' un quarto dello heap (entro {@link #MIN_BUDGET} e
  * {@link #MAX_BUDGET}): lascia libero il resto per il buffer, il journal e la
  * UI. La stima e' prudente: usa la lunghezza massima del record per le
- * pre-immagini, non la media.
+ * pre-immagini, non la media. Oltre il budget si passa sempre al merge esterno
+ * cifrato: in EDIT su disco la piece table applica l'ordine in modo pigro, in
+ * memoria lo applica {@link SortApply} senza chiavi ne' pre-immagini per riga.
  */
 public final class SortPolicy {
   /** Budget minimo per le strutture del SORT (anche su heap piccoli). */
@@ -30,10 +31,8 @@ public final class SortPolicy {
   public enum Mode {
     /** Il range sta nel budget: si usa l'algoritmo in memoria. */
     IN_MEMORY,
-    /** EDIT su disco e range troppo grande: serve il merge esterno. */
-    EXTERNAL,
-    /** Buffer in memoria e range troppo grande: il comando va rifiutato. */
-    REFUSE
+    /** Range troppo grande: serve il merge esterno. */
+    EXTERNAL
   }
 
   /** Decisione della guardia, con i numeri che l'hanno prodotta. */
@@ -43,15 +42,12 @@ public final class SortPolicy {
     public final boolean keepUndo;
     public final long estimatedBytes;
     public final long budgetBytes;
-    /** Messaggio di rifiuto (null quando il sort puo' partire). */
-    public final String reason;
 
-    Decision(Mode mode, boolean keepUndo, long estimatedBytes, long budgetBytes, String reason) {
+    Decision(Mode mode, boolean keepUndo, long estimatedBytes, long budgetBytes) {
       this.mode = mode;
       this.keepUndo = keepUndo;
       this.estimatedBytes = estimatedBytes;
       this.budgetBytes = budgetBytes;
-      this.reason = reason;
     }
   }
 
@@ -103,12 +99,7 @@ public final class SortPolicy {
     long budget = budget(heap);
     long estimate = estimate(rows, keyInts, textChars, diskEdit);
     boolean keepUndo = undoFits(rows, textChars);
-    Mode mode = estimate <= budget
-        ? Mode.IN_MEMORY
-        : diskEdit ? Mode.EXTERNAL : Mode.REFUSE;
-    String reason = mode == Mode.IN_MEMORY
-        ? null
-        : "SORT: " + rows + " rows too large for memory";
-    return new Decision(mode, keepUndo, estimate, budget, reason);
+    Mode mode = estimate <= budget ? Mode.IN_MEMORY : Mode.EXTERNAL;
+    return new Decision(mode, keepUndo, estimate, budget);
   }
 }

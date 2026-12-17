@@ -95,10 +95,14 @@ public class HelpTextTest {
     assertTrue(en.contains("version 1.2.3"), en);
     assertTrue(en.contains("DeepSeek V4.1 Flash"), en);
     assertTrue(en.contains("opencode"), en);
+    assertTrue(en.contains("Sources and complete documentation:"), en);
+    assertTrue(en.contains("https://github.com/epi155/mvsedit"), en);
     String it = HelpText.aboutBody(IT, "1.2.3");
     assertTrue(it.contains("versione 1.2.3"), it);
     assertTrue(it.contains("DeepSeek V4.1 Flash"), it);
     assertTrue(it.contains("opencode"), it);
+    assertTrue(it.contains("I sorgenti e la documentazione completa:"), it);
+    assertTrue(it.contains("https://github.com/epi155/mvsedit"), it);
     // MessageFormat: the italian apostrophes must survive the doubling.
     assertTrue(it.contains("dell'editor"), it);
     assertTrue(it.contains("L'applicazione"), it);
@@ -141,7 +145,7 @@ public class HelpTextTest {
     for (Locale locale : new Locale[] { EN, IT })
       for (String body : new String[] {
           HelpText.body(locale), HelpText.prefixBody(locale), HelpText.primaryBody(locale),
-          HelpText.extensionsBody(locale), HelpText.aboutBody(locale, "1.0.0-B2") })
+          HelpText.extensionsBody(locale), HelpText.aboutBody(locale, "1.0.0-B3-SNAPSHOT") })
         for (String line : body.split("\n", -1))
           assertTrue(line.length() <= 76,
               "riga troppo larga (" + line.length() + "): [" + line + "]");

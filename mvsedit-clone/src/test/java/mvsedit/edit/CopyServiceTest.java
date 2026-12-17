@@ -181,4 +181,14 @@ public class CopyServiceTest {
     assertEquals(List.of("A", "B"), List.of(b.text(0), b.text(1)));
     assertFalse(b.isDirty());
   }
+
+  @Test public void aLockedBufferRefusesCopy() {
+    Buffer b = buf("A");
+    b.setLocked(true);
+    CopyService.Result r = copy(b, List.of("X"), spec("AFTER", "1"), marks());
+    assertFalse(r.ok);
+    assertEquals("COPY is not available while locked (read-only)", r.message);
+    assertEquals(1, b.size());
+    assertEquals("A", b.text(0));
+  }
 }

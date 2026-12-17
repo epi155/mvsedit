@@ -54,9 +54,11 @@ public final class CopyService {
       r.message = "Source file is empty";
       return r;
     }
-    if (!b.isEdit()) {
+    if (!b.isEditable()) {
       r.ok = false;
-      r.message = "COPY is not available in VIEW (read-only)";
+      r.message = b.isLocked()
+          ? "COPY is not available while locked (read-only)"
+          : "COPY is not available in VIEW (read-only)";
       return r;
     }
 

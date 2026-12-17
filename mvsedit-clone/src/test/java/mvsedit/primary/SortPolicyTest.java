@@ -35,20 +35,18 @@ class SortPolicyTest {
     SortPolicy.Decision d = SortPolicy.decide(false, 10, 80, 80, 1024 * MB);
     assertEquals(SortPolicy.Mode.IN_MEMORY, d.mode);
     assertTrue(d.keepUndo);
-    assertNull(d.reason);
   }
 
   @Test void aHugeRangeOnDiskNeedsTheExternalSort() {
     SortPolicy.Decision d = SortPolicy.decide(true, 10_000_000, 80, 80, 1024 * MB);
     assertEquals(SortPolicy.Mode.EXTERNAL, d.mode);
     assertFalse(d.keepUndo);
-    assertNotNull(d.reason);
   }
 
-  @Test void aHugeRangeInMemoryIsRefused() {
+  @Test void aHugeRangeInMemoryAlsoUsesTheExternalSort() {
     SortPolicy.Decision d = SortPolicy.decide(false, 10_000_000, 80, 80, 1024 * MB);
-    assertEquals(SortPolicy.Mode.REFUSE, d.mode);
-    assertTrue(d.reason.contains("too large"), d.reason);
+    assertEquals(SortPolicy.Mode.EXTERNAL, d.mode);
+    assertFalse(d.keepUndo);
   }
 
   @Test void undoIsDroppedPastItsOwnLimits() {

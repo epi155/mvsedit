@@ -3,15 +3,15 @@
 A Java/Swing desktop application that reproduces the IBM mainframe **ISPF/PDF
 Editor** panel on a PC: the same fixed 3270 screen layout, the same
 keyboard-centred interaction model, the same line and primary commands, the
-hexadecimal display, the syntax highlighting and the read-only mode for very
-large files.
+hexadecimal display, the syntax highlighting, the read-only mode for very
+large files and the session read-only lock (`LOCK`/`UNLOCK` on a clean EDIT).
 
 The project is a Maven multi-module build:
 
 | Module | What it is |
 |---|---|
-| [`mvsedit-clone/`](mvsedit-clone/) | the editor application (`mvsedit-clone-1.0.0-B2.jar`, Java 11+, no runtime dependencies) |
-| [`mvsedit-installer/`](mvsedit-installer/) | a generalised installer for Linux, macOS and Windows (`install-mvsedit-1.0.0-B2.jar`) |
+| [`mvsedit-clone/`](mvsedit-clone/) | the editor application (`mvsedit-clone-1.0.0-B3-SNAPSHOT.jar`, Java 11+, no runtime dependencies) |
+| [`mvsedit-installer/`](mvsedit-installer/) | a generalised installer for Linux, macOS and Windows (`install-mvsedit-1.0.0-B3-SNAPSHOT.jar`) |
 
 ## Requirements
 
@@ -22,7 +22,7 @@ The project is a Maven multi-module build:
 
 ```bash
 mvn package
-java -jar mvsedit-clone/target/mvsedit-clone-1.0.0-B2.jar some-file.cbl
+java -jar mvsedit-clone/target/mvsedit-clone-1.0.0-B3-SNAPSHOT.jar some-file.cbl
 ```
 
 With no file argument the editor opens an empty new buffer labelled `noname`
@@ -44,7 +44,7 @@ Optional command-line switches:
 
 ```bash
 mvn -pl mvsedit-installer -am package
-java -jar mvsedit-installer/target/install-mvsedit-1.0.0-B2.jar
+java -jar mvsedit-installer/target/install-mvsedit-1.0.0-B3-SNAPSHOT.jar
 ```
 
 The installer works for the current user on Linux, macOS and Windows, creates an
@@ -68,7 +68,7 @@ See [`mvsedit-installer/README.md`](mvsedit-installer/README.md).
 
 ## Status
 
-Version `1.0.0-B2`. The editor implements the ISPF/PDF Editor panel as
+Version `1.0.0-B3-SNAPSHOT`. The editor implements the ISPF/PDF Editor panel as
 described by IBM documentation, with the deliberate differences listed in the
 user manual (for example the hexadecimal rows start read-only and are unlocked
 with `HEX RW`).

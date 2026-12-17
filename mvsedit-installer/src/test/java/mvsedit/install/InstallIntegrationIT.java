@@ -26,7 +26,7 @@ class InstallIntegrationIT {
       Files.writeString(old2, "old");
       Files.writeString(keep, "keep me");
       Installer.run(new String[]{"--dir", installDir.toString(), "--yes", "--console"});
-      assertTrue(Files.exists(installDir.resolve("mvsedit-clone-1.0.0-B2.jar")));
+      assertTrue(Files.exists(installDir.resolve("mvsedit-clone-1.0.0-B3-SNAPSHOT.jar")));
       // le versioni precedenti non restano accanto alla nuova; gli altri file si'
       assertFalse(Files.exists(old1), "vecchio jar B1-SNAPSHOT rimosso");
       assertFalse(Files.exists(old2), "vecchio jar B1 rimosso");
@@ -55,7 +55,7 @@ class InstallIntegrationIT {
       // dell'utente resta, quindi la cartella non viene cancellata
       Installer.run(new String[]{"--dir", installDir.toString(), "--yes", "--console", "--uninstall"});
       assertTrue(Files.exists(keep), "il file dell'utente non va toccato");
-      assertFalse(Files.exists(installDir.resolve("mvsedit-clone-1.0.0-B2.jar")));
+      assertFalse(Files.exists(installDir.resolve("mvsedit-clone-1.0.0-B3-SNAPSHOT.jar")));
       assertFalse(Files.exists(installDir.resolve("ispf-e-128.png")));
       assertFalse(Files.exists(installDir.resolve("install.properties")));
       assertFalse(Files.exists(script));
