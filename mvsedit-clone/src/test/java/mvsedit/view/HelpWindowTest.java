@@ -36,6 +36,22 @@ public class HelpWindowTest {
     assertFalse(HelpSize.scrolls(body));
   }
 
+  /** The SORT syntax block carries localized hover tooltips. */
+  @Test public void sortSyntaxKeywordsCarryHoverTooltips() throws Exception {
+    Locale current = Locale.getDefault();
+    String body = HelpText.extensionsBody(current);
+    JTextArea area = HelpWindow.area(body);
+    area.setSize(700, 400);
+    int at = body.indexOf("INCLUDE");
+    java.awt.geom.Rectangle2D r = area.modelToView2D(at);
+    assertNotNull(r, "layout available headless");
+    int x = (int) r.getX() + 1;
+    int y = (int) (r.getY() + r.getHeight() / 2);
+    java.awt.event.MouseEvent e = new java.awt.event.MouseEvent(area,
+        java.awt.event.MouseEvent.MOUSE_MOVED, 0, 0, x, y, 0, false);
+    assertEquals(HelpTooltips.textAt(body, at, current), area.getToolTipText(e));
+  }
+
   @Test public void aNullBodyIsAnEmptyArea() {
     JTextArea area = HelpWindow.area(null);
     assertEquals("", area.getText());

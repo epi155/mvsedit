@@ -1,6 +1,8 @@
 package mvsedit.io.disk;
 
 import mvsedit.model.Line;
+import mvsedit.primary.KeptRows;
+import mvsedit.primary.RecordTransform;
 import mvsedit.sort.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -272,10 +274,113 @@ class SortBlockTest {
     assertEquals("CCCCAAAABBBB", new String(Files.readAllBytes(f), StandardCharsets.ISO_8859_1));
   }
 
+  @Test void theTransformOverloadAppliesInrecAndOutrecLazily(@TempDir Path dir) throws Exception {
+    Path f = source(dir, "CCCC3333", "AAAA1111", "BBBB2222");
+    RecordTransform inrec = RecordTransform.parseOperand("INREC(1,4,5,4,SEQNUM,3)", "INREC");
+    RecordTransform outrec = RecordTransform.parseOperand("OUTREC(SEQNUM,2,1,11)", "OUTREC");
+    assertNull(inrec.error, inrec.error);
+    assertNull(outrec.error, outrec.error);
+    try (DiskEditSession s = open(f, dir)) {
+      s.setLabel(0, "C1");
+      s.installSort(0, 3, order(dir, 1, 2, 0), 1, 11, false, inrec, outrec);
+      // ordine AAAA (pos 1), BBBB (pos 2), CCCC (pos 0); INREC usa la
+      // posizione originale 1..3, OUTREC la posizione finale 1..3.
+      assertEquals("01AAAA1111002", s.text(0));
+      assertEquals("02BBBB2222003", s.text(1));
+      assertEquals("03CCCC3333001", s.text(2));
+      assertEquals("C1", s.label(2));
+      assertTrue(s.isChanged(0));
+      Path out = dir.resolve("transformed.txt");
+      s.save(out, StandardCharsets.UTF_8);
+      assertEquals(List.of("01AAAA1111002", "02BBBB2222003", "03CCCC3333001"), lines(out));
+    }
+  }
+
+  @Test void theTransformOverloadOnFixedRecordsZeroPadsTheSavedText(@TempDir Path dir)
+      throws Exception {
+    Path f = dir.resolve("fixed.dat");
+    Files.write(f, "CCCC3333AAAA1111BBBB2222".getBytes(StandardCharsets.ISO_8859_1));
+    RecordTransform inrec = RecordTransform.parseOperand("INREC(1,4,5,4)", "INREC");
+    RecordTransform outrec = RecordTransform.parseOperand("OUTREC(SEQNUM,2,1,4)", "OUTREC");
+    assertNull(inrec.error, inrec.error);
+    assertNull(outrec.error, outrec.error);
+    try (DiskEditSession s = DiskEditSession.openFixed(
+        f, StandardCharsets.ISO_8859_1, 8, dir.resolve("swap"), 64 * MB)) {
+      s.installSort(0, 3, order(dir, 1, 2, 0), 1, 8, false, inrec, outrec);
+      assertEquals("01AAAA", s.text(0));
+      assertEquals("02BBBB", s.text(1));
+      assertEquals("03CCCC", s.text(2));
+      Path out = dir.resolve("fixed.out");
+      s.saveFixed(out, null);
+      byte[] got = Files.readAllBytes(out);
+      assertEquals(24, got.length);
+      assertEquals("01AAAA\0\0", new String(got, 0, 8, StandardCharsets.ISO_8859_1));
+      assertEquals("03CCCC\0\0", new String(got, 16, 8, StandardCharsets.ISO_8859_1));
+    }
+  }
+
   private static long countOrders(Path dir) throws IOException {
     if (dir == null || !Files.isDirectory(dir)) return 0;
     try (var files = Files.list(dir)) {
       return files.filter(p -> p.getFileName().toString().endsWith(".ord")).count();
     }
+  }
+
+  // ---- INCLUDE / OMIT ------------------------------------------------------
+
+  @Test void conditionKeptRowsNumberInrecByTheirKeptRank(@TempDir Path dir) throws Exception {
+    Path f = source(dir, "x0", "a1", "x2", "a3");
+    RecordTransform inrec = RecordTransform.parseOperand("INREC(SEQNUM,2,1,2)", "INREC");
+    assertNull(inrec.error, inrec.error);
+    KeptRows kept = KeptRows.scan(4, pos -> pos == 1 || pos == 3);
+    try (DiskEditSession s = open(f, dir)) {
+      // ordine compattato: a3 (riga 3, rango 2), a1 (riga 1, rango 1)
+      s.installSort(0, 4, order(dir, 3, 1), 1, 2, true, inrec, null, kept);
+      assertEquals(2, s.size());
+      assertEquals("02a3", s.text(0));
+      assertEquals("01a1", s.text(1));
+      Path out = dir.resolve("condition.txt");
+      s.save(out, StandardCharsets.UTF_8);
+      assertEquals(List.of("02a3", "01a1"), lines(out));
+    }
+  }
+
+  @Test void anEmptyWholeOrderRemovesTheRangeAndClosesTheOrder(@TempDir Path dir)
+      throws Exception {
+    Path f = source(dir, "a", "b", "c");
+    boolean[] closed = {false};
+    Order empty = new Order() {
+      @Override public int size() { return 0; }
+      @Override public int get(int index) { throw new IndexOutOfBoundsException(); }
+      @Override public int indexOf(int value) { return -1; }
+      @Override public long memoryBytes() { return 0; }
+      @Override public boolean isStored() { return false; }
+      @Override public void close() { closed[0] = true; }
+    };
+    KeptRows kept = KeptRows.scan(3, pos -> false);
+    try (DiskEditSession s = open(f, dir)) {
+      s.installSort(0, 3, empty, 1, 80, true, null, null, kept);
+      assertEquals(0, s.size());
+      assertTrue(closed[0]);
+    }
+    assertEquals("a\nb\nc\n", Files.readString(f));
+  }
+
+  @Test void anOrderNamingAnOmittedRowBlocksTheSave(@TempDir Path dir) throws Exception {
+    Path f = source(dir, "a", "b", "c");
+    KeptRows kept = KeptRows.scan(3, pos -> pos != 1);
+    try (DiskEditSession s = open(f, dir)) {
+      s.installSort(0, 3, broken(1), 1, 80, true, null, null, kept);
+      Path out = dir.resolve("out.txt");
+      Files.writeString(out, "keep me");
+      IOException ex = assertThrows(IOException.class,
+          () -> s.save(out, StandardCharsets.UTF_8));
+      assertTrue(ex.getMessage().contains("not written"), ex.getMessage());
+      assertEquals("keep me", Files.readString(out));
+      assertFalse(s.canSave());
+      assertTrue(s.saveBlockedReason().contains("sort order is damaged"),
+          s.saveBlockedReason());
+    }
+    assertEquals("a\nb\nc\n", Files.readString(f));
   }
 }

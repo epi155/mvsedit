@@ -127,6 +127,12 @@ public final class SortSpec {
   public Filter filter = Filter.NONE;
   /** Internal switch of the duplicate filter; {@code FIRST} when not written. */
   public Policy policy = Policy.FIRST;
+  /** Optional reduced DFSORT {@code INREC(...)} transform, before sorting. */
+  public RecordTransform inrec;
+  /** Optional reduced DFSORT {@code OUTREC(...)} transform, after sort/filter. */
+  public RecordTransform outrec;
+  /** Optional pre-sort {@code INCLUDE(...)} / {@code OMIT(...)} row filter. */
+  public RecordCondition condition;
   /** The comparison fields (empty = the whole bounded area, ascending). */
   public final List<Field> fields = new ArrayList<>();
   /** Validation error, or null when the operands are well formed. */
@@ -142,6 +148,30 @@ public final class SortSpec {
     int labels = 0;
     String policyTok = null;                     // FIRST/LAST, checked at the end
     for (String tok : toks) {
+      if (isConditionToken(tok)) {
+        if (s.condition != null) {
+          s.error = "Specify only one INCLUDE or OMIT";
+          return s;
+        }
+        RecordCondition c = RecordCondition.parseOperand(tok);
+        if (c.error != null) { s.error = c.error; return s; }
+        s.condition = c;
+        continue;
+      }
+      if (tok.startsWith("INREC(")) {
+        if (s.inrec != null) { s.error = "SORT INREC can only be used once"; return s; }
+        RecordTransform tr = RecordTransform.parseOperand(tok, "INREC");
+        if (tr.error != null) { s.error = tr.error; return s; }
+        s.inrec = tr;
+        continue;
+      }
+      if (tok.startsWith("OUTREC(")) {
+        if (s.outrec != null) { s.error = "SORT OUTREC can only be used once"; return s; }
+        RecordTransform tr = RecordTransform.parseOperand(tok, "OUTREC");
+        if (tr.error != null) { s.error = tr.error; return s; }
+        s.outrec = tr;
+        continue;
+      }
       if (tok.equals("X")) {
         if (s.nxOnly) { s.error = "Specify either X or NX"; return s; }
         s.xOnly = true;
@@ -246,10 +276,52 @@ public final class SortSpec {
   /** Splits the operands, expanding the hyphenated forms (5-15, .A-.B). */
   private static List<String> tokens(List<String> args) {
     List<String> out = new ArrayList<>();
-    for (String a : args) {
+    for (int i = 0; i < args.size(); i++) {
+      String a = args.get(i);
       if (a == null) continue;
-      String t = a.trim().toUpperCase(Locale.ROOT);
-      if (t.isEmpty()) continue;
+      String raw = a.trim();
+      if (raw.isEmpty()) continue;
+      String up = raw.toUpperCase(Locale.ROOT);
+      if (isConditionToken(raw)) {
+        // INCLUDE/OMIT literals are case- and space-sensitive: collect the
+        // operands without uppercasing or stripping their inner whitespace.
+        StringBuilder sb = new StringBuilder(raw);
+        boolean include = up.startsWith("INCLUDE");
+        if (up.equals(include ? "INCLUDE" : "OMIT")
+            && i + 1 < args.size() && args.get(i + 1) != null) {
+          String next = args.get(i + 1).trim();
+          if (next.startsWith("(")) {
+            i++;
+            sb.append(next);
+          }
+        }
+        while (parenBalanceQuoted(sb) > 0 && i + 1 < args.size()) {
+          i++;
+          if (args.get(i) != null) sb.append(args.get(i).trim());
+        }
+        out.add(sb.toString());
+        continue;
+      }
+      String verb = null;
+      if (up.equals("INREC") || up.startsWith("INREC(")) verb = "INREC";
+      else if (up.equals("OUTREC") || up.startsWith("OUTREC(")) verb = "OUTREC";
+      if (verb != null) {
+        StringBuilder sb = new StringBuilder(raw);
+        if (up.equals(verb)) {
+          if (i + 1 < args.size() && args.get(i + 1) != null
+              && args.get(i + 1).trim().startsWith("(")) {
+            i++;
+            sb.append(args.get(i).trim());
+          }
+        }
+        while (parenBalance(sb) > 0 && i + 1 < args.size()) {
+          i++;
+          if (args.get(i) != null) sb.append(args.get(i).trim());
+        }
+        out.add(sb.toString().replaceAll("\\s+", "").toUpperCase(Locale.ROOT));
+        continue;
+      }
+      String t = up;
       if (t.matches("\\d+-\\d+") || (t.startsWith(".") && t.matches("\\.[A-Z0-9_]+-\\.[A-Z0-9_]+"))) {
         int dash = t.indexOf('-');
         out.add(t.substring(0, dash));
@@ -261,8 +333,51 @@ public final class SortSpec {
     return out;
   }
 
+  private static int parenBalance(CharSequence s) {
+    int bal = 0;
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      if (c == '(') bal++;
+      else if (c == ')') bal--;
+    }
+    return bal;
+  }
+
+  /** Parenthesis balance ignoring literal text (single quotes, '' escaped). */
+  private static int parenBalanceQuoted(CharSequence s) {
+    int bal = 0;
+    boolean quoted = false;
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      if (quoted) {
+        if (c == '\'') {
+          if (i + 1 < s.length() && s.charAt(i + 1) == '\'') i++;
+          else quoted = false;
+        }
+      } else if (c == '\'') {
+        quoted = true;
+      } else if (c == '(') {
+        bal++;
+      } else if (c == ')') {
+        bal--;
+      }
+    }
+    return bal;
+  }
+
+  private static boolean isConditionToken(String tok) {
+    if (tok == null) return false;
+    String up = tok.trim().toUpperCase(Locale.ROOT);
+    return up.equals("INCLUDE") || up.startsWith("INCLUDE(")
+        || up.equals("OMIT") || up.startsWith("OMIT(");
+  }
+
   /** The checks that do not need the boundaries. */
   private SortSpec validate() {
+    if (condition != null && (xOnly || nxOnly)) {
+      error = xnxRefusal(condition.token());
+      return this;
+    }
     if (filter != Filter.NONE && (xOnly || nxOnly)) {
       error = xnxRefusal(token());
       return this;

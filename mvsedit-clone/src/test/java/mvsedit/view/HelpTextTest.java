@@ -33,6 +33,23 @@ public class HelpTextTest {
     assertTrue(b.contains("ISPF/PDF Editor"), b);
   }
 
+  /** The SORT syntax keeps its continuation lines aligned under SORT. */
+  @Test public void sortSyntaxKeepsTheParametersAligned() {
+    for (Locale locale : new Locale[] { EN, IT }) {
+      String b = HelpText.extensionsBody(locale);
+      assertTrue(b.contains("\nSORT [INCLUDE(cond)|OMIT(cond)]¹\n"
+          + "     [INREC(item,...)]¹\n"
+          + "     [UNIQUE[FIRST|LAST]|FIRSTDUP|LASTDUP|ALLDUPS|NODUPS]¹\n"
+          + "     [OUTREC(item,...)]¹\n"
+          + "     [.ZFIRST|labela  .ZLAST|labelb] [X|NX]²\n"
+          + "     [A|D] start [end] ...\n"), locale.toString());
+      assertTrue(b.contains("\ncond := start,length,op,'text' [AND|OR ...]"), locale.toString());
+      assertTrue(b.contains("\nitem := start,length | SEQNUM,width\n"), locale.toString());
+      // A blank line separates every command entry, including SORT.
+      assertTrue(b.contains("\n\nSORT [INCLUDE(cond)|OMIT(cond)]¹"), locale.toString());
+    }
+  }
+
   /** The keyboard page is keys only: line and primary commands have their own. */
   @Test public void bodyHasNoLineOrPrimaryCommandReference() {
     String b = HelpText.body(EN);

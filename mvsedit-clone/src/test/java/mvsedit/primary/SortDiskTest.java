@@ -479,4 +479,316 @@ class SortDiskTest {
       assertEquals("39000-39000", new String(got, 0, lrecl, StandardCharsets.ISO_8859_1));
     }
   }
+
+  // ---- INREC / OUTREC -----------------------------------------------------
+
+  @Test void aSmallDiskSortAppliesInrecAndCanBeUndone(@TempDir Path dir) throws Exception {
+    try (DiskEditSession s = open(source(dir, "CCCC3333", "AAAA1111", "BBBB2222"), dir)) {
+      Buffer b = Buffer.disk(s, "DATA");
+      b.line(1).setLabel("A1"); // "AAAA1111"
+      PrimaryEngine.Outcome out = sort(b, "SORT INREC(1,4,5,4,SEQNUM,3) 1 4");
+      assertTrue(out.ok, out.message);
+      assertEquals("AAAA1111002", b.text(0));
+      assertEquals("BBBB2222003", b.text(1));
+      assertEquals("CCCC3333001", b.text(2));
+      assertEquals(11, b.getLrecl());
+      assertEquals("A1", b.line(0).getLabel());
+      Path saved = dir.resolve("inrec.txt");
+      s.save(saved, StandardCharsets.UTF_8);
+      assertEquals("AAAA1111002\nBBBB2222003\nCCCC3333001\n", Files.readString(saved));
+      assertTrue(b.undo());
+      assertEquals("CCCC3333", b.text(0));
+      assertEquals("AAAA1111", b.text(1));
+      assertEquals("BBBB2222", b.text(2));
+      assertEquals("A1", b.line(1).getLabel());
+    }
+  }
+
+  @Test void aSmallDiskFilteredOutrecNumbersTheKeptRows(@TempDir Path dir) throws Exception {
+    try (DiskEditSession s = open(source(dir, "b1", "a2", "b3", "a4"), dir)) {
+      Buffer b = Buffer.disk(s, "DATA");
+      PrimaryEngine.Outcome out = sort(b, "SORT UNIQUE 1 1 OUTREC(SEQNUM,2,1,2)");
+      assertTrue(out.ok, out.message);
+      assertEquals("Sorted - 2 duplicates removed", out.message);
+      assertEquals(2, b.size());
+      assertEquals("01a2", b.text(0));
+      assertEquals("02b1", b.text(1));
+      assertEquals(4, b.getLrecl());
+      Path saved = dir.resolve("outrec.txt");
+      s.save(saved, StandardCharsets.UTF_8);
+      assertEquals("01a2\n02b1\n", Files.readString(saved));
+      assertTrue(b.undo());
+      assertEquals(4, b.size());
+      assertEquals("b1", b.text(0));
+    }
+  }
+
+  @Test void aSmallFixedDiskTransformIsRefusedWhenTheOutputIsTooWide(@TempDir Path dir)
+      throws Exception {
+    Path f = dir.resolve("fixed.dat");
+    Files.write(f, "CCCC3333AAAA1111BBBB2222".getBytes(StandardCharsets.ISO_8859_1));
+    try (DiskEditSession s = DiskEditSession.openFixed(
+        f, StandardCharsets.ISO_8859_1, 8, dir.resolve("swap"), 64 * MB)) {
+      Buffer b = Buffer.disk(s, "FIXED");
+      PrimaryEngine.Outcome out = sort(b, "SORT INREC(1,4,5,4,SEQNUM,2) 1 1");
+      assertFalse(out.ok);
+      assertTrue(out.message.contains("exceeds FIXED record of 8 bytes"), out.message);
+      assertEquals("CCCC3333", b.text(0));
+      assertEquals("AAAA1111", b.text(1));
+      assertEquals("BBBB2222", b.text(2));
+      assertEquals(8, b.getLrecl());
+      assertFalse(b.isDirty());
+    }
+  }
+
+  @Test void aSmallFixedDiskTransformIsSavedZeroPadded(@TempDir Path dir) throws Exception {
+    Path f = dir.resolve("fixed.dat");
+    Files.write(f, "CCCC3333AAAA1111BBBB2222".getBytes(StandardCharsets.ISO_8859_1));
+    try (DiskEditSession s = DiskEditSession.openFixed(
+        f, StandardCharsets.ISO_8859_1, 8, dir.resolve("swap"), 64 * MB)) {
+      Buffer b = Buffer.disk(s, "FIXED");
+      PrimaryEngine.Outcome out = sort(b, "SORT 1 4 OUTREC(SEQNUM,2,1,4)");
+      assertTrue(out.ok, out.message);
+      assertEquals("01AAAA", b.text(0));
+      assertEquals("02BBBB", b.text(1));
+      assertEquals("03CCCC", b.text(2));
+      assertEquals(8, b.getLrecl());
+      Path saved = dir.resolve("out.dat");
+      s.saveFixed(saved, null);
+      byte[] got = Files.readAllBytes(saved);
+      assertEquals(24, got.length);
+      assertEquals("01AAAA\0\0", new String(got, 0, 8, StandardCharsets.ISO_8859_1));
+      assertEquals("03CCCC\0\0", new String(got, 16, 8, StandardCharsets.ISO_8859_1));
+    }
+  }
+
+  @Test void theExternalDiskMergeAppliesInrecAndOutrecLazily(@TempDir Path dir) throws Exception {
+    String[] rows = manyRows(40_000);
+    Path swap = dir.resolve("swap");
+    try (DiskEditSession s = open(source(dir, rows), dir)) {
+      Buffer b = Buffer.disk(s, "DATA");
+      PrimaryEngine e = new PrimaryEngine();
+      e.heap = () -> 0;
+      PrimaryEngine.Outcome out = e.exec(b,
+          "SORT D 1 5 INREC(7,5,SEQNUM,5) OUTREC(SEQNUM,5,1,10)", 20, 72);
+      assertTrue(out.ok, out.message);
+      assertEquals("Sorted - too large for UNDO", out.message);
+      assertEquals(40_000, b.size());
+      assertEquals(15, b.getLrecl());
+      assertEquals("000013999940000", b.text(0));
+      assertEquals("400000000000001", b.text(39_999));
+      assertFalse(b.undo());
+      assertTrue(b.isDirty());
+      Path saved = dir.resolve("transformed.txt");
+      s.save(saved, StandardCharsets.UTF_8);
+      String[] lines = Files.readString(saved).split("\n");
+      assertEquals(40_000, lines.length);
+      assertEquals("000013999940000", lines[0]);
+      assertEquals("400000000000001", lines[39_999]);
+    }
+    try (var files = Files.list(swap)) {
+      assertEquals(0, files.filter(p -> p.getFileName().toString().endsWith(".ord")).count());
+    }
+  }
+
+  @Test void theExternalDiskUniqueWithOutrecNumbersTheKeptRows(@TempDir Path dir) throws Exception {
+    String[] rows = duplicatedKeys(40_000, 500);
+    try (DiskEditSession s = open(source(dir, rows), dir)) {
+      Buffer b = Buffer.disk(s, "DATA");
+      PrimaryEngine e = new PrimaryEngine();
+      e.heap = () -> 0;
+      PrimaryEngine.Outcome out = e.exec(b, "SORT UNIQUE 1 3 OUTREC(SEQNUM,4,1,3)", 20, 72);
+      assertTrue(out.ok, out.message);
+      assertEquals("Sorted - 39500 duplicates removed - too large for UNDO", out.message);
+      assertEquals(500, b.size());
+      assertEquals(7, b.getLrecl());
+      assertEquals("0001000", b.text(0));
+      assertEquals("0500499", b.text(499));
+      Path saved = dir.resolve("unique-out.txt");
+      s.save(saved, StandardCharsets.UTF_8);
+      String[] lines = Files.readString(saved).split("\n");
+      assertEquals(500, lines.length);
+      assertEquals("0001000", lines[0]);
+      assertEquals("0500499", lines[499]);
+    }
+  }
+
+  @Test void externalDiskOutrecOverflowLeavesTheBufferAlone(@TempDir Path dir) throws Exception {
+    String[] rows = duplicatedKeys(40_000, 500);
+    try (DiskEditSession s = open(source(dir, rows), dir)) {
+      Buffer b = Buffer.disk(s, "DATA");
+      PrimaryEngine e = new PrimaryEngine();
+      e.heap = () -> 0;
+      PrimaryEngine.Outcome out = e.exec(b, "SORT UNIQUE 1 3 OUTREC(SEQNUM,2,1,3)", 20, 72);
+      assertFalse(out.ok);
+      assertTrue(out.message.contains("SEQNUM 2 allows at most 99 rows"), out.message);
+      assertEquals(40_000, b.size());
+      assertEquals(rows[0], b.text(0));
+      assertEquals(rows[1], b.text(1));
+      assertEquals(9, b.getLrecl());
+      assertFalse(b.isDirty());
+    }
+  }
+
+  @Test void theExternalDiskFixedTransformIsSavedZeroPadded(@TempDir Path dir) throws Exception {
+    int n = 40_000, lrecl = 10;
+    byte[] data = new byte[n * lrecl];
+    for (int i = 0; i < n; i++) {
+      byte[] row = String.format("%03d-%04d", i % 500, i % 10_000)
+          .getBytes(StandardCharsets.ISO_8859_1);
+      System.arraycopy(row, 0, data, i * lrecl, row.length);
+    }
+    Path file = dir.resolve("fixed.dat");
+    Files.write(file, data);
+    try (DiskEditSession s = DiskEditSession.openFixed(file, StandardCharsets.ISO_8859_1, lrecl,
+        dir.resolve("swap"), 64 * MB)) {
+      Buffer b = Buffer.disk(s, "FIXED");
+      PrimaryEngine e = new PrimaryEngine();
+      e.heap = () -> 0;
+      PrimaryEngine.Outcome out = e.exec(b, "SORT 1 3 OUTREC(SEQNUM,5,5,4)", 20, 72);
+      assertTrue(out.ok, out.message);
+      assertEquals(n, b.size());
+      assertEquals(10, b.getLrecl());
+      assertEquals("000010000", b.text(0));
+      assertEquals("400009999", b.text(n - 1));
+      Path saved = dir.resolve("fixed-out.dat");
+      s.saveFixed(saved, null);
+      byte[] got = Files.readAllBytes(saved);
+      assertEquals(n * lrecl, got.length);
+      assertEquals("000010000\0", new String(got, 0, lrecl, StandardCharsets.ISO_8859_1));
+      int last = (n - 1) * lrecl;
+      assertEquals("400009999\0", new String(got, last, lrecl, StandardCharsets.ISO_8859_1));
+    }
+  }
+
+  @Test void theExternalDiskFixedTransformRefusesAnOutputOverLrecl(@TempDir Path dir)
+      throws Exception {
+    int n = 40_000, lrecl = 10;
+    byte[] data = new byte[n * lrecl];
+    for (int i = 0; i < n; i++) {
+      byte[] row = String.format("%03d-%04d", i % 500, i % 10_000)
+          .getBytes(StandardCharsets.ISO_8859_1);
+      System.arraycopy(row, 0, data, i * lrecl, row.length);
+    }
+    Path file = dir.resolve("fixed.dat");
+    Files.write(file, data);
+    try (DiskEditSession s = DiskEditSession.openFixed(file, StandardCharsets.ISO_8859_1, lrecl,
+        dir.resolve("swap"), 64 * MB)) {
+      Buffer b = Buffer.disk(s, "FIXED");
+      PrimaryEngine e = new PrimaryEngine();
+      e.heap = () -> 0;
+      PrimaryEngine.Outcome out = e.exec(b, "SORT INREC(1,3,5,4,SEQNUM,5) 1 3", 20, 72);
+      assertFalse(out.ok);
+      assertTrue(out.message.contains("exceeds FIXED record of 10 bytes"), out.message);
+      assertEquals("000-0000", b.text(0));
+      assertEquals(lrecl, b.getLrecl());
+      assertFalse(b.isDirty());
+    }
+  }
+
+  // ---- INCLUDE / OMIT ------------------------------------------------------
+
+  @Test void aSmallDiskConditionSortCanBeUndone(@TempDir Path dir) throws Exception {
+    try (DiskEditSession s = open(source(dir, "c", "a", "b"), dir)) {
+      Buffer b = Buffer.disk(s, "DATA");
+      b.line(0).setLabel("DROP");
+      b.line(1).setLabel("AA");
+      b.line(2).setLabel("BB");
+      PrimaryEngine.Outcome out = sort(b, "SORT INCLUDE(1,1,NE,'c')");
+      assertTrue(out.ok, out.message);
+      assertEquals("Sorted - 1 row removed (INCLUDE)", out.message);
+      assertEquals(2, b.size());
+      assertEquals("a", b.text(0));
+      assertEquals("b", b.text(1));
+      assertEquals("AA", b.line(0).getLabel());
+      assertEquals("BB", b.line(1).getLabel());
+
+      Path saved = dir.resolve("cond.txt");
+      s.save(saved, StandardCharsets.UTF_8);
+      assertEquals("a\nb\n", Files.readString(saved));
+
+      assertTrue(b.undo());
+      assertEquals(3, b.size());
+      assertEquals("c", b.text(0));
+      assertEquals("DROP", b.line(0).getLabel());
+      assertEquals("a", b.text(1));
+      assertEquals("AA", b.line(1).getLabel());
+      assertEquals("b", b.text(2));
+      assertEquals("BB", b.line(2).getLabel());
+      assertTrue(b.redo());
+      assertEquals(2, b.size());
+    }
+  }
+
+  @Test void theExternalDiskConditionAppliesInrecAndOutrecLazily(@TempDir Path dir)
+      throws Exception {
+    int n = 60_000;
+    String[] rows = new String[n];
+    for (int i = 0; i < n; i++) {
+      int value = i % 2 == 0 ? n / 2 - i / 2 : i;
+      rows[i] = (i % 2 == 0 ? "A" : "B") + String.format("%05d", value);
+    }
+    Path swap = dir.resolve("swap");
+    try (DiskEditSession s = open(source(dir, rows), dir)) {
+      Buffer b = Buffer.disk(s, "DATA");
+      PrimaryEngine e = new PrimaryEngine();
+      e.heap = () -> 0;
+      PrimaryEngine.Outcome out = e.exec(b,
+          "SORT INCLUDE(1,1,EQ,'A') INREC(1,6,SEQNUM,5) OUTREC(SEQNUM,5,1,11)", 20, 72);
+      assertTrue(out.ok, out.message);
+      assertEquals("Sorted - 30000 rows removed (INCLUDE) - too large for UNDO", out.message);
+      assertEquals(30_000, b.size());
+      assertEquals(16, b.getLrecl());
+      assertEquals("00001A0000130000", b.text(0));
+      assertEquals("30000A3000000001", b.text(29_999));
+      assertFalse(b.undo());
+      assertTrue(b.isDirty());
+
+      Path saved = dir.resolve("condition-out.txt");
+      s.save(saved, StandardCharsets.UTF_8);
+      String[] lines = Files.readString(saved).split("\n");
+      assertEquals(30_000, lines.length);
+      assertEquals("00001A0000130000", lines[0]);
+      assertEquals("30000A3000000001", lines[29_999]);
+    }
+    try (var files = Files.list(swap)) {
+      assertEquals(0, files.filter(p -> p.getFileName().toString().endsWith(".ord")).count());
+    }
+  }
+
+  @Test void theExternalDiskFixedConditionIsSavedZeroPadded(@TempDir Path dir)
+      throws Exception {
+    int n = 60_000, lrecl = 13;
+    byte[] data = new byte[n * lrecl];
+    for (int i = 0; i < n; i++) {
+      String row = (i % 2 == 0 ? "A" : "B") + String.format("%05d", n - i);
+      byte[] bytes = row.getBytes(StandardCharsets.ISO_8859_1);
+      System.arraycopy(bytes, 0, data, i * lrecl, bytes.length);
+    }
+    Path file = dir.resolve("fixed.dat");
+    Files.write(file, data);
+    try (DiskEditSession s = DiskEditSession.openFixed(file, StandardCharsets.ISO_8859_1, lrecl,
+        dir.resolve("swap"), 64 * MB)) {
+      Buffer b = Buffer.disk(s, "FIXED");
+      PrimaryEngine e = new PrimaryEngine();
+      e.heap = () -> 0;
+      PrimaryEngine.Outcome out = e.exec(b,
+          "SORT INCLUDE(1,1,EQ,'A') INREC(1,6,SEQNUM,5)", 20, 72);
+      assertTrue(out.ok, out.message);
+      assertEquals("Sorted - 30000 rows removed (INCLUDE) - too large for UNDO", out.message);
+      assertEquals(30_000, b.size());
+      assertEquals(lrecl, b.getLrecl());
+      assertEquals("A0000230000", b.text(0));
+      assertEquals("A6000000001", b.text(29_999));
+
+      Path saved = dir.resolve("fixed-condition.dat");
+      s.saveFixed(saved, null);
+      byte[] got = Files.readAllBytes(saved);
+      assertEquals(30_000L * lrecl, got.length);
+      assertEquals("A0000230000\0\0", new String(got, 0, lrecl, StandardCharsets.ISO_8859_1));
+      int last = 29_999 * lrecl;
+      assertEquals("A6000000001\0\0",
+          new String(got, last, lrecl, StandardCharsets.ISO_8859_1));
+    }
+  }
 }

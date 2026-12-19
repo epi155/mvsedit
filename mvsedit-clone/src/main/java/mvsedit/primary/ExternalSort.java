@@ -49,6 +49,13 @@ public final class ExternalSort {
 
     boolean participates(int local);
 
+    /**
+     * True quando la riga supera il filtro di condizione
+     * ({@code INCLUDE}/{@code OMIT}). Le righe non incluse vengono eliminate
+     * dal range e non entrano mai nei run; senza condizione sono tutte incluse.
+     */
+    default boolean included(int local) { return true; }
+
     String text(int local);
   }
 
@@ -173,19 +180,30 @@ public final class ExternalSort {
     for (SortSpec.Field field : fields) {
       keyWidth += Math.max(0, field.end - field.start + 1);
     }
-    // Il piano conta solo le righe che partecipano (X/NX) e i byte dell'ordine
-    // solo quando vivra' su disco: prima contava tutte le righe del range e
-    // ignorava il file dell'ordine, quindi poteva sbagliare la stima in entrambe
-    // le direzioni.
-    long total = 0;
-    for (int i = 0; i < n; i++) if (rows.participates(i)) total++;
-    // Il filtro si applica a tutte le righe del range (il comando rifiuta
-    // X/NX): con le righe non partecipanti l'ordine compatto non avrebbe piu'
-    // una corrispondenza riga per riga.
-    if (filter != SortSpec.Filter.NONE && total != n) {
+    // included = righe che superano INCLUDE/OMIT (tutte senza condizione):
+    // sono la capienza massima dell'ordine. total = righe incluse che
+    // partecipano anche al sort (X/NX): senza condizione coincide con le
+    // partecipanti di prima.
+    long included = 0, total = 0;
+    for (int i = 0; i < n; i++) {
+      if (!rows.included(i)) continue;
+      included++;
+      if (rows.participates(i)) total++;
+    }
+    if (included == 0) {
+      try {
+        return Result.ok(Order.writer(dir, 0, 0).finish());
+      } catch (IOException | RuntimeException e) {
+        return Result.error(SortSpace.writeError(freeBytes(dir)));
+      }
+    }
+    // Il filtro dei duplicati si applica a tutte le righe incluse (il comando
+    // rifiuta X/NX): se una riga inclusa non partecipa, l'ordine compatto non
+    // avrebbe piu' una corrispondenza riga per riga.
+    if (filter != SortSpec.Filter.NONE && total != included) {
       return Result.error(SortSpec.xnxRefusal(SortSpec.token(filter, policy)));
     }
-    long orderRows = Order.storedOnDisk(n, orderBudget) ? n : 0;
+    long orderRows = Order.storedOnDisk((int) included, orderBudget) ? included : 0;
     SortSpace.Plan space = SortSpace.plan(freeBytes, total, orderRows, keyWidth);
     if (space.mode == SortSpace.Mode.REFUSE) {
       return Result.error(SortSpace.NO_SPACE);
@@ -203,7 +221,7 @@ public final class ExternalSort {
     if (lock == null) return Result.error(SortSpace.BUSY);
     try (SortLock held = lock) {
       return sortLocked(dir, rows, fields, charset, memoryBudget, orderBudget, filter, policy, f,
-          n, keyWidth, total, space);
+          n, (int) included, keyWidth, total, space);
     }
   }
 
@@ -211,14 +229,19 @@ public final class ExternalSort {
   private static Result sortLocked(Path dir, Rows rows, List<SortSpec.Field> fields,
                                    Charset charset, long memoryBudget, long orderBudget,
                                    SortSpec.Filter filter, SortSpec.Policy policy,
-                                   Feedback f, int n, int keyWidth, long total,
+                                   Feedback f, int n, int included, int keyWidth, long total,
                                    SortSpace.Plan space) {
     boolean withKeys = space.mode == SortSpace.Mode.KEYS;
     if (total <= 1 && filter == SortSpec.Filter.NONE) {
       Order.Writer w = null;
       try {
-        w = Order.writer(dir, n, orderBudget);
-        for (int o = 0; o < n; o++) w.set(o, o);
+        // Al massimo una riga partecipa: il suo posto fra le righe incluse non
+        // cambia, quindi l'ordine e' l'identita' compattata (o completa).
+        w = Order.writer(dir, included, orderBudget);
+        int o = 0;
+        for (int local = 0; local < n; local++) {
+          if (rows.included(local)) w.set(o++, local);
+        }
         return Result.ok(w.finish());
       } catch (IOException | RuntimeException e) {
         if (w != null) w.abort();
@@ -232,7 +255,7 @@ public final class ExternalSort {
     long done = 0;
     try {
       for (int local = 0; local < n; local++) {
-        if (!rows.participates(local)) continue;
+        if (!rows.included(local) || !rows.participates(local)) continue;
         String text = rows.text(local);
         int[][] keys = keys(text, fields, charset);
         chunk.add(new Entry(local, keys));
@@ -266,8 +289,8 @@ public final class ExternalSort {
         if (f.cancelled()) return abort(runs, null);
       }
 
-      Order order = finalMerge(dir, runs, n, fields, charset, withKeys, rows, filter, policy, f,
-          orderBudget);
+      Order order = finalMerge(dir, runs, n, included, fields, charset, withKeys, rows, filter,
+          policy, f, orderBudget);
       for (SortRun r : runs) r.close();
       return Result.ok(order);
     } catch (Cancelled ignored) {
@@ -369,23 +392,29 @@ public final class ExternalSort {
     }
   }
 
-  private static Order finalMerge(Path dir, List<SortRun> runs, int n,
+  private static Order finalMerge(Path dir, List<SortRun> runs, int n, int included,
                                   List<SortSpec.Field> fields, Charset charset,
                                   boolean withKeys, Rows rows, SortSpec.Filter filter,
                                   SortSpec.Policy policy, Feedback fb,
                                   long orderBudget) throws IOException {
-    Order.Writer writer = Order.writer(dir, n, orderBudget);
+    Order.Writer writer = Order.writer(dir, included, orderBudget);
     try {
       PriorityQueue<Node> pq = openCursors(runs, fields, charset, withKeys, rows);
       if (filter == SortSpec.Filter.NONE) {
-        for (int o = 0; o < n; o++) {
-          if (!rows.participates(o)) {
-            writer.set(o, o);
+        // L'ordine e' compatto quando INCLUDE/OMIT ha eliminato righe: gli
+        // slot sono le sole righe incluse, in ordine originale. Una riga
+        // inclusa che non partecipa (X/NX) resta al suo posto; le altre sono
+        // riempite dalla sequenza ordinata dei run.
+        int o = 0;
+        for (int local = 0; local < n; local++) {
+          if (!rows.included(local)) continue;
+          if (!rows.participates(local)) {
+            writer.set(o++, local);
             continue;
           }
           Node node = pq.poll();
           if (node == null) throw new IOException("sort merge exhausted");
-          writer.set(o, node.record.pos);
+          writer.set(o++, node.record.pos);
           advance(pq, node, fields, charset, withKeys, rows);
           if (o % PUMP_ROWS == 0) {
             if (fb.cancelled()) {

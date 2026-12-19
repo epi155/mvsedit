@@ -20,6 +20,7 @@ public class SysClipTest {
     assertDoesNotThrow(() -> SysClip.writePrimary("x"));
     // null when headless / unsupported: the caller falls back to the clipboard
     assertDoesNotThrow(SysClip::readPrimary);
+    assertDoesNotThrow(SysClip::primaryAvailable);
   }
 
   @Test public void middleClickPrefersThePrimarySelection() {

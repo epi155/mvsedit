@@ -184,4 +184,146 @@ class SortInMemoryTest {
       assertTrue(b.text(i - 1).substring(0, 3).compareTo(b.text(i).substring(0, 3)) <= 0);
     }
   }
+
+  @Test void aLargeInMemoryRangeAppliesInrecAndOutrec(@TempDir Path dir) throws Exception {
+    String[] rows = manyRows(N);
+    Buffer b = buf(rows);
+    Path swap = dir.resolve("swap");
+    PrimaryEngine e = engine(swap);
+    PrimaryEngine.Outcome out = e.exec(b,
+        "SORT D 1 5 INREC(7,5,SEQNUM,5) OUTREC(SEQNUM,5,1,10)", 20, 72);
+    assertTrue(out.ok, out.message);
+    assertEquals("Sorted - too large for UNDO", out.message);
+    assertEquals(N, b.size());
+    assertEquals(15, b.getLrecl());
+    // D 1 5 ordina per il secondo campo originale (i) decrescente: in testa
+    // c'e' i = N-1, la cui sequenza INREC e' N (posizione originale) e che
+    // OUTREC numera 1 nell'ordine finale.
+    assertEquals("000014999950000", b.text(0));
+    assertEquals("500000000000001", b.text(N - 1));
+    assertTrue(b.isDirty());
+    assertFalse(b.undo());
+    assertNoTempFiles(swap);
+  }
+
+  @Test void aLargeInMemoryFilteredTransformSequencesTheKeptRows(@TempDir Path dir) throws Exception {
+    String[] rows = duplicatedKeys(N, 500);
+    Buffer b = buf(rows);
+    PrimaryEngine e = engine(dir.resolve("swap"));
+    PrimaryEngine.Outcome out = e.exec(b,
+        "SORT UNIQUE 1 3 INREC(1,3,SEQNUM,5) OUTREC(SEQNUM,5,1,8)", 20, 72);
+    assertTrue(out.ok, out.message);
+    assertEquals("Sorted - " + (N - 500) + " duplicates removed - too large for UNDO",
+        out.message);
+    assertEquals(500, b.size());
+    assertEquals(13, b.getLrecl());
+    // ogni chiave tiene la prima riga (i = chiave): INREC numera i+1, OUTREC
+    // numera la posizione finale 1..500.
+    assertEquals("0000100000001", b.text(0));
+    assertEquals("0050049900500", b.text(499));
+    assertFalse(b.undo());
+  }
+
+  @Test void outrecSequenceOverflowInTheExternalMergeChangesNothing(@TempDir Path dir)
+      throws Exception {
+    String[] rows = manyRows(N);
+    Buffer b = buf(rows);
+    Path swap = dir.resolve("swap");
+    PrimaryEngine e = engine(swap);
+    PrimaryEngine.Outcome out = e.exec(b, "SORT OUTREC(SEQNUM,4)", 20, 72);
+    assertFalse(out.ok);
+    assertTrue(out.message.contains("SEQNUM 4 allows at most 9999 rows"), out.message);
+    assertEquals(rows[0], b.text(0));
+    assertEquals(rows[1], b.text(1));
+    assertFalse(b.isDirty());
+    assertNoTempFiles(swap);
+  }
+
+  @Test void fixedRecordsTransformExternallyInMemory(@TempDir Path dir) throws Exception {
+    String[] rows = new String[N];
+    for (int i = 0; i < N; i++) rows[i] = String.format("%03d-%04d", i % 500, i % 10_000);
+    Buffer b = new Buffer();
+    b.setFixedLrecl(8);
+    for (String r : rows) b.getLines().add(new Line(r));
+    PrimaryEngine e = engine(dir.resolve("swap"));
+    PrimaryEngine.Outcome out = e.exec(b, "SORT 1 3 OUTREC(1,3,SEQNUM,5)", 20, 72);
+    assertTrue(out.ok, out.message);
+    assertEquals(N, b.size());
+    assertEquals(8, b.getLrecl());
+    assertEquals("00000001", b.text(0));
+    assertEquals("49950000", b.text(N - 1));
+  }
+
+  // ---- INCLUDE / OMIT ------------------------------------------------------
+
+  @Test void conditionFiltersBeforeInrecAndOutrecInTheExternalMerge(@TempDir Path dir)
+      throws Exception {
+    int n = 100_000;
+    String[] rows = new String[n];
+    for (int i = 0; i < n; i++) {
+      int value = i % 2 == 0 ? n / 2 - i / 2 : i;
+      rows[i] = (i % 2 == 0 ? "A" : "B") + String.format("%05d", value);
+    }
+    Buffer b = buf(rows);
+    Path swap = dir.resolve("swap");
+    PrimaryEngine e = engine(swap);
+    PrimaryEngine.Outcome out = e.exec(b,
+        "SORT INCLUDE(1,1,EQ,'A') INREC(1,6,SEQNUM,5) OUTREC(SEQNUM,5,1,11)", 20, 72);
+    assertTrue(out.ok, out.message);
+    assertEquals("Sorted - 50000 rows removed (INCLUDE) - too large for UNDO", out.message);
+    assertEquals(50_000, b.size());
+    assertEquals(16, b.getLrecl());
+    // le righe tenute sono le i pari: valore 50000-i/2, rango fra le tenute
+    // i/2+1. Il valore minimo 1 e' all'ultima riga tenuta (rango 50000):
+    // INREC lo numera 50000, OUTREC numera 1 nell'ordine finale.
+    assertEquals("00001A0000150000", b.text(0));
+    assertEquals("50000A5000000001", b.text(49_999));
+    assertTrue(b.isDirty());
+    assertFalse(b.undo());
+    assertNoTempFiles(swap);
+  }
+
+  @Test void conditionAndDuplicateFilterCombineOnTheExternalPath(@TempDir Path dir)
+      throws Exception {
+    String[] rows = new String[N];
+    for (int i = 0; i < rows.length; i++) {
+      rows[i] = (i == N - 1 ? "Z" : "A") + String.format("%05d", i % 500);
+    }
+    Buffer b = buf(rows);
+    Path swap = dir.resolve("swap");
+    PrimaryEngine e = engine(swap);
+    PrimaryEngine.Outcome out = e.exec(b,
+        "SORT INCLUDE(1,1,LT,'Z') UNIQUE 1 1", 20, 72);
+    assertTrue(out.ok, out.message);
+    assertEquals("Sorted - 1 row removed (INCLUDE) - 49998 duplicates removed"
+        + " - too large for UNDO", out.message);
+    assertEquals(1, b.size());
+    assertEquals("A00000", b.text(0));
+    assertFalse(b.undo());
+    assertNoTempFiles(swap);
+  }
+
+  @Test void fixedRecordsConditionKeepsLreclOnTheExternalPath(@TempDir Path dir)
+      throws Exception {
+    int n = 100_000;
+    String[] rows = new String[n];
+    for (int i = 0; i < n; i++) {
+      rows[i] = (i % 2 == 0 ? "A" : "B") + String.format("%04d", (i * 7919) % 10_000);
+    }
+    Buffer b = new Buffer();
+    b.setFixedLrecl(5);
+    for (String r : rows) b.getLines().add(new Line(r));
+    Path swap = dir.resolve("swap");
+    PrimaryEngine e = engine(swap);
+    PrimaryEngine.Outcome out = e.exec(b, "SORT INCLUDE(1,1,EQ,'A') 2 5", 20, 72);
+    assertTrue(out.ok, out.message);
+    assertEquals("Sorted - 50000 rows removed (INCLUDE) - too large for UNDO", out.message);
+    assertEquals(50_000, b.size());
+    assertEquals(5, b.getLrecl());
+    assertTrue(b.isFixedLrecl());
+    for (int i = 1; i < b.size(); i++) {
+      assertTrue(b.text(i - 1).compareTo(b.text(i)) <= 0, "row " + i);
+    }
+    assertNoTempFiles(swap);
+  }
 }

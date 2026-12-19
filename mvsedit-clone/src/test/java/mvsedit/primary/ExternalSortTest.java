@@ -18,7 +18,7 @@ class ExternalSortTest {
   private static final long MB = 1024 * 1024;
 
   /** Righe in memoria con la partecipazione al sort (X/NX) opzionale. */
-  static final class TextRows implements ExternalSort.Rows {
+  static class TextRows implements ExternalSort.Rows {
     final String[] texts;
     final boolean[] participants;
 
@@ -34,6 +34,22 @@ class ExternalSortTest {
       return participants == null || participants[local];
     }
     @Override public String text(int local) { return texts[local]; }
+  }
+
+  /** Righe con il filtro di condizione: le escluse non devono essere lette. */
+  static final class IncludedTextRows extends TextRows {
+    final boolean[] included;
+
+    IncludedTextRows(String[] texts, boolean[] included) {
+      super(texts);
+      this.included = included;
+    }
+
+    @Override public boolean included(int local) { return included[local]; }
+    @Override public String text(int local) {
+      if (!included[local]) throw new AssertionError("read omitted row " + local);
+      return texts[local];
+    }
   }
 
   private static List<SortSpec.Field> field(int start, int end, boolean asc) {
@@ -388,6 +404,74 @@ class ExternalSortTest {
       assertEquals(1, order.get(1));
       assertEquals(2, order.get(2));
     }
+    assertDirectoryEmpty(dir);
+  }
+
+  // ---- INCLUDE / OMIT ------------------------------------------------------
+
+  @Test void includedRowsAreFilteredBeforeSortingAndCompacted(@TempDir Path dir) throws Exception {
+    String[] texts = {"d", "x", "b", "y", "a", "z"};
+    boolean[] inc = {true, false, true, false, true, false};
+    IncludedTextRows rows = new IncludedTextRows(texts, inc);
+    ExternalSort.Result r = ExternalSort.sort(dir, rows, field(1, 1, true),
+        StandardCharsets.ISO_8859_1, 8 * MB, 1024 * MB, ExternalSort.Feedback.NONE);
+    assertNull(r.error);
+    try (Order order = r.order) {
+      assertEquals(3, order.size());
+      assertEquals(4, order.get(0)); // a
+      assertEquals(2, order.get(1)); // b
+      assertEquals(0, order.get(2)); // d
+    }
+    assertDirectoryEmpty(dir);
+  }
+
+  @Test void includedRowsCombineWithTheDuplicateFilter(@TempDir Path dir) throws Exception {
+    String[] texts = {"a1", "q", "a2", "r", "b1", "s"};
+    boolean[] inc = {true, false, true, false, true, false};
+    IncludedTextRows rows = new IncludedTextRows(texts, inc);
+    ExternalSort.Result r = ExternalSort.sort(dir, rows, field(1, 1, true),
+        StandardCharsets.ISO_8859_1, 8 * MB, 1024 * MB, SortSpec.Filter.UNIQUE,
+        SortSpec.Policy.FIRST, ExternalSort.Feedback.NONE);
+    assertNull(r.error);
+    try (Order order = r.order) {
+      assertEquals(2, order.size());
+      assertEquals(0, order.get(0)); // a1
+      assertEquals(4, order.get(1)); // b1
+    }
+    assertDirectoryEmpty(dir);
+  }
+
+  @Test void allRowsOmittedByTheConditionGiveAnEmptyOrder(@TempDir Path dir) throws Exception {
+    IncludedTextRows rows = new IncludedTextRows(new String[] {"a", "b", "c"},
+        new boolean[] {false, false, false});
+    ExternalSort.Result r = ExternalSort.sort(dir, rows, field(1, 1, true),
+        StandardCharsets.ISO_8859_1, 8 * MB, 1024 * MB, ExternalSort.Feedback.NONE);
+    assertNull(r.error);
+    try (Order order = r.order) {
+      assertEquals(0, order.size());
+    }
+    assertDirectoryEmpty(dir);
+  }
+
+  @Test void cancellationCleansTheRunsOfAFilteredSort(@TempDir Path dir) throws Exception {
+    int n = 5000;
+    String[] texts = new String[n];
+    boolean[] inc = new boolean[n];
+    for (int i = 0; i < n; i++) {
+      texts[i] = String.format("%04d", i);
+      inc[i] = i % 2 == 0;
+    }
+    IncludedTextRows rows = new IncludedTextRows(texts, inc);
+    ExternalSort.Result r = ExternalSort.sort(dir, rows, field(1, 4, true),
+        StandardCharsets.ISO_8859_1, 1024, 1024 * MB, new ExternalSort.Feedback() {
+          boolean cancel;
+          @Override public void progress(long done, long total) {
+            if (done >= 1000) cancel = true;
+          }
+          @Override public boolean cancelled() { return cancel; }
+        });
+    assertTrue(r.cancelled);
+    assertNull(r.order);
     assertDirectoryEmpty(dir);
   }
 

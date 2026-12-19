@@ -316,11 +316,15 @@ Nell'area dati:
   sposta lì e il testo è inserito esattamente come `Ctrl+V`, quindi valgono
   ancora la modalità overwrite, la riga `I` in sospeso e i limiti dei record
   fissi descritti sotto. Su Unix il testo incollato è la selezione **PRIMARY**
-  di X11 (ciò che è selezionato in un'altra applicazione), con ripiego sugli
-  appunti di sistema quando la selezione è vuota; `Ctrl+C`/`Ctrl+X` pubblicano
-  il blocco copiato anche in PRIMARY, così una copia fatta qui si reincolla col
-  tasto centrale. Fuori dall'area dati (prefisso, marker, righe virtuali) il
-  tasto centrale non fa nulla.
+  di X11, con ripiego sugli appunti di sistema quando PRIMARY è vuota e poi
+  sul clip interno; `Ctrl+V` legge ancora solo gli appunti di sistema. Ogni
+  selezione attiva creata nell'editor (rilascio di un trascinamento col tasto
+  sinistro, doppio clic, `Shift+freccia`/per parola/estremi di riga, `Ctrl+A`)
+  viene pubblicata automaticamente in PRIMARY (fino al limite di copia di
+  8 MiB), così si reincolla col tasto centrale o in un'altra applicazione X11;
+  deselezionare lascia PRIMARY invariata, mentre `Ctrl+C`/`Ctrl+X` aggiornano
+  gli appunti di sistema, non PRIMARY. Fuori dall'area dati (prefisso, marker,
+  righe virtuali) il tasto centrale non fa nulla.
 - `Ctrl+C` copia, `Ctrl+X` taglia (svuota le celle), `Ctrl+V` incolla in
   modalità overwrite (estendendo il file). Gli appunti di sistema sono usati in
   entrambe le direzioni, con un fallback interno; taglia/incolla sono
@@ -1012,7 +1016,14 @@ SORT [.ZFIRST | .ZLAST] [labela labelb] [X | NX] [field ...]
 SORT [UNIQUE [FIRST|LAST]] [.ZFIRST | .ZLAST] [labela labelb] [field ...]
 SORT [FIRSTDUP | LASTDUP | ALLDUPS | NODUPS] [.ZFIRST | .ZLAST]
      [labela labelb] [field ...]
+SORT [...] [INCLUDE(cond) | OMIT(cond)] [...]
 field := [A|D] start_col [end_col]
+INREC/OUTREC := ( start_col,length | SEQNUM,width , ... )
+cond := orExpr
+orExpr := andExpr ( OR andExpr )*
+andExpr := atom ( AND atom )*
+atom := ( cond ) | start_col,length,op,'letterale'
+op := EQ | NE | LT | LE | GT | GE
 ```
 
 - Senza operandi: un campo = l'intera parte dentro i `BOUNDS`, ascendente;
@@ -1057,6 +1068,78 @@ field := [A|D] start_col [end_col]
   sort e, quando l'ordine finale vive su disco, anche sul suo file; se lo swap
   si riempie durante il merge il sort si ferma con `SORT: not enough swap space
   (disk full)` e le righe restano com'erano.
+- **`INCLUDE(...)` e `OMIT(...)` (estensione ridotta di DFSORT)** filtrano le
+  righe dell'intervallo di label prima di `INREC`, dell'ordinamento e dei
+  filtri sui duplicati. L'operando può comparire ovunque tra gli operandi di
+  `SORT`; se ne accetta uno solo (`Specify only one INCLUDE or OMIT`), non si
+  combina con `X`/`NX` (`SORT INCLUDE cannot be combined with X or NX`) e
+  richiede l'intero record nei `BOUNDS` (`BOUNDS *`).
+  - `INCLUDE(condizione)` tiene le righe in cui la condizione è vera,
+    `OMIT(condizione)` le scarta. La condizione è un'espressione booleana:
+    `OR` ha precedenza minore di `AND` (`AND` lega più stretto), le parentesi
+    raggruppano e `NOT` non esiste. Un confronto è
+    `start_col,length,op,'letterale'` con `op` tra `EQ`, `NE`, `LT`, `LE`,
+    `GT`, `GE`. Parole chiave e operatori non distinguono le maiuscole; gli
+    spazi fuori dal letterale tra apici sono ignorati. Non c'è un wrapper
+    `COND` né un token di formato (`CH` è sempre implicito, con il
+    `Charset Hex`).
+  - `start_col` e `length` sono colonne 1-based sul record originale
+    (`length > 0`; le colonne devono stare nel record, altrimenti il comando è
+    rifiutato prima di ogni modifica); un campo corto o una riga corta vengono
+    completati con spazi fino a `length`. Il confronto è byte per byte con lo
+    stesso `Charset Hex` delle chiavi di sort (anche con `HEX OFF`).
+  - Il letterale tra apici conserva spazi, virgole, parentesi e maiuscole; un
+    apostrofo si scrive `''` e la sua lunghezza deve essere uguale a
+    `length`.
+  - Si filtrano solo le righe dell'intervallo di label scelto; le righe fuori
+    dall'intervallo non vengono provate e restano intatte. I flag viaggiano
+    con le righe tenute.
+  - Se la condizione omette tutte le righe, l'intero intervallo viene rimosso
+    con la normale operazione (un solo passo di undo nel percorso piccolo) e i
+    filtri sui duplicati non ricevono un risultato vuoto da rifiutare. La
+    status bar riporta `Sorted - N row(s) removed (INCLUDE|OMIT)`; se anche un
+    filtro duplicati ha rimosso righe, il conteggio è aggiunto in coda
+    (` - M duplicate(s) removed` o ` - M row(s) removed (FIRSTDUP|...)`).
+  - `INREC` agisce solo sulle righe tenute e le vede nell'ordine originale: il
+    suo `SEQNUM` numera le righe tenute `1..K` (non quelle omesse), poi
+    seguono ordinamento, filtro duplicati e `OUTREC` (numeri di riga finali).
+    L'overflow della sequenza di `INREC` è valutato sul numero di righe
+    tenute. `Esc` interrompe la scansione della condizione con
+    `Sort interrupted` prima di ogni modifica.
+  - Un intervallo piccolo è un solo passo di undo. Il merge esterno (su disco
+    o in memoria) filtra le righe nella pianificazione e nella generazione dei
+    run cifrati, quindi le righe omesse non entrano mai nei run, compatta
+    l'ordine risultante e riporta ` - too large for UNDO`; i tab a record fissi
+    conservano il LRECL, quelli di testo lo cambiano solo con
+    `INREC`/`OUTREC`.
+- **`INREC(...)` e `OUTREC(...)` (estensione ridotta di DFSORT)** ricostruiscono
+  la riga da gruppi di colonne e/o da un numero di sequenza con zeri iniziali;
+  l'operando può comparire ovunque tra gli operandi di `SORT` e gli spazi
+  dentro le parentesi vengono ignorati. Un elemento è `start_col,length`
+  (1-based; le colonne possono sovrapporsi) oppure `SEQNUM,width` (larghezza
+  1..10, al massimo uno per operando); i gruppi si concatenano nell'ordine
+  scritto, una riga corta viene completata con spazi e `SEQNUM` parte da 1.
+  Le colonne sorgente devono stare nella lunghezza del record sorgente
+  (`OUTREC` dopo `INREC` vede l'output di `INREC`), altrimenti il comando viene
+  rifiutato prima di cambiare qualcosa. `INREC` agisce su **tutte le righe
+  dell'intervallo di label lasciate da una condizione `INCLUDE`/`OMIT`**
+  nell'ordine originale del file prima di ordinamento/filtro (la sua sequenza
+  è quel numero di riga originale, oppure il rango `1..K` fra le righe tenute
+  se c'è una condizione), richiede il record intero nei `BOUNDS` (`BOUNDS *`)
+  e la sua larghezza di output diventa l'area ordinata di default; i campi di
+  sort si riferiscono all'output di `INREC`. `OUTREC` agisce dopo
+  ordinamento/filtro su tutte le righe rimaste nell'intervallo nell'ordine
+  finale (la sua sequenza è il numero di riga finale, 1..M); senza `INREC`
+  prima avviene il normale ordinamento sui `BOUNDS`, poi `OUTREC` ricostruisce
+  le righe finali. `X`/`NX` scelgono solo chi viene riordinato, non chi viene
+  trasformato; i filtri sui duplicati vedono i record dopo `INREC` e prima di
+  `OUTREC`. Nei tab di testo il LRECL diventa la larghezza finale dell'output;
+  nei tab a record fissi ogni output deve stare nel LRECL (i record salvati
+  restano completati con 0x00) e il LRECL non cambia. L'overflow della sequenza
+  (`SEQNUM` troppo stretto per le righe) viene rifiutato prima di ogni
+  modifica; il percorso in memoria/piccolo è un solo passo di undo, mentre il
+  merge esterno applica entrambe le trasformazioni in modo pigro (su disco o
+  in memoria) e riporta comunque ` - too large for UNDO`.
 - **`UNIQUE` e le opzioni DFSORT sui duplicati (estensione del clone)** filtrano
   le righe ordinate sulla stessa chiave (i campi di sort, o l'intera area dentro
   i bound senza campi):

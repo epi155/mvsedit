@@ -8,6 +8,8 @@ import mvsedit.io.StrictTextWriter;
 import mvsedit.io.TextRows;
 import mvsedit.io.view.ViewSession;
 import mvsedit.model.Line;
+import mvsedit.primary.KeptRows;
+import mvsedit.primary.RecordTransform;
 import mvsedit.sort.Order;
 
 import java.io.*;
@@ -698,7 +700,7 @@ public final class DiskEditSession implements AutoCloseable {
    * @param right       ultima colonna dei BOUNDS (1-based, inclusa)
    */
   public void installSort(int from, int toExclusive, Order order, int left, int right) {
-    installSort(from, toExclusive, order, left, right, false);
+    installSort(from, toExclusive, order, left, right, false, null, null);
   }
 
   /**
@@ -709,6 +711,27 @@ public final class DiskEditSession implements AutoCloseable {
    */
   public void installSort(int from, int toExclusive, Order order, int left, int right,
                           boolean whole) {
+    installSort(from, toExclusive, order, left, right, whole, null, null);
+  }
+
+  /**
+   * Variante con le trasformazioni ridotte {@code INREC}/{@code OUTREC}: il
+   * testo viene composto e trasformato pigramente a ogni lettura, senza
+   * riscrivere il range nel journal.
+   */
+  public void installSort(int from, int toExclusive, Order order, int left, int right,
+                          boolean whole, RecordTransform inrec, RecordTransform outrec) {
+    installSort(from, toExclusive, order, left, right, whole, inrec, outrec, null);
+  }
+
+  /**
+   * Variante con il filtro di condizione {@code INCLUDE}/{@code OMIT}: le
+   * righe omesse non fanno parte dell'ordine e {@code INREC} numera le righe
+   * tenute ({@link KeptRows#rank(int)}), non la posizione originale.
+   */
+  public void installSort(int from, int toExclusive, Order order, int left, int right,
+                          boolean whole, RecordTransform inrec, RecordTransform outrec,
+                          KeptRows kept) {
     ensureBlocks();
     if (order == null) throw new IllegalArgumentException("missing sort order");
     if (from < 0) from = 0;
@@ -717,14 +740,19 @@ public final class DiskEditSession implements AutoCloseable {
     int range = toExclusive - from;
     if (order.size() > range || (order.size() < range && !whole))
       throw new IllegalArgumentException("sort order size mismatch");
-    if (order.size() == 0)
-      throw new IllegalArgumentException("empty sort order");
+    if (order.size() == 0) {
+      // Il filtro di condizione ha omesso ogni riga: il range sparisce, senza
+      // un SortBlock vuoto (la piece table non ammette blocchi a lunghezza 0).
+      removeRange(from, range);
+      order.close();
+      return;
+    }
     int first = boundary(from);
     int last = boundary(toExclusive);
     if (last <= first) return;
     List<Block> captured = new ArrayList<>(blocks.subList(first, last));
     blocks.subList(first, last).clear();
-    SortSource src = new SortSource(order, captured, left, right, whole);
+    SortSource src = new SortSource(order, captured, left, right, whole, inrec, outrec, kept);
     blocks.add(first, new SortBlock(src, 0, order.size()));
     size -= range - order.size();
     generation++;
@@ -1699,17 +1727,27 @@ public final class DiskEditSession implements AutoCloseable {
     final int size;
     /** True con un filtro dei duplicati: la riga di output e' la riga tenuta. */
     final boolean whole;
+    final RecordTransform inrec;
+    final RecordTransform outrec;
+    /** Righe tenute dalla condizione: rango 1-based per INREC, null senza. */
+    final KeptRows kept;
+    final boolean hasTransform;
     private Block[] sblocks;
     private int[] sstarts;
     int refs;
     private boolean closed;
     private final BitSet taken = new BitSet();
 
-    SortSource(Order order, List<Block> captured, int left, int right, boolean whole) {
+    SortSource(Order order, List<Block> captured, int left, int right, boolean whole,
+               RecordTransform inrec, RecordTransform outrec, KeptRows kept) {
       this.order = order;
       this.left = Math.max(1, left);
       this.right = Math.max(this.left, right);
       this.whole = whole;
+      this.inrec = inrec;
+      this.outrec = outrec;
+      this.kept = kept;
+      this.hasTransform = inrec != null || outrec != null;
       this.sblocks = captured.toArray(new Block[0]);
       this.sstarts = new int[sblocks.length];
       int n = 0;
@@ -1724,12 +1762,25 @@ public final class DiskEditSession implements AutoCloseable {
     String textAt(int o) {
       if (sblocks == null) return "";
       int pos = orderAt(o);
-      if (whole) return baseText(pos); // il record intero e' la riga tenuta
-      String base = baseText(o);
-      int bl = base.length();
-      String pref = base.substring(0, Math.min(left - 1, bl));
-      String suff = bl > right ? base.substring(right) : "";
-      return pref + middle(pos) + suff;
+      if (pos < 0) return "";
+      String t;
+      if (inrec != null) {
+        // INREC ricostruisce il record: nessun prefisso/suffisso dei BOUNDS.
+        // Con INCLUDE/OMIT la sequenza e' il rango fra le righe tenute, non
+        // la posizione originale nel range.
+        long seq = kept != null ? kept.rank(pos) : pos + 1L;
+        t = inrec.apply(baseText(pos), seq);
+      } else if (whole) {
+        t = baseText(pos); // il record intero e' la riga tenuta
+      } else {
+        String base = baseText(o);
+        int bl = base.length();
+        String pref = base.substring(0, Math.min(left - 1, bl));
+        String suff = bl > right ? base.substring(right) : "";
+        t = pref + middle(pos) + suff;
+      }
+      if (outrec != null) t = outrec.apply(t, o + 1L);
+      return t;
     }
 
     /**
@@ -1740,7 +1791,7 @@ public final class DiskEditSession implements AutoCloseable {
      */
     int orderAt(int o) {
       int pos = order.get(o);
-      if (pos < 0 || pos >= size) {
+      if (pos < 0 || pos >= size || (kept != null && !kept.kept(pos))) {
         sortLost = true;
         return -1;
       }
@@ -1781,6 +1832,7 @@ public final class DiskEditSession implements AutoCloseable {
     }
 
     boolean baseChanged(int pos) {
+      if (hasTransform) return true;
       int i = blockOf(pos);
       if (i < 0) return false;
       Block b = sblocks[i];
@@ -1796,12 +1848,17 @@ public final class DiskEditSession implements AutoCloseable {
     /** True quando la riga di output differisce dall'originale. */
     boolean changedAt(int out) {
       if (sblocks == null) return false;
+      if (hasTransform) {
+        orderAt(out);
+        return true;
+      }
       int pos = orderAt(out);
       return pos != out || baseChanged(pos);
     }
 
     /** Riga del file originale che fornisce i byte grezzi, oppure -1. */
     int baseSrcRow(int pos) {
+      if (hasTransform) return -1;
       int i = blockOf(pos);
       if (i < 0) return -1;
       Block b = sblocks[i];

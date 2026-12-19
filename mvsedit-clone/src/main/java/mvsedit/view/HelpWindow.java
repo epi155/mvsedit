@@ -2,6 +2,7 @@ package mvsedit.view;
 
 import javax.swing.*;
 import java.awt.*;
+import java.awt.event.MouseEvent;
 
 /**
  * Pannello di aiuto (F1 e voci <i>Help</i>): il testo in un {@link JTextArea}
@@ -21,8 +22,14 @@ public final class HelpWindow {
 
   /** L'area di testo del pannello (headless-safe: nessuna finestra). */
   public static JTextArea area(String body) {
-    JTextArea area = new JTextArea(body == null ? "" : body,
-        HelpSize.rows(body), HelpSize.columns(body));
+    final String text = body == null ? "" : body;
+    JTextArea area = new JTextArea(text,
+        HelpSize.rows(text), HelpSize.columns(text)) {
+      @Override public String getToolTipText(MouseEvent e) {
+        int pos = viewToModel2D(e.getPoint());
+        return pos < 0 ? null : HelpTooltips.textAt(getText(), pos);
+      }
+    };
     area.setEditable(false);
     area.setLineWrap(false);
     area.setWrapStyleWord(false);
@@ -30,6 +37,9 @@ public final class HelpWindow {
     area.setForeground(Color.BLACK);
     area.setBackground(Color.WHITE);
     area.setCaretPosition(0);
+    area.setToolTipText(" "); // abilita i tooltip sulla sintassi SORT
+    if (!GraphicsEnvironment.isHeadless())
+      ToolTipManager.sharedInstance().registerComponent(area);
     return area;
   }
 

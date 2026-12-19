@@ -103,7 +103,7 @@ public final class SortApply {
   }
 
   /** Ricompone una riga: il tratto fuori dai BOUNDS resta allo slot di output. */
-  private static String compose(String destText, String sourceText, int left, int right) {
+  static String compose(String destText, String sourceText, int left, int right) {
     int dl = destText.length();
     String head = destText.substring(0, Math.min(left - 1, dl));
     String tail = dl > right ? destText.substring(right) : "";

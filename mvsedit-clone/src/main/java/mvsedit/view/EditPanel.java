@@ -65,6 +65,7 @@ public class EditPanel extends JComponent {
   private Runnable onCursorMoved = null;
   private java.util.function.IntConsumer onWheel = null;
   private Runnable onMiddlePaste = null;
+  private Runnable onSelectionChanged = null;
   private final Map<Integer, String> prefixEdits = new HashMap<>();
   private final Map<Integer, String> placeEdits = new HashMap<>(); // placeholder field, keyed by run start
   private final Map<Integer, String> tabsEdits = new HashMap<>(); // =TABS> line-command field, keyed by row
@@ -310,7 +311,7 @@ public class EditPanel extends JComponent {
           : (dragCol >= anchorCol);
       setGridRow(k.row);
       setGridCol(forward ? followingColumn(k.row, dragCol) : dragCol);
-      setSelection(selectionMode.cells(anchorRow, anchorCol, k.row, dragCol));
+      setSelection(selectionMode.cells(anchorRow, anchorCol, k.row, dragCol), false);
     }
 
     @Override public void mouseReleased(java.awt.event.MouseEvent e) {
@@ -318,6 +319,7 @@ public class EditPanel extends JComponent {
       anchorRow = -1;
       Selection sel = getSelection();
       if (sel != null && sel.isSingleCell()) clearSelection(); // plain click
+      else if (sel != null && !sel.isEmpty()) selectionChanged(); // drag completed
       cursorMoved(); // the status line shows the new position
     }
   }
@@ -560,6 +562,15 @@ public class EditPanel extends JComponent {
    * {@code Ctrl+V}.
    */
   public void setOnMiddlePaste(Runnable r) { this.onMiddlePaste = r; }
+
+  /**
+   * Hook del cambio di selezione: il controller pubblica il testo in PRIMARY
+   * (X11). Il drag lo chiama solo al rilascio, mentre le selezioni da tastiera,
+   * doppio clic e {@code Ctrl+A} lo chiamano subito. La deselezione non lo
+   * chiama: PRIMARY conserva l'ultima selezione.
+   */
+  public void setOnSelectionChanged(Runnable r) { this.onSelectionChanged = r; }
+  private void selectionChanged() { if (onSelectionChanged != null) onSelectionChanged.run(); }
   public boolean isKeyboardLocked() { return keyboardLocked; }
   public void setKeyboardLocked(boolean l) { this.keyboardLocked = l; repaint(); }
   public Map<Integer, String> getPrefixEdits() { return prefixEdits; }
@@ -583,7 +594,12 @@ public class EditPanel extends JComponent {
   public boolean isMarkerTyping() { return markerTyping; }
   public void setMarkerTyping(boolean v) { this.markerTyping = v; }
   public Selection getSelection() { return selection; }
-  public void setSelection(Selection m) { this.selection = m; repaint(); }
+  public void setSelection(Selection m) { setSelection(m, true); }
+  private void setSelection(Selection m, boolean notify) {
+    this.selection = m;
+    repaint();
+    if (notify && m != null && !m.isEmpty()) selectionChanged();
+  }
   public void clearSelection() {
     boolean had = selection != null || findMark != null;
     selection = null;

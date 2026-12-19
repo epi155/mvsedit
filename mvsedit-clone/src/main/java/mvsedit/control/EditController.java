@@ -685,6 +685,8 @@ public class EditController {
     p.setOnWheel(rotation -> { if (t == active) wheelScroll(rotation); });
     // tasto centrale: incolla gli appunti di sistema (PRIMARY, poi CLIPBOARD)
     p.setOnMiddlePaste(() -> { if (t == active && !checkLocked()) rectPaste(true); });
+    // auto-copy X11: una nuova selezione attiva diventa PRIMARY
+    p.setOnSelectionChanged(() -> { if (t == active) publishPrimarySelection(); });
     p.setSelectionMode(selectionMode);
     p.addKeyListener(new KeyAdapter() {
       @Override public void keyPressed(KeyEvent e) { if (t == active) onKeyPressed(e); }
@@ -5583,12 +5585,22 @@ public class EditController {
     panel.repaint();
   }
 
+  /**
+   * Pubblica la selezione attiva nella PRIMARY di X11: il tasto centrale
+   * incolla il testo appena selezionato anche da un'altra applicazione. La
+   * deselezione non cancella PRIMARY (l'ultima selezione resta disponibile).
+   */
+  private void publishPrimarySelection() {
+    if (!SysClip.primaryAvailable()) return;
+    String text = PrimarySelection.text(buf, panel.getSelection(), panel.isNullsOn());
+    if (text != null) SysClip.writePrimary(text);
+  }
+
   private void rectCopy() {
     if (!rectReady()) return;
     boolean excludeFormal = panel.isNullsOn();
     rectClip = SelectionBlock.copy(buf, panel.getSelection(), excludeFormal);
-    SysClip.write(RectBlock.toText(rectClip)); // system first, internal kept as fallback
-    SysClip.writePrimary(RectBlock.toText(rectClip)); // X11: middle click pastes it too
+    SysClip.write(RectBlock.toText(rectClip)); // system clipboard first, internal kept as fallback
     Selection sel = panel.getSelection();
     if (sel.isBlock()) {
       int[] n = sel.bounds();
@@ -5604,7 +5616,6 @@ public class EditController {
     boolean excludeFormal = panel.isNullsOn();
     rectClip = SelectionBlock.copy(buf, panel.getSelection(), excludeFormal);
     SysClip.write(RectBlock.toText(rectClip));
-    SysClip.writePrimary(RectBlock.toText(rectClip)); // X11: middle click pastes it too
     SelectionBlock.cut(buf, panel.getSelection(), excludeFormal);
     panel.clearSelection();
     frame.refreshHeader(buf);

@@ -280,7 +280,7 @@ publishes the artifacts.
 - `scroll` (`ScrollEngine`/`WheelScroll`), `prefix`
   (`PrefixParser`/`PrefixEngine`/`ShiftOps`/`ClipPaste`),
   `primary` (`PrimaryParser`/`PrimaryEngine`/`Positions`/`ScanPump`/
-  `StartSpec`/`TrimSpec`/`StructureSpec`), `edit`
+  `StartSpec`/`TrimSpec`/`StructureSpec`/`RecordTransform`), `edit`
   (`RectBlock`, `RectMark`, `FlowBlock`, `FlowMark`, `Selection`,
   `SelectionBlock`, `DeleteResult`, `WordSelect`, `WordNav`, `SysClip`, `ClipStore`,
   `ClipService`, `CutSpec`, `PasteSpec`, `ClipCrypto`, `InstanceRegistry`,
@@ -345,6 +345,17 @@ Swing components — the test suite never constructs a `JFrame`.
   extensions` into a tall narrow column. `HelpWindow` keeps the page inside
   `AppIcon.message` (modal, icon on the window); `area`/`content` build
   without a display and are unit-tested headless.
+- **The SORT syntax in `Primary extensions` has localized hover tooltips**:
+  `HelpTooltips.keyAt(body, offset)` (pure, headless) finds the syntax block
+  that starts at the `SORT [` line and runs to the next blank line and maps
+  `INCLUDE`/`OMIT`/`INREC`/`OUTREC`/`UNIQUE`/`FIRSTDUP`/`LASTDUP`/`ALLDUPS`/
+  `NODUPS` to the `help.extensions.tip.*` keys of both bundles; words outside
+  that block (the prose of the page) never get a tooltip. `HelpWindow.area`
+  overrides `JTextArea.getToolTipText(MouseEvent)` with `viewToModel2D` and
+  registers the area with `ToolTipManager` only when a display exists, so the
+  headless tests keep working. The detailed SORT documentation belongs in
+  `help.txt`/the READMEs, not in the extensions page: that page shows only the
+  compact syntax block with the footnotes ¹/².
 - Use `Messages.get("key")` for plain text and `Messages.format("key", args)`
   for messages with parameters ({@code {0}}, {@code {1}}, ...). Add every new
   key to **both** bundles; `MessagesTest` checks that the key sets match.
@@ -386,9 +397,23 @@ Swing components — the test suite never constructs a `JFrame`.
   special-row flags and the selection) and fires `setOnMiddlePaste`, which
   `EditController.attachPanel` wires to `rectPaste(true)` behind
   `checkLocked()` on the active tab. `rectPaste(true)` reads the X11 PRIMARY
-  first and the CLIPBOARD second (`SysClip.readPrimary`/`SysClip.pick`), while
-  `rectCopy`/`rectCut` also call `SysClip.writePrimary`, so a copy made in the
-  editor can be pasted back with the middle button. Everything downstream is
+  first and the CLIPBOARD second (`SysClip.readPrimary`/`SysClip.pick`), then
+  falls back to the internal `rectClip`; `Ctrl+V` reads only the CLIPBOARD
+  (with the internal fallback). **Automatic PRIMARY copy**: every active
+  selection is published to X11 PRIMARY through the `EditPanel` selection
+  hook. `setOnSelectionChanged` is wired by `attachPanel` to
+  `EditController.publishPrimarySelection` (active tab only), which checks
+  `SysClip.primaryAvailable()`, builds the text with the pure
+  `PrimarySelection.text(buf, sel, panel.isNullsOn())` (same encoding as copy,
+  null for an empty selection/text or over `RectBlock.MAX_SELECTION_BYTES`)
+  and calls `SysClip.writePrimary`. `setSelection` notifies on every non-empty
+  selection (keyboard extension, double click, `Ctrl+A`, mode conversion);
+  the mouse drag uses `setSelection(m, false)` while moving and notifies once
+  in `mouseReleased` when the drag completed. `clearSelection` never notifies:
+  deselecting keeps PRIMARY, while a new selection replaces it. `rectCopy` and
+  `rectCut` write only the system CLIPBOARD (the internal `rectClip` stays the
+  fallback), never PRIMARY, so an explicit copy cannot clobber the X11 mouse
+  selection of another application. Everything downstream is
   the `Ctrl+V` path and must stay shared: VIEW denial, `Clipboard empty`, fixed
   LRECL refusal, bare-`I` pending rows, undo and the status message. Prefix,
   markers and virtual rows are not paste destinations (no cursor move, no
@@ -1513,6 +1538,52 @@ Swing components — the test suite never constructs a `JFrame`.
   buffer untouched. Saving to another path
   does not rebase, so the block (and its temp file) lives until the range is
   removed or the tab closes; that is by design.
+- **`INREC`/`OUTREC` are reduced DFSORT record transforms of `SORT`**:
+  `RecordTransform` (pure, in `mvsedit.primary`) parses
+  `INREC|OUTREC(start,length,...,SEQNUM,width,...)`: 1-based column groups
+  (overlapping allowed), groups concatenated in written order, short rows
+  blank-padded, `SEQNUM` width `1..10` with at most one per operand and
+  zero-padded from 1. `SortSpec` owns the optional `inrec`/`outrec` fields;
+  `tokens` joins a split `INREC (`/`OUTREC (` operand across spaces while its
+  parentheses are open and strips all whitespace, so spaces inside the
+  parentheses and around the commas are tolerated; the operands may appear
+  anywhere among the operands and duplicate ones are refused
+  (`SORT INREC can only be used once`). `PrimaryEngine.doSort` validates
+  before any buffer change: `INREC` requires the whole record in the bounds
+  (`leftBound == 1 && rightBound >= LRECL`), `RecordTransform.sourceError`
+  checks every group against the source record width (`LRECL` without
+  `INREC`, `INREC.width` for `OUTREC`), fixed tabs use
+  `RecordTransform.fixedOutputError` (`width > LRECL` refused),
+  `INREC.hasSequence` checks overflow against the whole range length `N`,
+  and `OUTREC.hasSequence` checks the kept count (actual filter result) or
+  `N` without filter. `INREC` runs on **every row of the label range** in
+  original order (`seq = local offset + 1`) before sorting and filtering; its
+  width becomes the effective sort area (`sortLeft = 1`, `sortRight =
+  inrec.width`) and the sort fields refer to its output. `OUTREC` runs after
+  sorting/filtering on every remaining row in final order (`seq = output
+  index + 1`); without `INREC` the normal `BOUNDS` composition happens first
+  and `OUTREC` rebuilds the final rows. `X`/`NX` still only select the rows
+  that participate; duplicate filters see `INREC` output before `OUTREC`.
+  Text tabs update LRECL to `OUTREC.width` or `INREC.width` (not undoable,
+  like the other LRECL changes); fixed tabs never change LRECL and save fixed
+  records zero-padded to it. The small in-memory/small-disk path
+  `PrimaryEngine.sortTransformSmall` computes keys/filter and all overflow
+  checks first, then opens one snapshot and moves lines and applies the final
+  text in one undo step (disk rows are cloned because their flags live in the
+  session). The external path `sortExternal` computes keys on the `INREC`
+  output (`Rows.text`) and applies transforms lazily: on disk through
+  `DiskEditSession.installSort(..., inrec, outrec)` and `SortSource.textAt`
+  (`baseText(pos)` with `INREC` sequence `pos + 1`, no BOUNDS prefix/suffix
+  for `INREC`; `OUTREC` sequence `o + 1`), in memory after `SortApply.apply`
+  (whole-record swap for `INREC` via bounds `1..Integer.MAX_VALUE`, then a
+  text pass with `src = order.get(k)`, `INREC` seq `src + 1`, `OUTREC` seq
+  `k + 1`). `SortSource` disables the raw-byte/fixed fast paths and reports
+  `baseChanged`/`changedAt` true when transformed; nested `SortBlock`s
+  compose through `baseText` and release normally. The guard uses `rangeN`
+  (not only the participant count) when a transform is present and the
+  maximum text width of source/transform outputs; failures leave the buffer
+  untouched, and both external paths still discard undo with ` - too large
+  for UNDO` / `Sort interrupted`.
 - **`SORT UNIQUE` and the DFSORT duplicate options filter the sorted rows
   after the key order**:
   `SortSpec` (pure) parses `UNIQUE [FIRST|LAST]` and the DFSORT options
@@ -1552,6 +1623,55 @@ Swing components — the test suite never constructs a `JFrame`.
   `Sorted - N duplicate(s) removed` / `Sorted - N row(s) removed
   (FIRSTDUP|LASTDUP|ALLDUPS|NODUPS)`, with the usual
   ` - too large for UNDO` suffix on the external path (disk or in memory).
+- **`INCLUDE(...)`/`OMIT(...)` are the pre-`INREC` condition filter of
+  `SORT`**: `RecordCondition` (pure, in `mvsedit.primary`) parses and
+  evaluates the condition grammar `or := and (OR and)*`, `and := atom (AND
+  atom)*`, `atom := '(' or ')' | start,len,op,'literal'`, ops
+  `EQ|NE|LT|LE|GT|GE`, no `COND` wrapper and no format token (always `CH`
+  with `Charset Hex`); `AND` binds tighter than `OR`, there is no `NOT`,
+  keywords/operators are case-insensitive and whitespace outside literals is
+  ignored. A literal keeps spaces, commas, parentheses and case; `''` is an
+  apostrophe and its length must equal `len`. Columns are 1-based on the
+  original record, a short field or row is blank-padded to `len`, and the
+  comparison is byte-based via `SortKey.encode`/`compare` with `Charset Hex`
+  (literal keys cached per command in `RecordCondition.Compiled`).
+  `RecordCondition.sourceError` checks columns against the original LRECL
+  before any change. `SortSpec` owns the optional `condition`; its `tokens`
+  collects condition operands quote-aware across split arguments while
+  preserving case/spaces (unlike `INREC`/`OUTREC`, never uppercase the
+  literal), allows any position among the operands, and refuses a second one
+  (`Specify only one INCLUDE or OMIT`), `X`/`NX`
+  (`SortSpec.xnxRefusal(condition.token())`) and bounds that do not cover the
+  whole original record (`SortSpec.boundsRefusal(condition.token())`).
+  `PrimaryEngine.sortWithCondition` compiles the condition once and scans the
+  range into `KeptRows` (pure bitset plus per-word prefix counts: O(1)
+  `kept(pos)` and 1-based `rank(pos)` among kept rows), pumping every
+  `SCAN_PUMP_ROWS`; an interruption returns `Sort interrupted` before any
+  change. `keptCount == 0` calls `removeConditionRange`, which removes the
+  whole range successfully in one undo step instead of feeding the duplicate
+  filter an empty result. `INREC` sequence overflow is checked against the
+  kept count and its `SEQNUM` is `KeptRows.rank(pos)` (not the original
+  offset); `OUTREC` without a duplicate filter is checked against the kept
+  count too. The small path `sortConditionSmall` reads only kept rows,
+  composes their keys/filter and writes the selected rows before removing the
+  tail in one snapshot; it **clones every destination `Line`** because the
+  source rows remain in the removed tail as undo pre-images (mutating them
+  corrupts undo). `sortTransformSmall`'s filtered branch clones its
+  destination lines for the same reason. Messages come from
+  `sortConditionMessage`: `Sorted - N row(s) removed (INCLUDE|OMIT)`, with
+  the duplicate-filter count appended when both apply, and the usual
+  ` - too large for UNDO` from the external path.
+  The external path passes `KeptRows` to `ExternalSort`: `Rows.included(local)`
+  defaults to true, planning/space/order capacity count included rows and run
+  generation/merge skip omitted rows, so omitted text never enters the
+  encrypted runs. With a condition (or duplicate filter) `whole=true` compacts
+  the order; `DiskEditSession.installSort(..., kept)` stores `KeptRows` in
+  `SortSource` for the `INREC` rank, removes the range and closes the order
+  when the order is empty, marks `sortLost` when an order position is out of
+  range or names an omitted row (save refuses) and skips the fixed-record raw
+  fast path. In memory `SortApply.applyWhole` relies on `discardUndo()` being
+  called first. Text tabs change LRECL only from `INREC`/`OUTREC`; fixed tabs
+  keep it. Temporary runs/order files are cleaned on errors and cancellation.
 - **`TRIM` is a two-pass command over the logical text**: `TrimSpec` (pure)
   parses `TRIM [labela labelb] [X|NX]` (whole file without operands, hyphenated
   ranges, `.ZFIRST`/`.ZLAST`), and `TrimText` (pure) decides the trailing

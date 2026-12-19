@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -1353,25 +1354,68 @@ public class PrimaryEngine {
     if (s.error != null) { o.ok = false; return s.error; }
     Profile p = b.getProfile();
     final int left = p.leftBound, right = p.rightBound;
+    final RecordTransform inrec = s.inrec, outrec = s.outrec;
+    final boolean transform = inrec != null || outrec != null;
+    final int lreclBefore = b.getLrecl();
     final boolean filter = s.filter != SortSpec.Filter.NONE;
+    final RecordCondition condition = s.condition;
+    if (condition != null) {
+      // Il filtro legge il record originale: le colonne devono starci e i
+      // BOUNDS devono coprirlo tutto (le righe omesse non avrebbero piu' una
+      // posizione a cui restare), come per il filtro dei duplicati.
+      if (left != 1 || right < lreclBefore) {
+        o.ok = false;
+        return SortSpec.boundsRefusal(condition.token());
+      }
+      String ce = condition.sourceError(lreclBefore, condition.token());
+      if (ce != null) { o.ok = false; return ce; }
+    }
+    int sortLeft = left, sortRight = right;
+    if (inrec != null) {
+      if (left != 1 || right < lreclBefore) {
+        o.ok = false;
+        return RecordTransform.boundsRefusal("INREC");
+      }
+      String e = inrec.sourceError(lreclBefore, "INREC");
+      if (e != null) { o.ok = false; return e; }
+      if (b.isFixedLrecl()) {
+        e = inrec.fixedOutputError(lreclBefore, "INREC");
+        if (e != null) { o.ok = false; return e; }
+      }
+      sortLeft = 1;
+      sortRight = inrec.width;
+    }
+    if (outrec != null) {
+      int srcWidth = inrec != null ? inrec.width : lreclBefore;
+      String e = outrec.sourceError(srcWidth, "OUTREC");
+      if (e != null) { o.ok = false; return e; }
+      if (b.isFixedLrecl()) {
+        e = outrec.fixedOutputError(lreclBefore, "OUTREC");
+        if (e != null) { o.ok = false; return e; }
+      }
+    }
+    final int finalLrecl = outrec != null ? outrec.width
+        : (inrec != null ? inrec.width : lreclBefore);
     // Il filtro elimina righe intere: le colonne fuori dai BOUNDS non avrebbero
     // piu' una posizione a cui restare, quindi si richiede il record intero.
-    if (filter && (left != 1 || right < b.getLrecl())) {
+    // Con INREC il record intero e' quello prodotto da INREC.
+    if (filter && (sortLeft != 1
+        || sortRight < (inrec != null ? inrec.width : lreclBefore))) {
       o.ok = false;
       return SortSpec.boundsRefusal(s.token());
     }
     // the fields: without operands the whole bounded area is the (ascending) key
     List<SortSpec.Field> fields = new ArrayList<>();
     for (SortSpec.Field f : s.fields) {
-      int st = f.start < 0 ? left : f.start;
-      int en = f.end < 0 ? right : f.end;
+      int st = f.start < 0 ? sortLeft : f.start;
+      int en = f.end < 0 ? sortRight : f.end;
       fields.add(new SortSpec.Field(st, en, f.asc ? 1 : -1));
     }
-    if (fields.isEmpty()) fields.add(new SortSpec.Field(left, right, 1));
+    if (fields.isEmpty()) fields.add(new SortSpec.Field(sortLeft, sortRight, 1));
     for (SortSpec.Field f : fields) {
-      if (f.start < left || f.end > right || f.start > f.end) {
+      if (f.start < sortLeft || f.end > sortRight || f.start > f.end) {
         o.ok = false;
-        return "Sort field must be within the boundaries (" + left + "-" + right + ")";
+        return "Sort field must be within the boundaries (" + sortLeft + "-" + sortRight + ")";
       }
     }
     // the range of lines to sort
@@ -1394,6 +1438,11 @@ public class PrimaryEngine {
     // without an operand every line of the range takes part
     int first = Math.max(0, from);
     int last = Math.min(to, b.size() - 1);
+    final int rangeN = Math.max(0, last - first + 1);
+    if (condition != null) {
+      return sortWithCondition(b, s, fields, first, last, rangeN,
+          left, right, finalLrecl, o);
+    }
     int count = 0;
     for (int i = first; i <= last; i++) {
       boolean ex = b.isExcluded(i);
@@ -1401,17 +1450,43 @@ public class PrimaryEngine {
       if (s.nxOnly && ex) continue;
       count++;
     }
-    if (count < 2 && !filter) return "Sorted";
-    if (count == 0) return sortMessage(s, 0); // filtro su un range vuoto: nulla da fare
+    if (transform) {
+      if (inrec != null && inrec.hasSequence) {
+        String e = inrec.overflowError("INREC", rangeN);
+        if (e != null) { o.ok = false; return e; }
+      }
+      if (outrec != null && outrec.hasSequence && !filter) {
+        String e = outrec.overflowError("OUTREC", rangeN);
+        if (e != null) { o.ok = false; return e; }
+      }
+      if (rangeN == 0) {
+        if (!b.isFixedLrecl()) b.setLrecl(finalLrecl);
+        return sortMessage(s, 0);
+      }
+    } else {
+      if (count < 2 && !filter) return "Sorted";
+      if (count == 0) return sortMessage(s, 0); // filtro su un range vuoto: nulla da fare
+    }
     // La guardia stima chiavi, indici e pre-immagini undo: oltre il budget il
     // percorso in memoria rischia l'OOM, quindi si passa sempre al merge
     // esterno (run cifrati + ordine applicato pigramente su disco o in memoria).
+    // Con INREC/OUTREC il guardo conta tutte le righe del range, perche' la
+    // trasformazione tocca anche chi non partecipa all'ordinamento.
     int keyWidth = 0;
     for (SortSpec.Field f : fields) keyWidth += Math.max(0, f.end - f.start + 1);
+    long rowsGuard = transform ? rangeN : count;
+    int textChars = b.getLrecl();
+    if (inrec != null && inrec.width > textChars) textChars = inrec.width;
+    if (outrec != null && outrec.width > textChars) textChars = outrec.width;
     SortPolicy.Decision decision = SortPolicy.decide(
-        b.isDiskEdit(), count, keyWidth, b.getLrecl(), heap.getAsLong());
+        b.isDiskEdit(), rowsGuard, keyWidth, textChars, heap.getAsLong());
     if (decision.mode == SortPolicy.Mode.EXTERNAL) {
-      return sortExternal(b, s, fields, first, last, decision, o);
+      return sortExternal(b, s, fields, first, last, sortLeft, sortRight, finalLrecl,
+          decision, o, null);
+    }
+    if (transform) {
+      return sortTransformSmall(b, s, fields, first, last, rangeN, count,
+          left, right, finalLrecl, o);
     }
     int[] idx = new int[count];
     int n = 0;
@@ -1476,6 +1551,326 @@ public class PrimaryEngine {
   }
 
   /**
+   * SORT con il filtro di condizione {@code INCLUDE}/{@code OMIT}. Ordine
+   * delle operazioni: condizione sulle righe originali, poi {@code INREC},
+   * ordinamento, filtro duplicati e {@code OUTREC}. Le righe omesse dalla
+   * condizione vengono eliminate dal range in un solo passo di undo (o
+   * applicate pigramente dal SortBlock su disco).
+   */
+  private String sortWithCondition(Buffer b, SortSpec s, List<SortSpec.Field> fields,
+                                   int first, int last, int rangeN,
+                                   int left, int right, int finalLrecl, Outcome o) {
+    final RecordCondition condition = s.condition;
+    final boolean filter = s.filter != SortSpec.Filter.NONE;
+    final RecordTransform inrec = s.inrec, outrec = s.outrec;
+    final boolean transform = inrec != null || outrec != null;
+    final RecordCondition.Compiled compiled = condition.compile(charset);
+    final boolean[] interrupted = {false};
+    KeptRows kept = KeptRows.scan(rangeN, local -> {
+      if (interrupted[0]) return false;
+      if (pump != null && (local + 1) % SCAN_PUMP_ROWS == 0 && pump.pump()) {
+        interrupted[0] = true;
+        return false;
+      }
+      return compiled.keeps(b.text(first + local));
+    });
+    if (interrupted[0]) { o.ok = false; return "Sort interrupted"; }
+    final int keptCount = kept.keptCount();
+    // INREC vede solo le righe tenute (numerazione 1..K); senza filtro
+    // duplicati OUTREC vede le stesse righe nell'ordine finale.
+    if (inrec != null && inrec.hasSequence) {
+      String e = inrec.overflowError("INREC", keptCount);
+      if (e != null) { o.ok = false; return e; }
+    }
+    if (outrec != null && outrec.hasSequence && !filter) {
+      String e = outrec.overflowError("OUTREC", keptCount);
+      if (e != null) { o.ok = false; return e; }
+    }
+    if (rangeN == 0) {
+      if (transform && !b.isFixedLrecl()) b.setLrecl(finalLrecl);
+      return sortConditionMessage(s, 0, 0, false);
+    }
+    if (keptCount == 0) {
+      // Ogni riga omessa: il range sparisce con successo (il filtro duplicati
+      // non deve trasformarlo in un errore "nessuna riga tenuta").
+      return removeConditionRange(b, s, first, rangeN, transform, finalLrecl);
+    }
+    if (!transform && !filter && keptCount == rangeN && keptCount < 2) {
+      return sortConditionMessage(s, 0, 0, false);
+    }
+    int keyWidth = 0;
+    for (SortSpec.Field f : fields) keyWidth += Math.max(0, f.end - f.start + 1);
+    // Ordinamento e trasformazioni toccano solo le righe tenute; le omesse
+    // vengono rimosse in blocco.
+    long rowsGuard = keptCount;
+    int textChars = b.getLrecl();
+    if (inrec != null && inrec.width > textChars) textChars = inrec.width;
+    if (outrec != null && outrec.width > textChars) textChars = outrec.width;
+    SortPolicy.Decision decision = SortPolicy.decide(
+        b.isDiskEdit(), rowsGuard, keyWidth, textChars, heap.getAsLong());
+    if (decision.mode == SortPolicy.Mode.EXTERNAL) {
+      return sortExternal(b, s, fields, first, last, left, right, finalLrecl,
+          decision, o, kept);
+    }
+    return sortConditionSmall(b, s, fields, first, rangeN, kept,
+        left, right, finalLrecl, o);
+  }
+
+  /** Rimuove l'intero range quando la condizione non tiene nessuna riga. */
+  private String removeConditionRange(Buffer b, SortSpec s, int first, int rangeN,
+                                      boolean transform, int finalLrecl) {
+    b.snapshot();
+    b.removeRows(first, rangeN);
+    if (transform && !b.isFixedLrecl()) b.setLrecl(finalLrecl);
+    b.touch();
+    return sortConditionMessage(s, rangeN, 0, false)
+        + (b.undoDropped() ? " - too large for UNDO" : "");
+  }
+
+  /** Una riga tenuta dalla condizione: offset, rango 1-based, testo e chiavi. */
+  private static final class ConditionRow {
+    final int offset;
+    final int rank;
+    final String raw;
+    final int[][] keys;
+
+    ConditionRow(int offset, int rank, String raw, int[][] keys) {
+      this.offset = offset;
+      this.rank = rank;
+      this.raw = raw;
+      this.keys = keys;
+    }
+  }
+
+  /**
+   * Percorso in memoria del SORT con {@code INCLUDE}/{@code OMIT}: legge solo
+   * le righe tenute, le ordina e applica filtro duplicati e trasformazioni in
+   * un solo passo di undo; le righe omesse e la coda eliminata cadono in una
+   * sola rimozione.
+   */
+  private String sortConditionSmall(Buffer b, SortSpec s, List<SortSpec.Field> fields,
+                                    int first, int rangeN, KeptRows kept,
+                                    int left, int right, int finalLrecl, Outcome o) {
+    final boolean filter = s.filter != SortSpec.Filter.NONE;
+    final RecordTransform inrec = s.inrec, outrec = s.outrec;
+    final boolean transform = inrec != null || outrec != null;
+    final int keptCount = kept.keptCount();
+    List<ConditionRow> rows = new ArrayList<>(keptCount);
+    int rank = 0;
+    for (int off = 0; off < rangeN; off++) {
+      if (!kept.kept(off)) continue;
+      rank++;
+      String raw = b.text(first + off);
+      if (filter && inrec == null && raw.length() > right) {
+        o.ok = false;
+        return SortSpec.boundsRefusal(s.token());
+      }
+      String keyText = inrec != null ? inrec.apply(raw, rank) : raw;
+      int[][] keys = new int[fields.size()][];
+      for (int k = 0; k < fields.size(); k++) {
+        SortSpec.Field f = fields.get(k);
+        keys[k] = SortKey.of(keyText, f.start, f.end, charset);
+      }
+      rows.add(new ConditionRow(off, rank, raw, keys));
+    }
+    rows.sort((x, y) -> {
+      for (int k = 0; k < fields.size(); k++) {
+        int c = SortKey.compare(x.keys[k], y.keys[k]);
+        if (c != 0) return fields.get(k).asc ? c : -c;
+      }
+      return 0; // stabile: a parita' di chiavi vince l'ordine originale
+    });
+    int outCount = keptCount;
+    List<ConditionRow> selected = rows;
+    if (filter) {
+      int[] keep = new int[rows.size()];
+      final int[] kn = {0};
+      SortFilter.Stream stream = new SortFilter.Stream(s.filter, s.policy);
+      SortFilter.Sink sink = pos -> keep[kn[0]++] = pos;
+      for (int k = 0; k < rows.size(); k++) stream.accept(k, rows.get(k).keys, sink);
+      stream.finish(sink);
+      if (s.filter == SortSpec.Filter.DUPS && kn[0] == 0) {
+        o.ok = false;
+        return s.policy == SortSpec.Policy.DROP
+            ? SortSpec.allDuplicates(s.token()) : SortSpec.noDuplicates(s.token());
+      }
+      outCount = kn[0];
+      List<ConditionRow> sel = new ArrayList<>(outCount);
+      for (int k = 0; k < outCount; k++) sel.add(rows.get(keep[k]));
+      selected = sel;
+    }
+    if (outrec != null && outrec.hasSequence) {
+      String e = outrec.overflowError("OUTREC", outCount);
+      if (e != null) { o.ok = false; return e; }
+    }
+    // Cattura righe e testi finali prima di qualunque modifica: il range puo'
+    // essere molto piu' grande delle righe tenute.
+    Line[] finalLines = new Line[outCount];
+    String[] finalTexts = new String[outCount];
+    for (int k = 0; k < outCount; k++) {
+      ConditionRow r = selected.get(k);
+      String t = r.raw;
+      if (inrec != null) t = inrec.apply(t, r.rank);
+      if (outrec != null) t = outrec.apply(t, k + 1L);
+      // Copia la riga: resta anche nella coda che removeRows registra come
+      // pre-immagine, quindi mutarla qui corromperebbe l'undo.
+      Line l = b.line(first + r.offset).clone();
+      finalLines[k] = l;
+      finalTexts[k] = t;
+    }
+    b.snapshot();
+    for (int k = 0; k < outCount; k++) b.getLines().set(first + k, finalLines[k]);
+    for (int k = 0; k < outCount; k++) b.setText(first + k, finalTexts[k]);
+    if (outCount < rangeN) b.removeRows(first + outCount, rangeN - outCount);
+    if (transform && !b.isFixedLrecl()) b.setLrecl(finalLrecl);
+    b.touch();
+    int condRemoved = rangeN - keptCount;
+    int dupRemoved = filter ? keptCount - outCount : 0;
+    return sortConditionMessage(s, condRemoved, dupRemoved, filter)
+        + (b.undoDropped() ? " - too large for UNDO" : "");
+  }
+
+  /** Esito del SORT con INCLUDE/OMIT, eventualmente combinato col filtro duplicati. */
+  private static String sortConditionMessage(SortSpec s, int removed,
+                                             int duplicateRemoved, boolean withDuplicate) {
+    String cond = "Sorted - " + removed + " row" + (removed == 1 ? "" : "s")
+        + " removed (" + s.condition.token() + ")";
+    if (s.filter == SortSpec.Filter.NONE || !withDuplicate) return cond;
+    String dup;
+    if (s.filter == SortSpec.Filter.UNIQUE) {
+      dup = duplicateRemoved + " duplicate" + (duplicateRemoved == 1 ? "" : "s") + " removed";
+    } else {
+      dup = duplicateRemoved + " row" + (duplicateRemoved == 1 ? "" : "s")
+          + " removed (" + s.token() + ")";
+    }
+    return cond + " - " + dup;
+  }
+
+  /** Riga del SORT con INREC/OUTREC: offset nel range e chiavi. */
+  private static final class TransformRow {
+    final int offset;
+    final int[][] keys;
+
+    TransformRow(int offset, int[][] keys) {
+      this.offset = offset;
+      this.keys = keys;
+    }
+  }
+
+  /**
+   * SORT con {@code INREC}/{@code OUTREC} nel percorso in memoria (o su un
+   * range piccolo di EDIT su disco): prima si calcolano ordine e filtro senza
+   * toccare il buffer, poi in un solo passo di undo si spostano le righe e si
+   * applicano le trasformazioni. INREC numera le righe nel loro ordine
+   * originale (tutte quelle del range), OUTREC numera le righe rimaste
+   * nell'ordine finale. Con INREC i BOUNDS coprono gia' il record
+   * trasformato; con OUTREC soltanto si compone prima il tratto ordinato con i
+   * BOUNDS originali e poi si applica OUTREC.
+   */
+  private String sortTransformSmall(Buffer b, SortSpec s, List<SortSpec.Field> fields,
+                                    int first, int last, int rangeN, int count,
+                                    int left, int right, int finalLrecl, Outcome o) {
+    final boolean filter = s.filter != SortSpec.Filter.NONE;
+    final RecordTransform inrec = s.inrec, outrec = s.outrec;
+    int[] idx = new int[count];
+    int n = 0;
+    for (int i = first; i <= last; i++) {
+      boolean ex = b.isExcluded(i);
+      if (s.xOnly && !ex) continue;
+      if (s.nxOnly && ex) continue;
+      idx[n++] = i - first; // offset nel range
+    }
+    List<TransformRow> sorted = new ArrayList<>(count);
+    for (int slot = 0; slot < count; slot++) {
+      int off = idx[slot];
+      String raw = b.text(first + off);
+      String keyText = inrec != null ? inrec.apply(raw, off + 1L) : raw;
+      if (filter && inrec == null && raw.length() > right) {
+        o.ok = false;
+        return SortSpec.boundsRefusal(s.token());
+      }
+      int[][] keys = new int[fields.size()][];
+      for (int k = 0; k < fields.size(); k++) {
+        SortSpec.Field f = fields.get(k);
+        keys[k] = SortKey.of(keyText, f.start, f.end, charset);
+      }
+      sorted.add(new TransformRow(off, keys));
+    }
+    sorted.sort((x, y) -> {
+      for (int k = 0; k < fields.size(); k++) {
+        int c = SortKey.compare(x.keys[k], y.keys[k]);
+        if (c != 0) return fields.get(k).asc ? c : -c;
+      }
+      return 0;
+    });
+    int[] keep = null;
+    int outCount = rangeN;
+    if (filter) {
+      int[] kept = new int[sorted.size()];
+      final int[] kn = {0};
+      SortFilter.Stream stream = new SortFilter.Stream(s.filter, s.policy);
+      SortFilter.Sink sink = pos -> kept[kn[0]++] = pos;
+      for (int k = 0; k < sorted.size(); k++) stream.accept(k, sorted.get(k).keys, sink);
+      stream.finish(sink);
+      if (s.filter == SortSpec.Filter.DUPS && kn[0] == 0) {
+        o.ok = false;
+        return s.policy == SortSpec.Policy.DROP
+            ? SortSpec.allDuplicates(s.token()) : SortSpec.noDuplicates(s.token());
+      }
+      keep = kept;
+      outCount = kn[0];
+    }
+    if (outrec != null && outrec.hasSequence) {
+      String e = outrec.overflowError("OUTREC", outCount);
+      if (e != null) { o.ok = false; return e; }
+    }
+    // Da qui in poi non ci sono piu' errori: una sola fotografia undo.
+    b.snapshot();
+    Line[] curLines = new Line[rangeN];
+    String[] curTexts = new String[rangeN];
+    for (int k = 0; k < rangeN; k++) {
+      curTexts[k] = b.text(first + k);
+      Line l = b.line(first + k);
+      curLines[k] = b.isDiskEdit() ? l.clone() : l;
+    }
+    Line[] finalLines = new Line[outCount];
+    String[] finalTexts = new String[outCount];
+    if (filter) {
+      for (int k = 0; k < outCount; k++) {
+        int src = sorted.get(keep[k]).offset;
+        String t = curTexts[src];
+        if (inrec != null) t = inrec.apply(t, src + 1L);
+        if (outrec != null) t = outrec.apply(t, k + 1L);
+        // La riga sorgente resta nella coda rimossa (pre-immagine undo):
+        // la destinazione deve essere una copia.
+        finalLines[k] = curLines[src].clone();
+        finalTexts[k] = t;
+      }
+    } else {
+      int[] srcForOffset = new int[rangeN];
+      for (int k = 0; k < rangeN; k++) srcForOffset[k] = k;
+      for (int slot = 0; slot < count; slot++) srcForOffset[idx[slot]] = sorted.get(slot).offset;
+      for (int k = 0; k < rangeN; k++) {
+        int src = srcForOffset[k];
+        String t;
+        if (inrec != null) t = inrec.apply(curTexts[src], src + 1L);
+        else if (src != k) t = SortApply.compose(curTexts[k], curTexts[src], left, right);
+        else t = curTexts[k];
+        if (outrec != null) t = outrec.apply(t, k + 1L);
+        finalLines[k] = curLines[src];
+        finalTexts[k] = t;
+      }
+    }
+    for (int k = 0; k < outCount; k++) b.getLines().set(first + k, finalLines[k]);
+    for (int k = 0; k < outCount; k++) b.setText(first + k, finalTexts[k]);
+    if (filter && outCount < rangeN) b.removeRows(first + outCount, rangeN - outCount);
+    if (!b.isFixedLrecl()) b.setLrecl(finalLrecl);
+    b.touch();
+    int removed = filter ? rangeN - outCount : 0;
+    return sortMessage(s, removed) + (b.undoDropped() ? " - too large for UNDO" : "");
+  }
+
+  /**
    * Applica il filtro {@code UNIQUE}/{@code FIRSTDUP}/{@code LASTDUP}/
    * {@code ALLDUPS}/{@code NODUPS} alla sequenza
    * gia' ordinata, in un solo passo di undo: le righe tenute vanno nei primi
@@ -1528,8 +1923,12 @@ public class PrimaryEngine {
    * il messaggio lo dichiara.
    */
   private String sortExternal(Buffer b, SortSpec s, List<SortSpec.Field> fields,
-                              int first, int last, SortPolicy.Decision decision, Outcome o) {
+                              int first, int last, int sortLeft, int sortRight,
+                              int finalLrecl, SortPolicy.Decision decision, Outcome o,
+                              KeptRows conditionKept) {
     DiskEditSession disk = b.getDisk();
+    final RecordTransform inrec = s.inrec, outrec = s.outrec;
+    final boolean transform = inrec != null || outrec != null;
     Path swap;
     if (disk != null) {
       swap = disk.swapDir();
@@ -1546,6 +1945,7 @@ public class PrimaryEngine {
     final int base = first;
     final int n = last - first + 1;
     final boolean filter = s.filter != SortSpec.Filter.NONE;
+    final boolean whole = conditionKept != null || filter;
     final int left = b.getProfile().leftBound;
     final int right = b.getProfile().rightBound;
     // Con il filtro il record intero deve stare nei BOUNDS; getLrecl() e' solo
@@ -1559,10 +1959,17 @@ public class PrimaryEngine {
         if (s.nxOnly && ex) return false;
         return true;
       }
+      @Override public boolean included(int local) {
+        return conditionKept == null || conditionKept.kept(local);
+      }
       @Override public String text(int local) {
-        String t = b.text(base + local);
-        if (filter && t.length() > right) tooLong[0] = true;
-        return t;
+        String raw = b.text(base + local);
+        if (inrec != null) {
+          long seq = conditionKept != null ? conditionKept.rank(local) : local + 1L;
+          return inrec.apply(raw, seq);
+        }
+        if ((filter || conditionKept != null) && raw.length() > right) tooLong[0] = true;
+        return raw;
       }
     };
     ScanProgress sp = scan("SORT", 0, n - 1, ScanProgress.Counters.NONE);
@@ -1588,21 +1995,49 @@ public class PrimaryEngine {
       return s.filter == SortSpec.Filter.DUPS && s.policy != SortSpec.Policy.DROP
           ? SortSpec.noDuplicates(s.token()) : SortSpec.allDuplicates(s.token());
     }
+    if (outrec != null && outrec.hasSequence) {
+      String e = outrec.overflowError("OUTREC", kept);
+      if (e != null) {
+        r.order.close();
+        o.ok = false;
+        return e;
+      }
+    }
     if (disk != null) {
       try {
-        // whole: con il filtro l'ordine e' compattato e i BOUNDS coprono il
-        // record intero, quindi la riga di output e' direttamente quella tenuta.
-        disk.installSort(first, last + 1, r.order, left, right, filter);
+        // whole: con condizione o filtro l'ordine e' compattato e i BOUNDS
+        // coprono il record intero, quindi la riga di output e' direttamente
+        // quella tenuta; keptRows da' il rango INREC fra le righe incluse.
+        disk.installSort(first, last + 1, r.order, sortLeft, sortRight, whole,
+            inrec, outrec, conditionKept);
       } catch (RuntimeException e) {
         r.order.close();
         o.ok = false;
         return SortSpace.TEMP_ERROR;
       }
+      if (transform && !b.isFixedLrecl()) b.setLrecl(finalLrecl);
       b.discardUndo();
       b.touch();
     } else {
       try {
-        SortApply.apply(b, r.order, first, last + 1, left, right, filter);
+        int applyLeft = inrec != null ? 1 : left;
+        int applyRight = inrec != null ? Integer.MAX_VALUE : right;
+        SortApply.apply(b, r.order, first, last + 1, applyLeft, applyRight, whole);
+        if (transform) {
+          int count = r.order.size();
+          for (int k = 0; k < count; k++) {
+            int src = r.order.get(k);
+            String t = b.text(first + k);
+            if (inrec != null) {
+              long seq = conditionKept != null ? conditionKept.rank(src) : src + 1L;
+              t = inrec.apply(t, seq);
+            }
+            if (outrec != null) t = outrec.apply(t, k + 1L);
+            b.setText(first + k, t);
+          }
+          if (!b.isFixedLrecl()) b.setLrecl(finalLrecl);
+          b.touch();
+        }
       } catch (RuntimeException e) {
         o.ok = false;
         return SortSpace.TEMP_ERROR;
@@ -1610,8 +2045,12 @@ public class PrimaryEngine {
         r.order.close();
       }
     }
-    int removed = filter ? n - kept : 0;
-    return sortMessage(s, removed) + " - too large for UNDO";
+    int condRemoved = conditionKept != null ? n - conditionKept.keptCount() : 0;
+    int preFilter = conditionKept != null ? conditionKept.keptCount() : n;
+    int dupRemoved = filter ? preFilter - kept : 0;
+    String msg = conditionKept == null ? sortMessage(s, dupRemoved)
+        : sortConditionMessage(s, condRemoved, dupRemoved, filter);
+    return msg + " - too large for UNDO";
   }
 
   /** One row of the sort: its {@link Line} and the keys of every field. */

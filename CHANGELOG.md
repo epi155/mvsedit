@@ -10,6 +10,13 @@ together under the same tag.
 
 ### Added
 
+- Automatic X11 PRIMARY copy: every active selection (a completed left-button
+  drag, double click, `Shift+arrow`/word/line selection, `Ctrl+A`) is published
+  to PRIMARY automatically, so middle-click paste works at once in the editor
+  or another X11 application without `Ctrl+C`. Clearing the selection keeps
+  PRIMARY intact; `Ctrl+C`/`Ctrl+X` now update the system clipboard, not
+  PRIMARY, while middle click still prefers PRIMARY, then the system
+  clipboard, then the internal clip.
 - `LOCK` / `UNLOCK` primary commands: a clean, non-empty EDIT tab can be
   locked read-only for the session (the same allowed and blocked operations
   as VIEW; `SAVE`/`SAVE AS` and every edit are refused with `Command not
@@ -23,8 +30,52 @@ together under the same tag.
   undoable, it keeps the modified flag, survives a reload of the same file
   and is cleared when another file is opened in the tab.
 
+- Reduced DFSORT `INREC(...)`/`OUTREC(...)` operands for `SORT`: rebuild
+  records from `start,length` column groups (1-based, overlapping allowed,
+  concatenated in the written order, short rows blank-padded) and an optional
+  zero-padded `SEQNUM,width` (width 1..10, starts at 1, anywhere in the list);
+  spaces inside the parentheses are accepted. `INREC` transforms all rows of
+  the label range in original order before sorting/filtering (its sequence is
+  the original row number), requires `BOUNDS *` and replaces the sort area
+  with its output width. `OUTREC` transforms all remaining rows in final order
+  after sorting/filtering (its sequence is the final row number); without
+  `INREC` the normal `BOUNDS` sort runs first. Source columns must fit the
+  source record, sequence overflow and fixed outputs over LRECL are refused
+  before any change; `X`/`NX` only choose the reordered rows, duplicate
+  filters see records after `INREC` and before `OUTREC`. Text tabs update
+  LRECL to the final output width, fixed tabs keep LRECL and stay zero-padded.
+  The small path is one undo step; the external merge (disk EDIT or in memory)
+  applies both transforms lazily and reports ` - too large for UNDO`.
+- Reduced DFSORT `INCLUDE(...)`/`OMIT(...)` condition filters for `SORT`:
+  one optional condition anywhere among the operands (refused with `X`/`NX`
+  and unless the whole record is in the `BOUNDS`) filters the rows of the
+  label range before `INREC`, sorting and the duplicate filters. A condition
+  is `start_col,length,op,'literal'` comparisons (`op` `EQ`/`NE`/`LT`/`LE`/
+  `GT`/`GE`) joined by `AND`/`OR` and parentheses (`AND` binds tighter, no
+  `NOT`); keywords/operators are case-insensitive and spaces outside literals
+  are ignored, the literal preserves spaces/commas/parentheses/case with
+  `''` for an apostrophe and its length must equal `length`, columns are
+  1-based on the original row with short fields/rows blank-padded, and
+  comparisons use the `Charset Hex` byte collation. `INCLUDE` keeps rows
+  where true, `OMIT` the others; rows outside the label range stay untouched.
+  Omitting every row removes the range successfully (never a duplicate-filter
+  empty-result error). `INREC` numbers the kept rows `1..K` in original order
+  (sequence overflow checked against `K`), then sorting, duplicate filter and
+  `OUTREC` follow. Status: `Sorted - N row(s) removed (INCLUDE|OMIT)` with any
+  duplicate-filter count appended. The small path is one undo step; the
+  external merge filters during planning/run generation (omitted rows never
+  enter the encrypted runs), compacts the order and reports
+  ` - too large for UNDO`; fixed tabs keep their LRECL, text tabs change it
+  only through `INREC`/`OUTREC`. Esc interrupts the condition scan with
+  `Sort interrupted` before any change.
+
 ### Changed
 
+- `Help > Primary extensions` now shows a compact SORT syntax block (with
+  localized hover tooltips on `INCLUDE`/`OMIT`, `INREC`, `OUTREC`, `UNIQUE`,
+  `FIRSTDUP`, `LASTDUP`, `ALLDUPS` and `NODUPS`) instead of the long SORT
+  paragraphs; the full explanation remains in `Help` / `README` / `README_it`
+  and `help.txt`.
 - `SORT` in an in-memory EDIT tab no longer refuses a range over the memory
   budget with `SORT: N rows too large for memory`: it automatically falls back
   to the same encrypted external merge used by EDIT on disk (temporary encrypted

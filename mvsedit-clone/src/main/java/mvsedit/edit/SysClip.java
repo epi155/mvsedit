@@ -22,6 +22,11 @@ public final class SysClip {
     return system() != null;
   }
 
+  /** True quando la piattaforma offre la selezione PRIMARY (X11). */
+  public static boolean primaryAvailable() {
+    return primary() != null;
+  }
+
   /** Appunti di sistema (CLIPBOARD), null quando non disponibili. */
   private static Clipboard system() {
     try {

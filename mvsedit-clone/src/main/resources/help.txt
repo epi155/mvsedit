@@ -112,8 +112,11 @@ SHORTCUTS
   the next Shift+arrow starts a new one. A mouse drag includes the cell under
   the mouse (forward the cursor sits on the next cell, back on that cell).
   Middle click pastes at the cell under the pointer, like Ctrl+V: on Unix the
-  X11 PRIMARY selection first, then the system clipboard (copy/cut publish to
-  both). Outside the data area it does nothing.
+  X11 PRIMARY selection first, then the system clipboard, then the internal
+  clip. Every selection (mouse drag on release, double click, Shift+keys,
+  Ctrl+A) is published to PRIMARY automatically; clearing it leaves PRIMARY
+  intact, and Ctrl+C/Ctrl+X write the system clipboard, not PRIMARY. Outside
+  the data area it does nothing.
   Ctrl+Home goes to the first non-blank character of the row; Ctrl+End goes
   just after its last character (Shift+Ctrl+End selects up to there).
   Alt+F, Alt+E, Alt+S, Alt+L, Alt+H open the File/Edit/Settings/Language/Help
@@ -329,6 +332,35 @@ DELETE / SORT / FLIP
   as "not enough swap space (disk full)". A sort that fits memory but whose
   undo pre-images exceed the budget keeps the order and reports Sorted - too
   large for UNDO.
+  INCLUDE(...) and OMIT(...) (reduced DFSORT, clone extension) filter the
+  rows of the label range before INREC, sorting and duplicate filters. One
+  only, anywhere among the operands; refused with X/NX and unless the whole
+  record is in the BOUNDS. A condition is start,length,op,'literal'
+  comparisons joined by AND/OR and parentheses (AND before OR, no NOT; op
+  EQ NE LT LE GT GE; keywords/operators case-insensitive, spaces outside
+  literals ignored; no COND wrapper or format token, always CH); a literal
+  keeps spaces, commas, parentheses and case,
+  '' is an apostrophe, literal length = length). Columns are 1-based on
+  the original record, short fields/rows blank-padded, comparisons use the
+  Charset Hex. INCLUDE keeps rows where true, OMIT false ones; only the
+  range is filtered, and omitting every row removes the range with success. INREC
+  numbers the kept rows 1..K in original order (SEQNUM overflow checked on
+  the kept count), then sort, duplicate filter and OUTREC follow. Status:
+  Sorted - N rows removed (INCLUDE|OMIT), duplicate count appended. One
+  undo step when the range fits memory; the external merge filters during
+  run generation and reports - too large for UNDO. Esc interrupts with
+  Sort interrupted before any change.
+  INREC(...) and OUTREC(...) (reduced DFSORT, clone extension) rebuild rows
+  from start,length groups (1-based, may overlap) and SEQNUM,width (1..10,
+  zero-padded, starts at 1, at most once); spaces inside the parentheses are
+  ignored and the operands may appear anywhere. INREC runs on every row of
+  the range left by INCLUDE/OMIT in original order before sorting (requires
+  BOUNDS *, its width becomes the sort area; sequence = original row number,
+  or kept-row rank 1..K with a condition); OUTREC runs after
+  sorting/filtering on every remaining row in final order (sequence = final
+  row number). Source columns must fit the source record; text LRECL becomes
+  the final output width, fixed output must fit LRECL (still zero-padded).
+  Sequence overflow and bad columns refuse before changing anything.
   SORT UNIQUE [FIRST|LAST] and the DFSORT options FIRSTDUP, LASTDUP, ALLDUPS
   and NODUPS filter the sorted rows by the same key (clone extension).
   UNIQUE keeps one row per distinct key (the first, or the last with LAST) and

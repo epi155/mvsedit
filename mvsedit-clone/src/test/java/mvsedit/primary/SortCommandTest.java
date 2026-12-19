@@ -565,4 +565,428 @@ public class SortCommandTest {
     assertFalse(o.ok);
     assertTrue(o.message.contains("can only be used with UNIQUE"), o.message);
   }
+
+  // ---- INREC / OUTREC (riduzione DFSORT) -----------------------------------
+
+  @Test public void inrecReordersGroupsAndAddsOriginalSeq() {
+    Buffer b = buf("CCCC3333", "AAAA1111", "BBBB2222");
+    PrimaryEngine.Outcome o = sort(b, "SORT INREC(1, 4, 5, 4, SEQNUM, 3) 1 4");
+    assertTrue(o.ok, o.message);
+    assertEquals(3, b.size());
+    assertEquals("AAAA1111002", text(b, 0));
+    assertEquals("BBBB2222003", text(b, 1));
+    assertEquals("CCCC3333001", text(b, 2));
+    assertEquals(11, b.getLrecl());
+    assertTrue(b.undo());
+    assertEquals("CCCC3333", text(b, 0));
+    assertEquals("AAAA1111", text(b, 1));
+    assertEquals("BBBB2222", text(b, 2));
+    assertFalse(b.undo());
+  }
+
+  @Test public void outrecRunsAfterSortAndNumbersFinalOrder() {
+    Buffer b = buf("CCC", "AAA", "BBB");
+    PrimaryEngine.Outcome o = sort(b, "SORT OUTREC(SEQNUM,3,1,3)");
+    assertTrue(o.ok, o.message);
+    assertEquals("001AAA", text(b, 0));
+    assertEquals("002BBB", text(b, 1));
+    assertEquals("003CCC", text(b, 2));
+    assertEquals(6, b.getLrecl());
+    assertTrue(b.undo());
+    assertEquals("CCC", text(b, 0));
+    assertEquals("AAA", text(b, 1));
+    assertEquals("BBB", text(b, 2));
+  }
+
+  @Test public void inrecAndOutrecHaveIndependentSequences() {
+    Buffer b = buf("c-1", "a-3", "b-2");
+    PrimaryEngine.Outcome o = sort(b,
+        "SORT INREC(1,1,SEQNUM,2) 1 1 OUTREC(SEQNUM,2,1,3)");
+    assertTrue(o.ok, o.message);
+    // INREC: c01,a02,b03; sort per col1: a02,b03,c01; OUTREC numera 1..3
+    assertEquals("01a02", text(b, 0));
+    assertEquals("02b03", text(b, 1));
+    assertEquals("03c01", text(b, 2));
+    assertEquals(5, b.getLrecl());
+  }
+
+  @Test public void inrecAndOutrecTransformAllRowsWithExclusion() {
+    Buffer b = buf("c", "b", "a");
+    b.line(0).setExcluded(true);
+    b.line(2).setExcluded(true);
+    PrimaryEngine.Outcome o = sort(b,
+        "SORT X INREC(1,1,SEQNUM,2) OUTREC(SEQNUM,2,1,3)");
+    assertTrue(o.ok, o.message);
+    // INREC: c01,b02,a03; X ordina solo c01 e a03 -> a03,b02,c01;
+    // OUTREC numera tutte le righe rimaste nell'ordine finale.
+    assertEquals("01a03", text(b, 0));
+    assertEquals("02b02", text(b, 1));
+    assertEquals("03c01", text(b, 2));
+    assertEquals(5, b.getLrecl());
+  }
+
+  @Test public void outrecAlonePreservesPartialBoundsComposition() {
+    Buffer b = buf("1c9", "2a8", "3b7");
+    assertTrue(new PrimaryEngine().exec(b, "BOUNDS 2 2", 20, 72).ok);
+    PrimaryEngine.Outcome o = sort(b, "SORT OUTREC(SEQNUM,2,1,3)");
+    assertTrue(o.ok, o.message);
+    // BOUNDS 2-2 ordina i caratteri centrali: 1a9,2b8,3c7; dopo OUTREC.
+    assertEquals("011a9", text(b, 0));
+    assertEquals("022b8", text(b, 1));
+    assertEquals("033c7", text(b, 2));
+    assertEquals(5, b.getLrecl());
+  }
+
+  @Test public void outrecWithFilterNumbersTheKeptRows() {
+    Buffer b = buf("b1", "a2", "b3", "a4");
+    PrimaryEngine.Outcome o = sort(b, "SORT UNIQUE 1 1 OUTREC(SEQNUM,2,1,2)");
+    assertTrue(o.ok, o.message);
+    assertEquals("Sorted - 2 duplicates removed", o.message);
+    assertEquals(2, b.size());
+    assertEquals("01a2", text(b, 0));
+    assertEquals("02b1", text(b, 1));
+    assertEquals(4, b.getLrecl());
+    assertTrue(b.undo());
+    assertEquals(4, b.size());
+    assertEquals("b1", text(b, 0));
+  }
+
+  @Test public void inrecRequiresWholeRecordBounds() {
+    Buffer b = buf("abcd", "efgh");
+    assertTrue(new PrimaryEngine().exec(b, "BOUNDS 2 3", 20, 72).ok);
+    PrimaryEngine.Outcome o = sort(b, "SORT INREC(1,2)");
+    assertFalse(o.ok);
+    assertEquals(RecordTransform.boundsRefusal("INREC"), o.message);
+    assertEquals("abcd", text(b, 0));
+    assertEquals("efgh", text(b, 1));
+    assertEquals(4, b.getLrecl());
+  }
+
+  @Test public void sourceColumnsMustFitTheSourceRecord() {
+    Buffer b = buf("abcd", "efgh");
+    PrimaryEngine.Outcome o = sort(b, "SORT INREC(10,5)");
+    assertFalse(o.ok);
+    assertTrue(o.message.contains("exceeds record length 4"), o.message);
+    assertEquals("abcd", text(b, 0));
+    o = sort(b, "SORT OUTREC(5,1)");
+    assertFalse(o.ok);
+    assertTrue(o.message.contains("exceeds record length 4"), o.message);
+    // OUTREC vede il record prodotto da INREC (larghezza 2).
+    o = sort(b, "SORT INREC(1,2) OUTREC(4,1)");
+    assertFalse(o.ok);
+    assertTrue(o.message.contains("exceeds record length 2"), o.message);
+    assertEquals("abcd", text(b, 0));
+    assertEquals(4, b.getLrecl());
+  }
+
+  @Test public void sequenceOverflowRefusesBeforeAnyChange() {
+    String[] rows = new String[10];
+    for (int i = 0; i < rows.length; i++) rows[i] = "r" + i;
+    Buffer b = buf(rows);
+    PrimaryEngine.Outcome o = sort(b, "SORT INREC(SEQNUM,1,1,2)");
+    assertFalse(o.ok);
+    assertTrue(o.message.contains("SEQNUM 1 allows at most 9 rows"), o.message);
+    assertEquals("r0", text(b, 0));
+    assertEquals("r9", text(b, 9));
+    assertEquals(2, b.getLrecl());
+    assertFalse(b.isDirty());
+
+    // OUTREC senza filtro: controllo su N prima di toccare il buffer.
+    o = sort(b, "SORT OUTREC(SEQNUM,1)");
+    assertFalse(o.ok);
+    assertTrue(o.message.contains("SEQNUM 1 allows at most 9 rows"), o.message);
+    assertEquals("r0", text(b, 0));
+
+    // Con filtro si controlla il numero realmente tenuto: ALLDUPS su 10 righe
+    // con chiave uguale ne tiene 10 -> overflow prima di modificare.
+    String[] same = new String[10];
+    for (int i = 0; i < same.length; i++) same[i] = "k" + i;
+    Buffer c = buf(same);
+    o = sort(c, "SORT ALLDUPS 1 1 OUTREC(SEQNUM,1)");
+    assertFalse(o.ok);
+    assertTrue(o.message.contains("SEQNUM 1 allows at most 9 rows"), o.message);
+    assertEquals(10, c.size());
+    assertEquals("k0", text(c, 0));
+    assertFalse(c.isDirty());
+  }
+
+  @Test public void aOneRowTransformStillApplies() {
+    Buffer b = buf("a");
+    PrimaryEngine.Outcome o = sort(b, "SORT INREC(1,1,SEQNUM,2)");
+    assertTrue(o.ok, o.message);
+    assertEquals("a01", text(b, 0));
+    assertEquals(3, b.getLrecl());
+  }
+
+  @Test public void aTransformAppliesEvenWhenNoRowParticipates() {
+    Buffer b = buf("b", "a");
+    PrimaryEngine.Outcome o = sort(b, "SORT X INREC(1,1,SEQNUM,2)");
+    assertTrue(o.ok, o.message);
+    // Nessuna riga esclusa: nessun riordino, ma INREC tocca tutto il range.
+    assertEquals("b01", text(b, 0));
+    assertEquals("a02", text(b, 1));
+  }
+
+  // ---- INCLUDE / OMIT (riduzione DFSORT) -----------------------------------
+
+  @Test public void includeKeepsMatchingRowsSortedAndReportsCount() {
+    Buffer b = buf("B1", "A2", "C2", "A1");
+    PrimaryEngine.Outcome o = sort(b, "SORT INCLUDE(1,1,EQ,'A')");
+    assertTrue(o.ok, o.message);
+    assertEquals("Sorted - 2 rows removed (INCLUDE)", o.message);
+    assertEquals(2, b.size());
+    assertEquals("A1", text(b, 0));
+    assertEquals("A2", text(b, 1));
+    assertTrue(b.undo());
+    assertEquals(4, b.size());
+    assertEquals("B1", text(b, 0));
+    assertEquals("A2", text(b, 1));
+    assertEquals("C2", text(b, 2));
+    assertEquals("A1", text(b, 3));
+    assertFalse(b.isDirty());
+  }
+
+  @Test public void omitDropsMatchingRowsSortedAndUsesTheSingular() {
+    Buffer b = buf("B", "A", "C");
+    PrimaryEngine.Outcome o = sort(b, "SORT OMIT(1,1,EQ,'B')");
+    assertTrue(o.ok, o.message);
+    assertEquals("Sorted - 1 row removed (OMIT)", o.message);
+    assertEquals(2, b.size());
+    assertEquals("A", text(b, 0));
+    assertEquals("C", text(b, 1));
+  }
+
+  @Test public void conditionKeepsAllRowsAndStillSorts() {
+    Buffer b = buf("c", "a", "b");
+    PrimaryEngine.Outcome o = sort(b, "SORT INCLUDE(1,1,NE,'Z')");
+    assertTrue(o.ok, o.message);
+    assertEquals("Sorted - 0 rows removed (INCLUDE)", o.message);
+    assertEquals(3, b.size());
+    assertEquals("a", text(b, 0));
+    assertEquals("b", text(b, 1));
+    assertEquals("c", text(b, 2));
+  }
+
+  @Test public void conditionAppliesOnlyToTheLabelRange() {
+    Buffer b = buf("z", "b", "d", "a", "x");
+    b.line(1).setLabel("A");
+    b.line(3).setLabel("B");
+    PrimaryEngine.Outcome o = sort(b, "SORT .A .B INCLUDE(1,1,NE,'b')");
+    assertTrue(o.ok, o.message);
+    assertEquals("Sorted - 1 row removed (INCLUDE)", o.message);
+    assertEquals(4, b.size());
+    assertEquals("z", text(b, 0));
+    assertEquals("a", text(b, 1));
+    assertEquals("d", text(b, 2));
+    assertEquals("x", text(b, 3));
+  }
+
+  @Test public void conditionRequiresTheWholeRecordInTheBounds() {
+    Buffer b = buf("abcd", "efgh");
+    assertTrue(new PrimaryEngine().exec(b, "BOUNDS 2 3", 20, 72).ok);
+    PrimaryEngine.Outcome o = sort(b, "SORT INCLUDE(1,1,EQ,'a')");
+    assertFalse(o.ok);
+    assertEquals(SortSpec.boundsRefusal("INCLUDE"), o.message);
+    assertEquals(2, b.size());
+    assertEquals("abcd", text(b, 0));
+    assertEquals("efgh", text(b, 1));
+    assertFalse(b.isDirty());
+  }
+
+  @Test public void conditionCannotBeCombinedWithXorNx() {
+    Buffer b = buf("b", "a");
+    PrimaryEngine.Outcome o = sort(b, "SORT X INCLUDE(1,1,EQ,'a')");
+    assertFalse(o.ok);
+    assertEquals(SortSpec.xnxRefusal("INCLUDE"), o.message);
+    o = sort(b, "SORT OMIT(1,1,EQ,'a') NX");
+    assertFalse(o.ok);
+    assertEquals(SortSpec.xnxRefusal("OMIT"), o.message);
+    assertEquals("b", text(b, 0));
+    assertEquals("a", text(b, 1));
+    assertFalse(b.isDirty());
+  }
+
+  @Test public void conditionSourceColumnsMustFitTheRecord() {
+    Buffer b = buf("abcd", "efgh");
+    PrimaryEngine.Outcome o = sort(b, "SORT INCLUDE(4,2,EQ,'  ')");
+    assertFalse(o.ok);
+    assertTrue(o.message.contains("exceeds record length 4"), o.message);
+    o = sort(b, "SORT OMIT(10,1,EQ,' ')");
+    assertFalse(o.ok);
+    assertTrue(o.message.contains("exceeds record length 4"), o.message);
+    assertEquals("abcd", text(b, 0));
+    assertEquals(4, b.getLrecl());
+    assertFalse(b.isDirty());
+  }
+
+  @Test public void conditionSyntaxErrorsChangeNothing() {
+    Buffer b = buf("abcd", "efgh");
+    PrimaryEngine.Outcome o = sort(b, "SORT INCLUDE(1,1,EQ,'AB')");
+    assertFalse(o.ok);
+    assertTrue(o.message.contains("literal length"), o.message);
+    o = sort(b, "SORT INCLUDE(1,1,EQ,'a') OMIT(1,1,EQ,'b')");
+    assertFalse(o.ok);
+    assertTrue(o.message.contains("Specify only one"), o.message);
+    o = sort(b, "SORT INCLUDE(1,1,EQ,'a') CH");
+    assertFalse(o.ok);
+    assertTrue(o.message.contains("Invalid SORT operand"), o.message);
+    assertEquals("abcd", text(b, 0));
+    assertEquals("efgh", text(b, 1));
+    assertFalse(b.isDirty());
+  }
+
+  @Test public void allRowsOmittedByConditionRemoveTheRange() {
+    Buffer b = buf("c", "a", "b");
+    PrimaryEngine.Outcome o = sort(b, "SORT INCLUDE(1,1,EQ,'Z')");
+    assertTrue(o.ok, o.message);
+    assertEquals("Sorted - 3 rows removed (INCLUDE)", o.message);
+    assertEquals(0, b.size());
+    assertTrue(b.undo());
+    assertEquals(3, b.size());
+    assertEquals("c", text(b, 0));
+    assertEquals("a", text(b, 1));
+    assertEquals("b", text(b, 2));
+
+    // Con un filtro duplicati la rimozione totale non diventa un errore
+    // "nessuna riga tenuta": il filtro non ha nulla da valutare.
+    Buffer c = buf("x", "y");
+    o = sort(c, "SORT NODUPS INCLUDE(1,1,EQ,'Z') 1 1");
+    assertTrue(o.ok, o.message);
+    assertEquals("Sorted - 2 rows removed (INCLUDE)", o.message);
+    assertEquals(0, c.size());
+  }
+
+  @Test public void aDuplicateFilterThatKeepsNoRowLeavesTheConditionUnapplied() {
+    Buffer b = buf("z", "a1", "a2");
+    PrimaryEngine.Outcome o = sort(b, "SORT NODUPS INCLUDE(1,1,EQ,'a') 1 1");
+    assertFalse(o.ok);
+    assertEquals(SortSpec.allDuplicates("NODUPS"), o.message);
+    assertEquals(3, b.size());
+    assertEquals("z", text(b, 0));
+    assertEquals("a1", text(b, 1));
+    assertEquals("a2", text(b, 2));
+    assertFalse(b.isDirty());
+    assertFalse(b.undo());
+  }
+
+  @Test public void conditionRunsBeforeInrecAndOutrecNumbersTheFinalOrder() {
+    Buffer b = buf("a-9", "x", "a-1");
+    PrimaryEngine.Outcome o = sort(b,
+        "SORT INCLUDE(1,1,EQ,'a') INREC(1,3,SEQNUM,2) 1 5 OUTREC(SEQNUM,2,1,5)");
+    assertTrue(o.ok, o.message);
+    assertEquals("Sorted - 1 row removed (INCLUDE)", o.message);
+    assertEquals(2, b.size());
+    // INREC numera le righe tenute nell'ordine originale: a-9 -> 01, a-1 -> 02;
+    // dopo l'ordinamento per colonne 1-5 OUTREC numera 1..2 nell'ordine finale.
+    assertEquals("01a-102", text(b, 0));
+    assertEquals("02a-901", text(b, 1));
+    assertEquals(7, b.getLrecl());
+    assertTrue(b.undo());
+    assertEquals(3, b.size());
+    assertEquals("a-9", text(b, 0));
+    assertEquals("x", text(b, 1));
+    assertEquals("a-1", text(b, 2));
+  }
+
+  @Test public void sequenceOverflowCountsTheConditionKeptRows() {
+    // 10 righe, 9 tenute: INREC con SEQNUM di 1 cifra entra (max 9).
+    String[] rows = new String[10];
+    for (int i = 0; i < 9; i++) rows[i] = "a" + i;
+    rows[9] = "b";
+    Buffer b = buf(rows);
+    PrimaryEngine.Outcome o = sort(b,
+        "SORT INCLUDE(1,1,EQ,'a') INREC(SEQNUM,1,1,2)");
+    assertTrue(o.ok, o.message);
+    assertEquals(9, b.size());
+    assertEquals("1a0", text(b, 0));
+    assertEquals("9a8", text(b, 8));
+    assertEquals(3, b.getLrecl());
+
+    // 10 righe tenute: INREC SEQNUM di 1 cifra rifiuta prima di modificare.
+    String[] same = new String[10];
+    for (int i = 0; i < same.length; i++) same[i] = "a" + i;
+    Buffer c = buf(same);
+    o = sort(c, "SORT INCLUDE(1,1,EQ,'a') INREC(SEQNUM,1,1,2)");
+    assertFalse(o.ok);
+    assertTrue(o.message.contains("SEQNUM 1 allows at most 9 rows"), o.message);
+    assertEquals(10, c.size());
+    assertEquals("a0", text(c, 0));
+    assertFalse(c.isDirty());
+
+    // OUTREC controlla le righe tenute: 5 entrano in una cifra.
+    Buffer d = buf("a1", "x", "a2", "y", "a3", "a4", "a5");
+    o = sort(d, "SORT INCLUDE(1,1,EQ,'a') OUTREC(SEQNUM,1,1,2)");
+    assertTrue(o.ok, o.message);
+    assertEquals(5, d.size());
+    assertEquals("1a1", text(d, 0));
+    assertEquals("5a5", text(d, 4));
+  }
+
+  @Test public void conditionAndDuplicateFilterCombineTheirCounts() {
+    Buffer b = buf("a1", "a2", "b1", "b2", "c1", "z");
+    PrimaryEngine.Outcome o = sort(b, "SORT INCLUDE(1,1,NE,'z') UNIQUE 1 1");
+    assertTrue(o.ok, o.message);
+    assertEquals("Sorted - 1 row removed (INCLUDE) - 2 duplicates removed", o.message);
+    assertEquals(3, b.size());
+    assertEquals("a1", text(b, 0));
+    assertEquals("b1", text(b, 1));
+    assertEquals("c1", text(b, 2));
+  }
+
+  @Test public void flagsTravelWithKeptRowsAndOmittedRowsAreGone() {
+    Buffer b = buf("b", "c", "a");
+    b.line(0).setLabel("DROP");
+    b.line(1).setExcluded(true);
+    b.line(2).setLabel("KEEP");
+    PrimaryEngine.Outcome o = sort(b, "SORT OMIT(1,1,EQ,'b')");
+    assertTrue(o.ok, o.message);
+    assertEquals(2, b.size());
+    assertEquals("a", text(b, 0));
+    assertEquals("KEEP", b.line(0).getLabel());
+    assertFalse(b.line(0).isExcluded());
+    assertEquals("c", text(b, 1));
+    assertNull(b.line(1).getLabel());
+    assertTrue(b.line(1).isExcluded());
+  }
+
+  @Test public void conditionUsesTheCharsetHex() {
+    Buffer b = buf("0", "A");
+    PrimaryEngine e = new PrimaryEngine();
+    e.setCharset(java.nio.charset.Charset.forName("IBM037"));
+    PrimaryEngine.Outcome o = e.exec(b, "SORT INCLUDE(1,1,LT,'0')", 20, 72);
+    assertTrue(o.ok, o.message);
+    assertEquals("Sorted - 1 row removed (INCLUDE)", o.message);
+    assertEquals(1, b.size());
+    assertEquals("A", text(b, 0));
+  }
+
+  @Test public void fixedRecordsKeepTheirLrecl() {
+    Buffer b = new Buffer();
+    b.setFixedLrecl(5);
+    for (String r : new String[] {"B0001", "A0002", "B0003", "A0004"}) b.getLines().add(new Line(r));
+    PrimaryEngine.Outcome o = sort(b, "SORT INCLUDE(1,1,EQ,'A')");
+    assertTrue(o.ok, o.message);
+    assertEquals("Sorted - 2 rows removed (INCLUDE)", o.message);
+    assertTrue(b.isFixedLrecl());
+    assertEquals(5, b.getLrecl());
+    assertEquals(2, b.size());
+    assertEquals("A0002", text(b, 0));
+    assertEquals("A0004", text(b, 1));
+  }
+
+  @Test public void interruptingTheConditionScanChangesNothing() {
+    String[] rows = new String[2500];
+    for (int i = 0; i < rows.length; i++) rows[i] = String.format("A%04d", i);
+    Buffer b = buf(rows);
+    PrimaryEngine e = new PrimaryEngine();
+    e.setPump(() -> true);
+    PrimaryEngine.Outcome o = e.exec(b, "SORT INCLUDE(1,1,EQ,'A')", 20, 72);
+    assertFalse(o.ok);
+    assertEquals("Sort interrupted", o.message);
+    assertEquals(2500, b.size());
+    assertEquals("A0000", text(b, 0));
+    assertEquals("A2499", text(b, 2499));
+    assertFalse(b.isDirty());
+    assertFalse(b.undo());
+  }
 }

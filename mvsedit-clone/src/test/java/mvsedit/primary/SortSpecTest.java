@@ -290,4 +290,103 @@ public class SortSpecTest {
     assertEquals("SORT NODUPS: all records have duplicate keys - nothing removed",
         SortSpec.allDuplicates("NODUPS"));
   }
+
+  @Test public void inrecAndOutrecOperandsAreParsed() {
+    SortSpec s = p("INREC(20,80,1,10,SEQNUM,5)", "OUTREC(SEQNUM,4,1,5)",
+        "A", "10", "20");
+    assertNull(s.error, s.error);
+    assertNotNull(s.inrec);
+    assertNotNull(s.outrec);
+    assertEquals(95, s.inrec.width);
+    assertEquals(9, s.outrec.width);
+    assertEquals(1, s.fields.size());
+    assertEquals(10, s.fields.get(0).start);
+    assertEquals(20, s.fields.get(0).end);
+    assertTrue(s.fields.get(0).asc);
+  }
+
+  @Test public void transformOperandsMayBeSplitBySpaces() {
+    SortSpec s = p("INREC", "(", "20,", "80,", "SEQNUM,", "5", ")",
+        "OUTREC", "(SEQNUM,", "3)");
+    assertNull(s.error, s.error);
+    assertEquals(85, s.inrec.width);
+    assertEquals(3, s.outrec.width);
+  }
+
+  @Test public void duplicateTransformsAreRejected() {
+    assertTrue(p("INREC(1,2)", "INREC(3,4)").error.contains("INREC"));
+    assertTrue(p("OUTREC(1,2)", "OUTREC(3,4)").error.contains("OUTREC"));
+  }
+
+  @Test public void malformedTransformIsRejected() {
+    assertNotNull(p("INREC(1,2").error);
+    assertNotNull(p("OUTREC(SEQNUM,0)").error);
+    assertNotNull(p("INREC(SEQNUM,2,SEQNUM,3)").error);
+  }
+
+  // ---- INCLUDE / OMIT ------------------------------------------------------
+
+  @Test public void includeAndOmitConditionsAreParsed() {
+    SortSpec a = p("INCLUDE(1,3,EQ,'A B')");
+    assertNull(a.error, a.error);
+    assertNotNull(a.condition);
+    assertEquals(RecordCondition.Mode.INCLUDE, a.condition.mode);
+    SortSpec b = p("OMIT(1,3,LT,'XYZ')", "1", "3");
+    assertNull(b.error, b.error);
+    assertEquals(RecordCondition.Mode.OMIT, b.condition.mode);
+    assertEquals(1, b.fields.size());
+    assertEquals(1, b.fields.get(0).start);
+    assertEquals(3, b.fields.get(0).end);
+  }
+
+  @Test public void conditionOperandsMayBeSplitBySpacesAndKeepTheLiteral() {
+    SortSpec s = SortSpec.parse(Arrays.asList(
+        "INCLUDE", "(1, 2, EQ, 'aB')", ".A", ".B",
+        "INREC(1,2)", "UNIQUE", "LAST"));
+    assertNull(s.error, s.error);
+    assertNotNull(s.condition);
+    assertNotNull(s.inrec);
+    assertEquals(SortSpec.Filter.UNIQUE, s.filter);
+    assertEquals(SortSpec.Policy.LAST, s.policy);
+    assertEquals("A", s.labela);
+    assertEquals("B", s.labelb);
+    assertEquals("aB", s.condition.compile(java.nio.charset.StandardCharsets.ISO_8859_1)
+        .matches("aB") ? "aB" : "changed");
+  }
+
+  @Test public void onlyOneConditionOperandIsAllowed() {
+    assertTrue(p("INCLUDE(1,1,EQ,'A')", "INCLUDE(1,1,EQ,'B')").error
+        .contains("Specify only one INCLUDE or OMIT"));
+    assertTrue(p("INCLUDE(1,1,EQ,'A')", "OMIT(1,1,EQ,'B')").error
+        .contains("Specify only one INCLUDE or OMIT"));
+    assertTrue(p("OMIT(1,1,EQ,'A')", "INCLUDE(1,1,EQ,'B')").error
+        .contains("Specify only one INCLUDE or OMIT"));
+  }
+
+  @Test public void aConditionCannotBeCombinedWithXorNx() {
+    assertEquals("SORT INCLUDE cannot be combined with X or NX",
+        p("INCLUDE(1,1,EQ,'A')", "X").error);
+    assertEquals("SORT OMIT cannot be combined with X or NX",
+        p("OMIT(1,1,EQ,'A')", "NX").error);
+    assertEquals("SORT INCLUDE cannot be combined with X or NX",
+        p("X", "INCLUDE(1,1,EQ,'A')").error);
+  }
+
+  @Test public void aConditionTakesNoFormatTokenAndNoCondWrapper() {
+    assertTrue(p("INCLUDE(1,1,EQ,'A')", "CH").error.contains("Invalid SORT operand"));
+    assertNotNull(p("COND(1,1,EQ,'A')").error);
+  }
+
+  @Test public void aMalformedConditionIsReported() {
+    assertNotNull(p("INCLUDE(1,1,EQ,'AB')").error);
+    assertNotNull(p("INCLUDE(1,1,EQ,'A'").error);
+    assertNotNull(p("OMIT").error);
+  }
+
+  @Test public void theConditionRefusalNamesTheToken() {
+    assertEquals("SORT INCLUDE needs the whole record in the bounds (BOUNDS *)",
+        SortSpec.boundsRefusal("INCLUDE"));
+    assertEquals("SORT OMIT needs the whole record in the bounds (BOUNDS *)",
+        SortSpec.boundsRefusal("OMIT"));
+  }
 }

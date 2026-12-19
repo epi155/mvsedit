@@ -303,11 +303,15 @@ In the data area:
 - **The middle button pastes** at the cell under the pointer: the cursor moves
   there and the text is inserted exactly like `Ctrl+V`, so the overwrite mode,
   the pending `I` row and the fixed-record limits below still apply. On Unix
-  the pasted text is the X11 **PRIMARY** selection (what is currently selected
-  in another application), falling back to the system clipboard when the
-  selection is empty; `Ctrl+C`/`Ctrl+X` publish the copied block to PRIMARY as
-  well, so a copy here can be pasted back with the middle button. Outside the
-  data area (prefix, markers, virtual rows) the middle button does nothing.
+  the pasted text is the X11 **PRIMARY** selection, falling back to the system
+  clipboard when PRIMARY is empty and then to the internal clipboard; `Ctrl+V`
+  still reads only the system clipboard. Every active selection made in the
+  editor (a left-button drag on release, double click, `Shift+arrow`/word/line
+  edges, `Ctrl+A`) is published to PRIMARY automatically (up to the 8 MiB copy
+  limit), so it can be pasted back with the middle button or into another X11
+  application; clearing the selection leaves PRIMARY untouched, while
+  `Ctrl+C`/`Ctrl+X` update the system clipboard, not PRIMARY. Outside the data
+  area (prefix, markers, virtual rows) the middle button does nothing.
 - `Ctrl+C` copies, `Ctrl+X` cuts (clears the cells), `Ctrl+V` pastes in
   overwrite mode (extending the file). The system clipboard is used both ways,
   with an internal fallback; cut/paste are undoable. When the paste starts on a
@@ -959,7 +963,14 @@ SORT [.ZFIRST | .ZLAST] [labela labelb] [X | NX] [field ...]
 SORT [UNIQUE [FIRST|LAST]] [.ZFIRST | .ZLAST] [labela labelb] [field ...]
 SORT [FIRSTDUP | LASTDUP | ALLDUPS | NODUPS] [.ZFIRST | .ZLAST]
      [labela labelb] [field ...]
+SORT [...] [INCLUDE(cond) | OMIT(cond)] [...]
 field := [A|D] start_col [end_col]
+INREC/OUTREC := ( start_col,length | SEQNUM,width , ... )
+cond := orExpr
+orExpr := andExpr ( OR andExpr )*
+andExpr := atom ( AND atom )*
+atom := ( cond ) | start_col,length,op,'literal'
+op := EQ | NE | LT | LE | GT | GE
 ```
 
 - Without operands: one field = the whole part inside the `BOUNDS`, ascending;
@@ -1005,6 +1016,70 @@ field := [A|D] start_col [end_col]
   order lives on disk, on its file too; if the swap fills up during the merge
   the sort stops with `SORT: not enough swap space (disk full)` and the rows
   stay as they were.
+- **`INCLUDE(...)` and `OMIT(...)` (reduced DFSORT extension)** filter the
+  rows of the label range before `INREC`, sorting and the duplicate filters.
+  The operand may appear anywhere among the `SORT` operands; only one is
+  accepted (`Specify only one INCLUDE or OMIT`), and it cannot be combined
+  with `X`/`NX` (`SORT INCLUDE cannot be combined with X or NX`) or used
+  unless the whole record is inside the `BOUNDS` (`BOUNDS *`).
+  - `INCLUDE(condition)` keeps the rows where the condition is true,
+    `OMIT(condition)` drops them. The condition is a boolean expression:
+    `OR` has lower precedence than `AND` (`AND` binds tighter), parentheses
+    group, and there is no `NOT`. A comparison is
+    `start_col,length,op,'literal'` with `op` one of `EQ`, `NE`, `LT`, `LE`,
+    `GT`, `GE`. Keywords and operators are case-insensitive; spaces outside
+    the quoted literal are ignored. There is no `COND` wrapper and no format
+    token (`CH` is always implied, with the `Charset Hex`).
+  - `start_col` and `length` are 1-based columns on the original record
+    (`length > 0`, columns must fit the record or the command is refused
+    before any change); a short field or a short row is blank-padded to
+    `length`. The comparison is byte by byte with the same `Charset Hex`
+    collation as the sort keys (even with `HEX OFF`).
+  - The literal in single quotes preserves spaces, commas, parentheses and
+    case; an apostrophe is written `''` and its length must equal `length`.
+  - Only the rows of the selected label range are filtered; rows outside the
+    range are not tested and stay untouched. Flags travel with the kept rows.
+  - Every row omitted removes the whole range with its usual operation (one
+    undo step on the small path), and the duplicate filters are not given an
+    empty result to refuse. The status bar reports
+    `Sorted - N row(s) removed (INCLUDE|OMIT)`; when a duplicate filter also
+    removed rows its count is appended
+    (` - M duplicate(s) removed` or ` - M row(s) removed (FIRSTDUP|...)`).
+  - `INREC` runs on the kept rows only and sees them in original order:
+    its `SEQNUM` numbers the kept rows `1..K` (not the omitted rows), then
+    sorting, the duplicate filter and `OUTREC` (final row numbers) follow.
+    `INREC` sequence overflow is checked against the kept count. `Esc`
+    interrupts the condition scan with `Sort interrupted` before any change.
+  - A small range is one undo step. The external merge (on disk or in
+    memory) filters the rows while planning and generating the encrypted
+    runs, so omitted rows never enter the runs, compacts the resulting order
+    and reports ` - too large for UNDO`; fixed tabs keep their LRECL, text
+    tabs change LRECL only through `INREC`/`OUTREC`.
+- **`INREC(...)` and `OUTREC(...)` (reduced DFSORT extension)** rebuild a row
+  from column groups and/or a zero-padded sequence number; the operand may
+  appear anywhere among the `SORT` operands and spaces inside the parentheses
+  are ignored. An item is `start_col,length` (1-based; columns may overlap) or
+  `SEQNUM,width` (width 1..10, at most one per operand); groups are
+  concatenated in written order, a short row is padded with blanks and
+  `SEQNUM` starts at 1. Source columns must fit the source record length
+  (`OUTREC` after `INREC` sees the `INREC` output), otherwise the command is
+  refused before changing anything. `INREC` runs on **every row of the label
+  range left by an `INCLUDE`/`OMIT` condition** in original order before
+  sorting/filtering (its sequence is that original row number, or the kept-row
+  rank `1..K` when a condition is present), requires the whole record in the
+  `BOUNDS` (`BOUNDS *`) and its output width becomes the area sorted by
+  default; sort fields refer to the `INREC` output. `OUTREC` runs after
+  sorting/filtering on every row left in the range in final order (its
+  sequence is the final row number, 1..M); without `INREC` the normal
+  `BOUNDS` sort happens first, then `OUTREC` rebuilds the final rows.
+  `X`/`NX` only choose who is reordered, not who is transformed; the
+  duplicate filters see records after `INREC` and before `OUTREC`. Text tabs
+  set the LRECL to the final output width; fixed tabs require every output to
+  fit the LRECL (saved records are still zero-padded) and never change it.
+  Sequence overflow (`SEQNUM` too narrow for the rows) is refused before any
+  change; the in-memory/small path is one undo step, while the external merge
+  applies both transforms lazily (on disk or in memory) and still reports
+  ` - too large for UNDO`.
 - **`UNIQUE` and the DFSORT duplicate options (clone extension)** filter the
   sorted rows by the same key (the sort fields, or the whole bounded area
   without fields):
